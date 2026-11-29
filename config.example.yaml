@@ -737,6 +737,9 @@ launchers:
     restart: ask                  # open: state may quit the app: ask | always | never
     color: auto                   # auto | none | #RRGGBB
     prune_projects: false         # remove projects of workspaces no longer in the fleet
+    # Keep a project on this machine's server for every workspace here, made,
+    # moved and removed with it; never one with live terminals (docs/LAUNCHERS.md)
+    sync_projects: false
     command: ""                   # the muxy CLI; default muxy on PATH, else the app's
 
   plugins: {}         # options for gitstead-launch-<name> executables

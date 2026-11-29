@@ -20,6 +20,7 @@ import (
 )
 
 func (c *SyncCmd) Run(ctx *Context) error {
+	ctx.verifyMuxyProjects = true
 	cfg, err := ctx.LoadConfig()
 	if err != nil {
 		return err

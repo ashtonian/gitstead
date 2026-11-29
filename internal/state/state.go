@@ -35,6 +35,9 @@ type State struct {
 	Workspaces map[string]*WorkspaceState `yaml:"workspaces,omitempty"`
 	Fleets     map[string]*FleetState     `yaml:"fleets,omitempty"`
 	Schedules  map[string]*ScheduleState  `yaml:"schedules,omitempty"`
+	// MuxyProjects are the Muxy projects kept for this machine's workspaces
+	// (launchers.muxy.sync_projects).
+	MuxyProjects []MuxyProject `yaml:"muxy_projects,omitempty"`
 	// Archives catalogs the unique work saved before copies and repos were
 	// deleted: what outlives what it came from.
 	Archives []ArchiveEntry `yaml:"archives,omitempty"`
@@ -346,7 +349,14 @@ func (s *State) Update(wait time.Duration, change func(*State) error) error {
 // commands keep working while the activity runs, and it never waits: a second
 // run gets ErrLocked. Call the returned func to release it.
 func (s *State) RunLock(name string) (release func(), err error) {
-	f, err := flock(s.path+"."+name+".lock", 0)
+	release, err = s.WaitRunLock(name, 0)
+	return release, err
+}
+
+// WaitRunLock is RunLock for an activity short enough to queue behind:
+// it waits up to wait for the run holding the lock to finish.
+func (s *State) WaitRunLock(name string, wait time.Duration) (release func(), err error) {
+	f, err := flock(s.path+"."+name+".lock", wait)
 	if err != nil {
 		return nil, err
 	}

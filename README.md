@@ -15,7 +15,8 @@ Runs on **macOS and Linux**. Requires `git` on `PATH`.
 - **Scheduled sync and backups.** Fetch repos and snapshot uncommitted work,
   with optional offsite copies and upstream mirrors.
 - **Parallel coding agents.** Give each agent its own branch and worktree or
-  clone, then open them side by side with tmux, iTerm or Muxy.
+  clone, then open them side by side with tmux, iTerm or Muxy; optionally
+  keep a Muxy project for every workspace, made, moved and removed with it.
 - **Portable setup.** Share one configuration and a manifest across
   machines, with a section per machine for its own drives, agents and repos,
   and a fragment per context in `config.d` -- personal work, each client --

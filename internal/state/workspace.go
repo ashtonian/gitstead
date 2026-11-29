@@ -300,6 +300,17 @@ func (s *State) Bury(tombstones []Tombstone, archives []ArchiveEntry) {
 	}
 }
 
+// MuxyProject is a Muxy project kept for a workspace: made for it, or found
+// at its directory (launchers.muxy.sync_projects).
+type MuxyProject struct {
+	Workspace string `yaml:"workspace" json:"workspace"`
+	ID        string `yaml:"id" json:"id"`
+	Dir       string `yaml:"dir" json:"dir"`
+	// Pending marks a project whose workspace is gone or moved, kept until
+	// the terminals running in it end.
+	Pending bool `yaml:"pending,omitempty" json:"pending,omitempty"`
+}
+
 // FleetState is what opening a fleet left that the next open needs.
 type FleetState struct {
 	Name     string    `yaml:"name"     json:"name"`

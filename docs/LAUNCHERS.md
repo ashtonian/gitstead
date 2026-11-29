@@ -101,8 +101,36 @@ previous file as `desktop-state.json.gitstead-backup`.
 | `layout_name` | the agents' profile | Layout file name. |
 | `restart` | `ask` | With `open: state`: `ask`, `always` or `never` quit the running app. |
 | `color` | `auto` | `auto` (one per workspace), `none` or `#RRGGBB`. |
-| `prune_projects` | `false` | Remove the projects made for workspaces no longer in the fleet (their files stay). |
-| `command` | `muxy`, else the app's | The muxy CLI. |
+| `prune_projects` | `false` | Remove the projects made for workspaces no longer in the fleet (their files stay). With `sync_projects`, only on another host. |
+| `sync_projects` | `false` | Keep a project on this machine's Muxy server for every workspace here, in a fleet or not (below). |
+| `command` | `muxy`, else the app's | The muxy CLI. Project commands need Muxy 2.5 or later. |
+
+**Muxy projects for every workspace** (`sync_projects: true`): the desktop
+app's sidebar lists every workspace on the machine, so a terminal can be
+opened in any of them without opening a fleet. After every command gitstead
+compares the workspaces in state with the projects it recorded for them
+(`muxy_projects` in state) and, where they differ, brings Muxy in line:
+
+- A workspace without a project gets the one at its directory, made if there
+  is none (named by `project_name`, colored by `color`).
+- A moved workspace gets a project where it is now; the old one goes.
+- A workspace that is removed, retired or pruned loses its project. Its files
+  stay: a Muxy project is only the sidebar entry.
+- A project with live terminals, or with other projects hanging off it, is
+  never removed. gitstead says so once, keeps it recorded as pending, and
+  removes it at a later `gitstead sync` after the terminals end.
+- A workspace whose directory is missing, such as on a drive that isn't
+  mounted, keeps its project as it is.
+- Muxy's home project is never removed.
+
+A command that changes no workspace calls no muxy. `gitstead sync` always
+asks Muxy, so a project deleted in Muxy by hand comes back within one sync.
+When no Muxy server runs, nothing happens and none is started. The next
+command after a server starts catches up. A failed muxy command is noted
+on stderr (unless `--quiet`) and logged, and it never fails the gitstead
+command. Synced projects are always on this machine: `host` is for fleets.
+`project_name` renders with an empty `.Fleet`. To stop, set `sync_projects:
+false`; gitstead then leaves the projects as they are.
 
 **Plugins**: any other terminal is a `gitstead-launch-<name>` executable on
 `PATH`, named as a fleet's `launcher:`. It gets the launch plan as JSON on

@@ -104,6 +104,10 @@ type MuxyConfig struct {
 	// PruneProjects removes the projects it made for workspaces no longer
 	// in the fleet.
 	PruneProjects bool `koanf:"prune_projects" yaml:"prune_projects,omitempty"`
+	// SyncProjects keeps a project on this machine's Muxy server for every
+	// workspace here, opened or not: made with the workspace, made again
+	// where it moves, and removed with it once no terminal runs in it.
+	SyncProjects bool `koanf:"sync_projects" yaml:"sync_projects,omitempty"`
 	// Command is the muxy CLI; empty for muxy on PATH, else the app's.
 	Command string `koanf:"command" yaml:"command,omitempty"`
 }

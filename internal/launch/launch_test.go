@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
@@ -295,6 +296,19 @@ func TestITerm_Script(t *testing.T) {
 type fakeMuxy struct {
 	calls    [][]string
 	projects map[string]string // dir -> id
+	// removed counts deleted projects, so a new id is never an old one's.
+	removed int
+	// down fails server status, as when no server runs.
+	down bool
+	// home is the id of Muxy's home project, among projects.
+	home string
+	// parents maps a project to the project it hangs off.
+	parents map[string]string
+	// terminals counts each project's live sessions.
+	terminals map[string]int
+	// failing fails each command that starts with one of these, such as
+	// "project delete p1".
+	failing []string
 }
 
 func (f *fakeMuxy) cli(_ context.Context, args ...string) ([]byte, error) {
@@ -302,20 +316,81 @@ func (f *fakeMuxy) cli(_ context.Context, args ...string) ([]byte, error) {
 	if args[0] == "--host" {
 		args = args[2:]
 	}
-	if args[0] == "project" && args[1] == "add" {
+	line := strings.Join(args, " ")
+	for _, prefix := range f.failing {
+		if strings.HasPrefix(line, prefix) {
+			err := fmt.Errorf("muxy %s: exit status 1", line)
+			return nil, err
+		}
+	}
+	command := args[0] + " " + args[1]
+	switch command {
+	case "server status":
+		if f.down {
+			err := errors.New("muxy server status: exit status 1")
+			return nil, err
+		}
+		status := []byte(`{"build":{"version":"2.6.0","compatibility":21,"protocol":[2]},"instance":1}`)
+		return status, nil
+	case "project add":
 		id, ok := f.projects[args[2]]
 		if !ok {
-			id = fmt.Sprintf("p%d", len(f.projects)+1)
+			id = fmt.Sprintf("p%d", len(f.projects)+f.removed+1)
 			f.projects[args[2]] = id
 		}
-		cli := []byte(`{"id":"` + id + `","name":"x"}`)
-		return cli, nil
-	}
-	if args[0] == "session" && args[1] == "create" {
-		cli := []byte("1234\n")
-		return cli, nil
+		project := []byte(`{"id":"` + id + `","name":"x","directory":"` + args[2] + `","home":false,"parent_id":null}`)
+		return project, nil
+	case "project list":
+		list := f.projectList()
+		return list, nil
+	case "project delete":
+		for dir, id := range f.projects {
+			if id == args[2] {
+				delete(f.projects, dir)
+				f.removed++
+			}
+		}
+		deleted := []byte("ok\n")
+		return deleted, nil
+	case "session list":
+		list := f.sessionList()
+		return list, nil
+	case "session create":
+		session := []byte("1234\n")
+		return session, nil
 	}
 	return nil, nil
+}
+
+// projectList is what muxy project list --json prints for f's projects.
+func (f *fakeMuxy) projectList() []byte {
+	var list []string
+	for _, dir := range slices.Sorted(maps.Keys(f.projects)) {
+		id := f.projects[dir]
+		parent := "null"
+		parentID, ok := f.parents[id]
+		if ok {
+			parent = `"` + parentID + `"`
+		}
+		home := id == f.home
+		item := fmt.Sprintf(`{"id":%q,"name":"x","directory":%q,"home":%t,"parent_id":%s,"kind":null,"color":"#3e63dd","icon":null}`, id, dir, home, parent)
+		list = append(list, item)
+	}
+	projects := []byte("[" + strings.Join(list, ",") + "]")
+	return projects
+}
+
+// sessionList is what muxy session list --json prints for f's terminals.
+func (f *fakeMuxy) sessionList() []byte {
+	var list []string
+	for _, id := range slices.Sorted(maps.Keys(f.terminals)) {
+		for n := range f.terminals[id] {
+			item := fmt.Sprintf(`{"id":"%s-%d","project_id":%q,"directory":"/","status":"Live","attached":false,"owner":null}`, id, n, id)
+			list = append(list, item)
+		}
+	}
+	sessions := []byte("[" + strings.Join(list, ",") + "]")
+	return sessions
 }
 
 func (f *fakeMuxy) find(words ...string) [][]string {

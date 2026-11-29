@@ -460,6 +460,9 @@ func checkLaunchers(cfg *config.Config, d *doctorReport) {
 	if cfg.Launchers.Default != "auto" {
 		used[cfg.Launchers.Default] = true
 	}
+	if cfg.Launchers.Muxy.SyncProjects {
+		used["muxy"] = true
+	}
 	for _, f := range cfg.Fleets {
 		if f.Launcher != "" && f.Launcher != "auto" {
 			used[f.Launcher] = true

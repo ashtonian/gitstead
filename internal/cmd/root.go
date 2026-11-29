@@ -101,6 +101,9 @@ type Context struct {
 	changes changesJSON
 	// emitted records that the command's document was written to Out.
 	emitted bool
+	// verifyMuxyProjects has SyncMuxyProjects ask Muxy even when state
+	// agrees with the projects recorded; sync sets it.
+	verifyMuxyProjects bool
 
 	// Lazily loaded
 	cfg    *config.Config
