@@ -94,6 +94,7 @@ $XDG_DATA_HOME/gitstead/                (~/.local/share/gitstead)
   state.yaml                           what gitstead applied and found; machine-local
   state.yaml.lock                      held for each state write
   state.yaml.sync.lock                 held for a whole sync run: one at a time
+  state.yaml.muxy-projects.lock        held while Muxy projects are synced after a command
   events.jsonl (+ .lock)               operation log: one JSON line per change (report, log)
   runs/<workspace>/<agent>.lease       held while an agent runs
   hooks/                               output of post_clone and post_create hooks
@@ -275,6 +276,14 @@ finish. `fleet` opens several workspaces' agents side by side through a
 launcher: tmux, iTerm, Muxy, or any `gitstead-launch-<name>` on PATH, which
 gets the plan as JSON on stdin.
 
+With `launchers.muxy.sync_projects`, every workspace on the machine also has a
+Muxy project, fleet or not. Commands don't each remember this: `main` calls
+`SyncMuxyProjects` after every command, which compares state's workspaces with
+the projects recorded (`muxy_projects`). It calls muxy only when they differ,
+or after `sync`, so a new kind of command that changes workspaces is covered
+without touching it. A project with live terminals is never removed: it stays
+pending until a later sync finds them gone.
+
 ## Offsite copies
 
 With `remote_sync`, each working copy -- and each of its checked-out
@@ -297,6 +306,7 @@ its holder dies.
 | --- | --- | --- | --- |
 | State write | `state.yaml.lock` | for one load-modify-save, up to `lock_timeout` to get it | `state.yaml`: every change re-reads it under the lock, so runs never overwrite each other |
 | Sync run | `state.yaml.sync.lock` | a whole `sync` | one sync at a time; another just skips |
+| Muxy projects | `state.yaml.muxy-projects.lock` | while a command's Muxy projects are synced; up to `lock_timeout` to get it | one sync of Muxy projects at a time, each from the state the last left |
 | Repo | `.git/gitstead.lock` | shared while a copy is made from the repo, until recorded; exclusive while it is deleted, archived or moved | a repo is never deleted or moved from under a copy being made of it |
 | Agent lease | `runs/<ws>/<agent>.lease` | while the agent runs | its copies aren't removed while it works |
 | Manifest | `locks/manifest-<digest>.lock` | one manifest write | the shared manifest, written by several machines' runs |
@@ -339,6 +349,8 @@ during one write into the next.
 | A run is killed mid-retire | The agent stays marked retiring; `ensure` and `apply` leave it alone | `gitstead ws retire <ws> <agent>` |
 | A clone fails partway | Nothing appears at the destination; the staging directory is swept next time | Nothing; the next run retries |
 | The disk is full, or a sync fails | Nothing is deleted before its archive is synced; a failed backup keeps the previous ones | Free space; rerun |
+| No Muxy server runs, or a muxy command fails (`sync_projects`) | Nothing is started or removed; the command succeeds; a note on stderr and a log entry; a failed delete stays pending | Nothing; the next command, or sync, catches up |
+| A workspace's drive isn't mounted (`sync_projects`) | Its Muxy project is held as it is, neither replaced nor removed | Nothing |
 | The schedule has no login session | Tokens must come from a store (`token_command`, gh's stored login), not your shell's environment; setup and `install-agent` warn | `gitstead doctor` in the schedule's environment |
 
 ## Decisions and trade-offs
@@ -388,7 +400,7 @@ The ones that shape the code most:
 | `internal/workspace` | Workspaces: resolving config into replicas and copies, planning their changes on the reconcile engine, making, moving and removing copies, health and what a copy is compared with (which `ws pull` brings it up to). Depends on the inventory, never the reverse. |
 | `internal/hook` | Running `post_clone` and `post_create` hooks: environment, timeouts, logs. |
 | `internal/agent` | Running agents: profile commands, the lease that marks an agent running, and `ws run` itself. |
-| `internal/launch` | Fleets' terminals: the launch plan, and the tmux, iTerm, Muxy and plugin launchers. |
+| `internal/launch` | Fleets' terminals: the launch plan, and the tmux, iTerm, Muxy and plugin launchers; Muxy projects kept in step with workspaces (`sync_projects`). |
 | `internal/activity` | Reading agents' terminal activity (tmux panes, Muxy), and watching a pane for an agent waiting. |
 | `internal/view` | `gitstead top`: collecting every repo and copy's state and terminal activity, and laying it out. |
 | `internal/jump` | Matching a short query to a repo, workspace, agent or copy, for `cd`, `path` and `open`. |

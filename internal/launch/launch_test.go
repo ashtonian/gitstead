@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
@@ -18,7 +19,7 @@ import (
 )
 
 func launchers() config.LaunchersConfig {
-	return config.LaunchersConfig{
+	launchersConfig := config.LaunchersConfig{
 		Default: "auto", Title: "{{.Workspace}}/{{.Agent}}", Check: true, KeepShell: true,
 		Tmux: config.TmuxConfig{Session: "gitstead-{{.Fleet}}", WindowPer: "workspace", Layout: "tiled", MaxPanes: 2,
 			PaneTitles: true, ControlMode: "auto", OnExists: "add-missing", RemainOnExit: true},
@@ -26,6 +27,7 @@ func launchers() config.LaunchersConfig {
 			Badge: "{{.Agent}}", Focus: true, TypeDelay: 150 * time.Millisecond},
 		Muxy: config.MuxyConfig{ProjectName: "{{.Workspace}}", Open: "layout", Restart: "ask", Color: "auto"},
 	}
+	return launchersConfig
 }
 
 func testPlan() Plan {
@@ -38,10 +40,11 @@ func testPlan() Plan {
 		}
 		return out
 	}
-	return Plan{Fleet: "daily", Workspaces: []Workspace{
+	plan := Plan{Fleet: "daily", Workspaces: []Workspace{
 		{Name: "app", Dir: "/ws/app", Agents: agents("app", 3)},
 		{Name: "lib", Dir: "/ws/lib", Agents: agents("lib", 1)},
 	}}
+	return plan
 }
 
 func TestBuild(t *testing.T) {
@@ -68,7 +71,8 @@ func TestBuild(t *testing.T) {
 	if app.Profile != "claude" || lib.Profile != "codex" {
 		t.Errorf("profiles = %s, %s; want the workspace's, then workspace_defaults'", app.Profile, lib.Profile)
 	}
-	if want := `'/bin/git mgr' --config /c.yaml ws run app agent-1 --profile claude --fresh --no-check`; app.Command != want {
+	want := `'/bin/git mgr' --config /c.yaml ws run app agent-1 --profile claude --fresh --no-check`
+	if app.Command != want {
 		t.Errorf("command = %s\nwant      %s", app.Command, want)
 	}
 	if app.Title != "app/agent-1" || app.State != "ready" || app.Dir != "/ws/app/agent-1" {
@@ -79,7 +83,8 @@ func TestBuild(t *testing.T) {
 	if err != nil || p.Workspaces[0].Agents[0].Profile != "codex" {
 		t.Errorf("a fleet's agent overrides the workspace's: %+v, %v", p, err)
 	}
-	if _, err := Build(cfg, st, Request{Workspaces: []string{"nope"}, Self: self}); err == nil {
+	_, err = Build(cfg, st, Request{Workspaces: []string{"nope"}, Self: self})
+	if err == nil {
 		t.Error("planning a workspace that isn't created succeeded")
 	}
 }
@@ -95,26 +100,31 @@ type fakeTmux struct {
 func (f *fakeTmux) run(_ context.Context, _ string, args ...string) (string, error) {
 	f.calls = append(f.calls, strings.Join(args, " "))
 	argAfter := func(flag string) string {
-		if i := slices.Index(args, flag); i >= 0 && i+1 < len(args) {
-			return args[i+1]
+		i := slices.Index(args, flag)
+		if i >= 0 && i+1 < len(args) {
+			argAfter := args[i+1]
+			return argAfter
 		}
 		return ""
 	}
 	switch args[0] {
 	case "has-session":
 		if !f.exists {
-			return "", errors.New("no session")
+			err := errors.New("no session")
+			return "", err
 		}
 	case "new-session", "new-window":
 		f.exists = true
 		id := fmt.Sprintf("@%d", len(f.windows)+1)
 		f.windows[id] = argAfter("-n")
 		f.panes = append(f.panes, id+"\t")
-		return fmt.Sprintf("%s\t%%%d", id, len(f.panes)), nil
+		pane := fmt.Sprintf("%s\t%%%d", id, len(f.panes))
+		return pane, nil
 	case "split-window":
 		id := argAfter("-t")
 		f.panes = append(f.panes, id+"\t")
-		return fmt.Sprintf("%s\t%%%d", id, len(f.panes)), nil
+		pane := fmt.Sprintf("%s\t%%%d", id, len(f.panes))
+		return pane, nil
 	case "set-option":
 		if args[1] == "-p" && args[4] == agentOption {
 			var n int
@@ -128,7 +138,8 @@ func (f *fakeTmux) run(_ context.Context, _ string, args ...string) (string, err
 			w, agent, _ := strings.Cut(p, "\t")
 			out = append(out, w+"\t"+f.windows[w]+"\t"+agent)
 		}
-		return strings.Join(out, "\n"), nil
+		listing := strings.Join(out, "\n")
+		return listing, nil
 	}
 	return "", nil
 }
@@ -149,7 +160,8 @@ func TestTmux_BuildsAndAddsWhatIsMissing(t *testing.T) {
 	tm := &Tmux{Opts: launchers().Tmux, run: fake.run, Env: Env{Getenv: func(string) string { return "" },
 		Exec: func(argv []string) error { attached = argv; return nil }}}
 
-	if err := tm.Open(context.Background(), testPlan()); err != nil {
+	err := tm.Open(context.Background(), testPlan())
+	if err != nil {
 		t.Fatal(err)
 	}
 	// app's three agents spill past two panes into app-2; lib gets its own.
@@ -160,13 +172,15 @@ func TestTmux_BuildsAndAddsWhatIsMissing(t *testing.T) {
 	if len(fake.windows) != 3 || !names["app"] || !names["app-2"] || !names["lib"] {
 		t.Errorf("windows = %v", fake.windows)
 	}
-	if fake.count("new-session -d -s gitstead-daily") != 1 || fake.count("split-window") != 1 {
+	unexpected := fake.count("new-session -d -s gitstead-daily") != 1 || fake.count("split-window") != 1
+	if unexpected {
 		t.Errorf("calls:\n%s", strings.Join(fake.calls, "\n"))
 	}
 	if !slices.Contains(fake.calls, "select-pane -t %1 -T app/agent-1") {
 		t.Error("panes aren't titled")
 	}
-	if want := []string{"tmux", "attach-session", "-t", "=gitstead-daily"}; !slices.Equal(attached, want) {
+	want := []string{"tmux", "attach-session", "-t", "=gitstead-daily"}
+	if !slices.Equal(attached, want) {
 		t.Errorf("attach = %v", attached)
 	}
 
@@ -174,10 +188,12 @@ func TestTmux_BuildsAndAddsWhatIsMissing(t *testing.T) {
 	more := testPlan()
 	more.Workspaces[1].Agents = append(more.Workspaces[1].Agents, Agent{Name: "agent-2", Dir: "/ws/lib/agent-2", Command: "run lib 2", Title: "lib/agent-2"})
 	fake.calls = nil
-	if err := tm.Open(context.Background(), more); err != nil {
+	err = tm.Open(context.Background(), more)
+	if err != nil {
 		t.Fatal(err)
 	}
-	if fake.count("new-session") != 0 || fake.count("new-window") != 0 || fake.count("split-window -t @3") != 1 {
+	unexpected = fake.count("new-session") != 0 || fake.count("new-window") != 0 || fake.count("split-window -t @3") != 1
+	if unexpected {
 		t.Errorf("reopening should only split lib's window:\n%s", strings.Join(fake.calls, "\n"))
 	}
 
@@ -185,7 +201,8 @@ func TestTmux_BuildsAndAddsWhatIsMissing(t *testing.T) {
 	tm.Opts.OnExists = "recreate"
 	fake.calls = nil
 	_ = tm.Open(context.Background(), testPlan())
-	if fake.count("kill-session") != 1 {
+	count := fake.count("kill-session")
+	if count != 1 {
 		t.Error("recreate didn't kill the session")
 	}
 	tm.Opts.OnExists = "attach"
@@ -200,14 +217,19 @@ func TestTmux_ControlModeAndRemote(t *testing.T) {
 	fake := &fakeTmux{windows: map[string]string{}}
 	var attached []string
 	tm := &Tmux{Opts: launchers().Tmux, run: fake.run, Env: Env{
-		Getenv: func(k string) string { return map[string]string{"TERM_PROGRAM": "iTerm.app"}[k] },
-		Exec:   func(argv []string) error { attached = argv; return nil }}}
+		Getenv: func(k string) string {
+			getenv := map[string]string{"TERM_PROGRAM": "iTerm.app"}[k]
+			return getenv
+		},
+		Exec: func(argv []string) error { attached = argv; return nil }}}
 	p := testPlan()
 	p.Host = "me@buildbox"
-	if err := tm.Open(context.Background(), p); err != nil {
+	err := tm.Open(context.Background(), p)
+	if err != nil {
 		t.Fatal(err)
 	}
-	if want := []string{"ssh", "-t", "me@buildbox", "tmux -CC attach-session -t '=gitstead-daily'"}; !slices.Equal(attached, want) {
+	want := []string{"ssh", "-t", "me@buildbox", "tmux -CC attach-session -t '=gitstead-daily'"}
+	if !slices.Equal(attached, want) {
 		t.Errorf("attach = %q", attached)
 	}
 	out, err := tm.Print(p)
@@ -215,7 +237,8 @@ func TestTmux_ControlModeAndRemote(t *testing.T) {
 		t.Errorf("Print = %s, %v", out, err)
 	}
 	tm.Opts.Socket = "agents"
-	if out, err := tm.Print(testPlan()); err != nil || !strings.Contains(out, "tmux -L agents split-window") {
+	out, err = tm.Print(testPlan())
+	if err != nil || !strings.Contains(out, "tmux -L agents split-window") {
 		t.Errorf("Print on a socket = %s, %v", out, err)
 	}
 }
@@ -238,7 +261,8 @@ func TestGridSplits(t *testing.T) {
 		for _, s := range gridSplits(tt.n, tt.layout) {
 			got = append(got, fmt.Sprintf("%d%c", s.from, s.direction[0]))
 		}
-		if strings.Join(got, " ") != tt.want {
+		splits := strings.Join(got, " ")
+		if splits != tt.want {
 			t.Errorf("gridSplits(%d, %s) = %v, want %s", tt.n, tt.layout, got, tt.want)
 		}
 	}
@@ -272,6 +296,19 @@ func TestITerm_Script(t *testing.T) {
 type fakeMuxy struct {
 	calls    [][]string
 	projects map[string]string // dir -> id
+	// removed counts deleted projects, so a new id is never an old one's.
+	removed int
+	// down fails server status, as when no server runs.
+	down bool
+	// home is the id of Muxy's home project, among projects.
+	home string
+	// parents maps a project to the project it hangs off.
+	parents map[string]string
+	// terminals counts each project's live sessions.
+	terminals map[string]int
+	// failing fails each command that starts with one of these, such as
+	// "project delete p1".
+	failing []string
 }
 
 func (f *fakeMuxy) cli(_ context.Context, args ...string) ([]byte, error) {
@@ -279,24 +316,89 @@ func (f *fakeMuxy) cli(_ context.Context, args ...string) ([]byte, error) {
 	if args[0] == "--host" {
 		args = args[2:]
 	}
-	if args[0] == "project" && args[1] == "add" {
+	line := strings.Join(args, " ")
+	for _, prefix := range f.failing {
+		if strings.HasPrefix(line, prefix) {
+			err := fmt.Errorf("muxy %s: exit status 1", line)
+			return nil, err
+		}
+	}
+	command := args[0] + " " + args[1]
+	switch command {
+	case "server status":
+		if f.down {
+			err := errors.New("muxy server status: exit status 1")
+			return nil, err
+		}
+		status := []byte(`{"build":{"version":"2.6.0","compatibility":21,"protocol":[2]},"instance":1}`)
+		return status, nil
+	case "project add":
 		id, ok := f.projects[args[2]]
 		if !ok {
-			id = fmt.Sprintf("p%d", len(f.projects)+1)
+			id = fmt.Sprintf("p%d", len(f.projects)+f.removed+1)
 			f.projects[args[2]] = id
 		}
-		return []byte(`{"id":"` + id + `","name":"x"}`), nil
-	}
-	if args[0] == "session" && args[1] == "create" {
-		return []byte("1234\n"), nil
+		project := []byte(`{"id":"` + id + `","name":"x","directory":"` + args[2] + `","home":false,"parent_id":null}`)
+		return project, nil
+	case "project list":
+		list := f.projectList()
+		return list, nil
+	case "project delete":
+		for dir, id := range f.projects {
+			if id == args[2] {
+				delete(f.projects, dir)
+				f.removed++
+			}
+		}
+		deleted := []byte("ok\n")
+		return deleted, nil
+	case "session list":
+		list := f.sessionList()
+		return list, nil
+	case "session create":
+		session := []byte("1234\n")
+		return session, nil
 	}
 	return nil, nil
 }
 
+// projectList is what muxy project list --json prints for f's projects.
+func (f *fakeMuxy) projectList() []byte {
+	var list []string
+	for _, dir := range slices.Sorted(maps.Keys(f.projects)) {
+		id := f.projects[dir]
+		parent := "null"
+		parentID, ok := f.parents[id]
+		if ok {
+			parent = `"` + parentID + `"`
+		}
+		home := id == f.home
+		item := fmt.Sprintf(`{"id":%q,"name":"x","directory":%q,"home":%t,"parent_id":%s,"kind":null,"color":"#3e63dd","icon":null}`, id, dir, home, parent)
+		list = append(list, item)
+	}
+	projects := []byte("[" + strings.Join(list, ",") + "]")
+	return projects
+}
+
+// sessionList is what muxy session list --json prints for f's terminals.
+func (f *fakeMuxy) sessionList() []byte {
+	var list []string
+	for _, id := range slices.Sorted(maps.Keys(f.terminals)) {
+		for n := range f.terminals[id] {
+			item := fmt.Sprintf(`{"id":"%s-%d","project_id":%q,"directory":"/","status":"Live","attached":false,"owner":null}`, id, n, id)
+			list = append(list, item)
+		}
+	}
+	sessions := []byte("[" + strings.Join(list, ",") + "]")
+	return sessions
+}
+
 func (f *fakeMuxy) find(words ...string) [][]string {
 	var out [][]string
+	wanted := strings.Join(words, " ")
 	for _, c := range f.calls {
-		if strings.Contains(strings.Join(c, " "), strings.Join(words, " ")) {
+		call := strings.Join(c, " ")
+		if strings.Contains(call, wanted) {
 			out = append(out, c)
 		}
 	}
@@ -309,19 +411,23 @@ func TestMuxy_LayoutsSessionsAndPruning(t *testing.T) {
 	m := &Muxy{Opts: launchers().Muxy, cli: fake.cli, Env: Env{Stdout: &out}, Recorded: map[string]string{"gone": "p9"}}
 	m.Opts.Host, m.Opts.PruneProjects = "me@buildbox", true
 
-	if err := m.Open(context.Background(), testPlan()); err != nil {
+	err := m.Open(context.Background(), testPlan())
+	if err != nil {
 		t.Fatal(err)
 	}
 	if m.Projects["app"] != "p1" || m.Projects["lib"] != "p2" {
 		t.Errorf("projects = %v", m.Projects)
 	}
-	if got := fake.find("--host me@buildbox project add /ws/app --name app --reuse --json"); len(got) != 1 {
+	got := fake.find("--host me@buildbox project add /ws/app --name app --reuse --json")
+	if len(got) != 1 {
 		t.Errorf("project add: %v", fake.calls)
 	}
-	if got := fake.find("project set-color p1 #4F8EF7"); len(got) != 1 {
+	got = fake.find("project set-color p1 #4F8EF7")
+	if len(got) != 1 {
 		t.Error("projects aren't colored")
 	}
-	if got := fake.find("project delete p9 --yes"); len(got) != 1 {
+	got = fake.find("project delete p9 --yes")
+	if len(got) != 1 {
 		t.Error("a project for a workspace no longer in the fleet wasn't pruned")
 	}
 	writes := fake.find("exec p1 -- /bin/sh -c")
@@ -333,7 +439,8 @@ func TestMuxy_LayoutsSessionsAndPruning(t *testing.T) {
 		t.Errorf("layout file = %s", w[len(w)-2])
 	}
 	var layout muxyLayout
-	if err := json.Unmarshal([]byte(w[len(w)-1]), &layout); err != nil || len(layout.Tabs) != 3 || layout.Tabs[2].Command != "gitstead ws run app agent-3" {
+	err = json.Unmarshal([]byte(w[len(w)-1]), &layout)
+	if err != nil || len(layout.Tabs) != 3 || layout.Tabs[2].Command != "gitstead ws run app agent-3" {
 		t.Errorf("layout = %+v, %v", layout, err)
 	}
 
@@ -341,13 +448,16 @@ func TestMuxy_LayoutsSessionsAndPruning(t *testing.T) {
 	fake.calls = nil
 	p := testPlan()
 	p.Workspaces[0].Agents[1].State = "running"
-	if err := m.Open(context.Background(), p); err != nil {
+	err = m.Open(context.Background(), p)
+	if err != nil {
 		t.Fatal(err)
 	}
-	if got := fake.find("session create"); len(got) != 3 {
+	got = fake.find("session create")
+	if len(got) != 3 {
 		t.Errorf("sessions for 3 of 4 agents, one running: %v", got)
 	}
-	if got := fake.find("session create p1 --directory /ws/app/agent-1 -- gitstead ws run app agent-1"); len(got) != 1 {
+	got = fake.find("session create p1 --directory /ws/app/agent-1 -- gitstead ws run app agent-1")
+	if len(got) != 1 {
 		t.Errorf("session create: %v", fake.calls)
 	}
 }
@@ -369,7 +479,8 @@ func TestMuxy_State(t *testing.T) {
 	initial := `{"version": 3, "unknown": {"kept": true}, "window": {}, "projects": [
 		{"id": "p1", "name": "app", "tabs": []},
 		{"id": "p2", "name": "lib", "tabs": [{"id": "existing"}]}]}`
-	if err := os.WriteFile(path, []byte(initial), 0o600); err != nil {
+	err := os.WriteFile(path, []byte(initial), 0o600)
+	if err != nil {
 		t.Fatal(err)
 	}
 	app := &fakeApp{path: path, running: true}
@@ -378,16 +489,19 @@ func TestMuxy_State(t *testing.T) {
 	cli := func(ctx context.Context, args ...string) ([]byte, error) {
 		if args[0] == "session" && args[1] == "list" {
 			live = 3
-			return []byte(strings.Repeat("s\tp1\tLive\tno\t/d\n", live)), nil
+			cli := []byte(strings.Repeat("s\tp1\tLive\tno\t/d\n", live))
+			return cli, nil
 		}
-		return fake.cli(ctx, args...)
+		cli, cliErr := fake.cli(ctx, args...)
+		return cli, cliErr
 	}
 	asked := ""
 	var out bytes.Buffer
 	m := &Muxy{Opts: launchers().Muxy, cli: cli, app: app, Env: Env{Stdout: &out, Confirm: func(q string) bool { asked = q; return true }}}
 	m.Opts.Open = "state"
 
-	if err := m.Open(context.Background(), testPlan()); err != nil {
+	err = m.Open(context.Background(), testPlan())
+	if err != nil {
 		t.Fatalf("%v\n%s", err, out.String())
 	}
 	if asked == "" || app.quits != 1 || !app.running {
@@ -398,26 +512,32 @@ func TestMuxy_State(t *testing.T) {
 		t.Fatal(err)
 	}
 	tabs := tabsOf(st, "p1")
-	if len(tabs) != 3 || len(tabsOf(st, "p2")) != 1 {
+	unexpected := len(tabs) != 3 || len(tabsOf(st, "p2")) != 1
+	if unexpected {
 		t.Fatalf("tabs: app %d, lib %d; want 3 added to app, lib's left", len(tabs), len(tabsOf(st, "p2")))
 	}
 	tab := tabs[0].(map[string]any)
 	pane := tab["panes"].([]any)[0].(map[string]any)["id"].(string)
-	if cmd := st["startup_commands"].(map[string]any)[pane]; cmd != "gitstead ws run app agent-1" || tab["custom_title"] != "app/agent-1" {
+	cmd := st["startup_commands"].(map[string]any)[pane]
+	if cmd != "gitstead ws run app agent-1" || tab["custom_title"] != "app/agent-1" {
 		t.Errorf("tab %v, command %v", tab, cmd)
 	}
 	if st["unknown"] == nil {
 		t.Error("state gitstead doesn't know was dropped")
 	}
-	if _, err := os.Stat(path + ".gitstead-backup"); err != nil {
+	_, err = os.Stat(path + ".gitstead-backup")
+	if err != nil {
 		t.Error("the previous state wasn't kept")
 	}
 
 	// Another version is refused, untouched.
-	if err := os.WriteFile(path, []byte(`{"version": 4, "projects": []}`), 0o600); err != nil {
+	err = os.WriteFile(path, []byte(`{"version": 4, "projects": []}`), 0o600)
+	if err != nil {
 		t.Fatal(err)
 	}
-	if err := m.Open(context.Background(), testPlan()); err == nil || !strings.Contains(err.Error(), "version") {
+	err = m.Open(context.Background(), testPlan())
+	unexpected = err == nil || !strings.Contains(err.Error(), "version")
+	if unexpected {
 		t.Errorf("Open on version 4 = %v", err)
 	}
 	m.Opts.Restart = "never"
@@ -427,15 +547,17 @@ func TestPlugin(t *testing.T) {
 	dir := t.TempDir()
 	got := filepath.Join(dir, "plan.json")
 	script := "#!/bin/sh\ncat > " + got + "\n"
-	if err := os.WriteFile(filepath.Join(dir, PluginPrefix+"wez"), []byte(script), 0o755); err != nil {
+	err := os.WriteFile(filepath.Join(dir, PluginPrefix+"wez"), []byte(script), 0o755)
+	if err != nil {
 		t.Fatal(err)
 	}
 	cfg := launchers()
 	cfg.Plugins = map[string]map[string]any{"wez": {"tabs": "per-agent"}}
 	env := Env{Getenv: func(string) string { return "" }, LookPath: func(name string) (string, error) {
 		p := filepath.Join(dir, name)
-		if _, err := os.Stat(p); err != nil {
-			return "", err
+		_, statErr := os.Stat(p)
+		if statErr != nil {
+			return "", statErr
 		}
 		return p, nil
 	}, Stdout: os.Stdout, Stderr: os.Stderr}
@@ -444,15 +566,19 @@ func TestPlugin(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := l.Open(context.Background(), testPlan()); err != nil {
+	err = l.Open(context.Background(), testPlan())
+	if err != nil {
 		t.Fatal(err)
 	}
 	var p Plan
 	data, _ := os.ReadFile(got)
-	if err := json.Unmarshal(data, &p); err != nil || p.Agents() != 4 || p.Options["tabs"] != "per-agent" {
+	err = json.Unmarshal(data, &p)
+	unexpected := err != nil || p.Agents() != 4 || p.Options["tabs"] != "per-agent"
+	if unexpected {
 		t.Errorf("the plugin got %s (%v)", data, err)
 	}
-	if _, err := New("nope", cfg, env); err == nil {
+	_, err = New("nope", cfg, env)
+	if err == nil {
 		t.Error("a launcher with no plugin on PATH was made")
 	}
 }
@@ -474,11 +600,15 @@ func TestAuto(t *testing.T) {
 		{map[string]string{}, true, "tmux"},
 		{map[string]string{}, false, ""},
 	} {
-		env := Env{Getenv: func(k string) string { return tt.env[k] }, LookPath: func(string) (string, error) {
+		env := Env{Getenv: func(k string) string {
+			getenv := tt.env[k]
+			return getenv
+		}, LookPath: func(string) (string, error) {
 			if tt.tmux {
 				return "/usr/bin/tmux", nil
 			}
-			return "", errors.New("not found")
+			err := errors.New("not found")
+			return "", err
 		}}
 		l, err := New("auto", launchers(), env)
 		switch {

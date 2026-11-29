@@ -104,6 +104,10 @@ type MuxyConfig struct {
 	// PruneProjects removes the projects it made for workspaces no longer
 	// in the fleet.
 	PruneProjects bool `koanf:"prune_projects" yaml:"prune_projects,omitempty"`
+	// SyncProjects keeps a project on this machine's Muxy server for every
+	// workspace here, opened or not: made with the workspace, made again
+	// where it moves, and removed with it once no terminal runs in it.
+	SyncProjects bool `koanf:"sync_projects" yaml:"sync_projects,omitempty"`
 	// Command is the muxy CLI; empty for muxy on PATH, else the app's.
 	Command string `koanf:"command" yaml:"command,omitempty"`
 }
@@ -115,7 +119,8 @@ var BuiltinLaunchers = []string{"auto", "tmux", "iterm", "muxy"}
 func (c *Config) FindFleet(name string) *Fleet {
 	for i := range c.Fleets {
 		if c.Fleets[i].Name == name {
-			return &c.Fleets[i]
+			fleet := &c.Fleets[i]
+			return fleet
 		}
 	}
 	return nil
@@ -128,52 +133,67 @@ func validateFleets(cfg *Config) error {
 	l := cfg.Launchers
 	for name := range l.Plugins {
 		if !validName(name) || strings.Contains(name, ".") || slices.Contains(BuiltinLaunchers, name) {
-			return fmt.Errorf("launchers.plugins: %q can't name a plugin: use letters, digits, '-' and '_', and not a built-in launcher's name", name)
+			err := fmt.Errorf("launchers.plugins: %q can't name a plugin: use letters, digits, '-' and '_', and not a built-in launcher's name", name)
+			return err
 		}
 	}
 	known := func(launcher string) bool {
 		_, plugin := l.Plugins[launcher]
-		return launcher == "" || slices.Contains(BuiltinLaunchers, launcher) || plugin || validName(launcher)
+		known := launcher == "" || slices.Contains(BuiltinLaunchers, launcher) || plugin || validName(launcher)
+		return known
 	}
 	if !known(l.Default) {
-		return fmt.Errorf("launchers.default %q is not a launcher", l.Default)
+		err := fmt.Errorf("launchers.default %q is not a launcher", l.Default)
+		return err
 	}
-	if c := l.Muxy.Color; c != "auto" && c != "none" && !colorRE.MatchString(c) {
-		return fmt.Errorf("launchers.muxy.color %q: use auto, none or #RRGGBB", c)
+	c := l.Muxy.Color
+	if c != "auto" && c != "none" && !colorRE.MatchString(c) {
+		err := fmt.Errorf("launchers.muxy.color %q: use auto, none or #RRGGBB", c)
+		return err
 	}
 	for _, tmpl := range []struct{ key, value string }{
 		{"launchers.title", l.Title}, {"launchers.tmux.session", l.Tmux.Session},
 		{"launchers.iterm.badge", l.ITerm.Badge}, {"launchers.muxy.project_name", l.Muxy.ProjectName},
 	} {
-		if _, err := RenderLaunch(tmpl.value, LaunchNames{Fleet: "f", Workspace: "w", Agent: "a", Profile: "p"}); err != nil {
-			return fmt.Errorf("%s: %w", tmpl.key, err)
+		_, err := RenderLaunch(tmpl.value, LaunchNames{Fleet: "f", Workspace: "w", Agent: "a", Profile: "p"})
+		if err != nil {
+			err = fmt.Errorf("%s: %w", tmpl.key, err)
+			return err
 		}
 	}
 
 	names := map[string]bool{}
 	for _, f := range cfg.Fleets {
 		if !validName(f.Name) || strings.Contains(f.Name, ".") {
-			return fmt.Errorf("fleet %q: a name is letters, digits, '-' and '_', starting with a letter or digit", f.Name)
+			err := fmt.Errorf("fleet %q: a name is letters, digits, '-' and '_', starting with a letter or digit", f.Name)
+			return err
 		}
 		if names[f.Name] {
-			return fmt.Errorf("duplicate fleet name: %q", f.Name)
+			err := fmt.Errorf("duplicate fleet name: %q", f.Name)
+			return err
 		}
 		names[f.Name] = true
 		seen := map[string]bool{}
 		for _, w := range f.Workspaces {
 			if seen[w] {
-				return fmt.Errorf("fleet %q lists workspace %q twice", f.Name, w)
+				err := fmt.Errorf("fleet %q lists workspace %q twice", f.Name, w)
+				return err
 			}
 			seen[w] = true
-			if f.Host == "" && cfg.FindWorkspace(w) == nil && !validName(w) {
-				return fmt.Errorf("fleet %q: %q is not a workspace name", f.Name, w)
+			notWorkspace := f.Host == "" && cfg.FindWorkspace(w) == nil && !validName(w)
+			if notWorkspace {
+				err := fmt.Errorf("fleet %q: %q is not a workspace name", f.Name, w)
+				return err
 			}
 		}
 		if !known(f.Launcher) {
-			return fmt.Errorf("fleet %q: launcher %q is not a launcher", f.Name, f.Launcher)
+			err := fmt.Errorf("fleet %q: launcher %q is not a launcher", f.Name, f.Launcher)
+			return err
 		}
-		if f.Agent != "" && f.Host == "" && len(cfg.Agents) > 0 && cfg.FindAgent(f.Agent) == nil {
-			return fmt.Errorf("fleet %q: unknown agent %q (declare it under agents:)", f.Name, f.Agent)
+		unknownAgent := f.Agent != "" && f.Host == "" && len(cfg.Agents) > 0 && cfg.FindAgent(f.Agent) == nil
+		if unknownAgent {
+			err := fmt.Errorf("fleet %q: unknown agent %q (declare it under agents:)", f.Name, f.Agent)
+			return err
 		}
 	}
 	return nil
@@ -186,5 +206,6 @@ type LaunchNames struct {
 
 // RenderLaunch renders a launcher template.
 func RenderLaunch(tmpl string, names LaunchNames) (string, error) {
-	return render("template", tmpl, names)
+	rendered, err := render("template", tmpl, names)
+	return rendered, err
 }

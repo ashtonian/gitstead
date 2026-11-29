@@ -101,6 +101,9 @@ type Context struct {
 	changes changesJSON
 	// emitted records that the command's document was written to Out.
 	emitted bool
+	// verifyMuxyProjects has SyncMuxyProjects ask Muxy even when state
+	// agrees with the projects recorded; sync sets it.
+	verifyMuxyProjects bool
 
 	// Lazily loaded
 	cfg    *config.Config
@@ -114,23 +117,28 @@ func (c *Context) GoCtx() context.Context {
 	if c.Ctx != nil {
 		return c.Ctx
 	}
-	return context.Background()
+	goCtx := context.Background()
+	return goCtx
 }
 
 // ConfigPath is the config file's path: the one given, else the default.
 func (c *Context) ConfigPath() string {
 	if c.Config == "" {
-		return config.DefaultConfigPath()
+		configPath := config.DefaultConfigPath()
+		return configPath
 	}
-	return config.ExpandHome(c.Config)
+	configPath := config.ExpandHome(c.Config)
+	return configPath
 }
 
 // StatePath is the state file's path: the one given, else the default.
 func (c *Context) StatePath() string {
 	if c.State == "" {
-		return config.DefaultStatePath()
+		statePath := config.DefaultStatePath()
+		return statePath
 	}
-	return config.ExpandHome(c.State)
+	statePath := config.ExpandHome(c.State)
+	return statePath
 }
 
 // LoadConfig loads and validates the config file. Only the default file may
@@ -158,7 +166,8 @@ func (c *Context) LoadConfig() (*config.Config, error) {
 // ReloadConfig loads the config file again, after a command changed it.
 func (c *Context) ReloadConfig() (*config.Config, error) {
 	c.cfg = nil
-	return c.LoadConfig()
+	reloadConfig, err := c.LoadConfig()
+	return reloadConfig, err
 }
 
 // Emit writes v, the command's result, as the one JSON document --json
@@ -173,10 +182,11 @@ func (c *Context) Emit(v any) error {
 	enc := json.NewEncoder(&buf)
 	enc.SetIndent("", "  ")
 	enc.SetEscapeHTML(false)
-	if err := enc.Encode(v); err != nil {
+	err := enc.Encode(v)
+	if err != nil {
 		return err
 	}
-	_, err := io.WriteString(out, repourl.Redact(buf.String()))
+	_, err = io.WriteString(out, repourl.Redact(buf.String()))
 	c.emitted = err == nil
 	return err
 }
@@ -186,16 +196,21 @@ func (c *Context) Emit(v any) error {
 func (c *Context) relay(data []byte, from string) error {
 	var doc json.RawMessage
 	dec := json.NewDecoder(bytes.NewReader(data))
-	if err := dec.Decode(&doc); err != nil || !errors.Is(dec.Decode(new(json.RawMessage)), io.EOF) {
-		return fmt.Errorf("gitstead on %s didn't print one JSON document (is it older than this one?): %s", from, firstLineOf(string(data)))
+	err := dec.Decode(&doc)
+	failed := err != nil || !errors.Is(dec.Decode(new(json.RawMessage)), io.EOF)
+	if failed {
+		err = fmt.Errorf("gitstead on %s didn't print one JSON document (is it older than this one?): %s", from, firstLineOf(string(data)))
+		return err
 	}
-	return c.Emit(doc)
+	err = c.Emit(doc)
+	return err
 }
 
 // errNoJSON is what a command with no result to print as JSON returns under
 // --json: one that takes the terminal, or only changes your shell.
 func errNoJSON(what string) error {
-	return fmt.Errorf("%s has no JSON output", what)
+	err := fmt.Errorf("%s has no JSON output", what)
+	return err
 }
 
 // LoadState loads the state file, creating it if it doesn't exist.
@@ -219,7 +234,8 @@ func (c *Context) Logger() *slog.Logger {
 	// A config that doesn't load is the command's error to report; its log
 	// settings are the defaults meanwhile.
 	settings := config.Defaults().Log
-	if cfg, err := c.LoadConfig(); err == nil {
+	cfg, loadConfigErr := c.LoadConfig()
+	if loadConfigErr == nil {
 		settings = cfg.Log
 	}
 	configured := slog.LevelInfo
@@ -236,9 +252,11 @@ func (c *Context) Logger() *slog.Logger {
 	handler := func(w io.Writer, level slog.Level) slog.Handler {
 		opts := &slog.HandlerOptions{Level: level}
 		if settings.Format == "text" {
-			return slog.NewTextHandler(w, opts)
+			textHandler := slog.NewTextHandler(w, opts)
+			return textHandler
 		}
-		return slog.NewJSONHandler(w, opts)
+		jsonHandler := slog.NewJSONHandler(w, opts)
+		return jsonHandler
 	}
 	h := handler(os.Stderr, terminal)
 	if settings.File != "" {
@@ -260,11 +278,14 @@ func (c *Context) Logger() *slog.Logger {
 // it aside once it has grown past its bound. A log that can't be rotated is
 // still opened: its growth is reported, not a reason to stop logging.
 func openLogFile(path string) (*os.File, error) {
-	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+	err := os.MkdirAll(filepath.Dir(path), 0o700)
+	if err != nil {
 		return nil, err
 	}
-	if _, err := logfile.Rotate(path, logfile.MaxBytes); err != nil {
+	_, err = logfile.Rotate(path, logfile.MaxBytes)
+	if err != nil {
 		fmt.Fprintf(os.Stderr, "gitstead: %v\n", err)
 	}
-	return os.OpenFile(path, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o600)
+	logFile, err := os.OpenFile(path, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o600)
+	return logFile, err
 }

@@ -88,7 +88,9 @@ func main() {
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "error: %v\n", err)
 	}
-	if code := cmd.Conclude(run, err); code != 0 {
+	cmd.SyncMuxyProjects(run)
+	code := cmd.Conclude(run, err)
+	if code != 0 {
 		os.Exit(code)
 	}
 }

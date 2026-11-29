@@ -1349,6 +1349,13 @@ workspaces:
 fleets:
   daily: {name: daily, launcher: muxy, opened: 2026-10-12T15:00:00Z, muxy_projects: {app: "8f2c..."}}
 
+# The Muxy projects kept for this machine's workspaces (launchers.muxy.
+# sync_projects): one per workspace, plus any whose workspace went or moved
+# while terminals ran in it (pending), until a sync removes it.
+muxy_projects:
+  - {workspace: app, id: "8f2c...", dir: /Users/me/workspaces/app}
+  - {workspace: old-app, id: "51d0...", dir: /Users/me/workspaces/old-app, pending: true}
+
 # Archives made before copies and repos were taken away: bundles of unique
 # work, and whole clones (clone: true; path is the clone's directory).
 archives:
@@ -1465,6 +1472,7 @@ workspace actions. `apply` applies everything.
 ```
 State lock:    <state_file>.lock       (e.g. ~/.local/share/gitstead/state.yaml.lock)
 Sync run lock: <state_file>.sync.lock
+Muxy projects: <state_file>.muxy-projects.lock
 Repo lock:     <repo's git common dir>/gitstead.lock, shared or exclusive
 Mechanism:     flock(fd, LOCK_EX | LOCK_NB), retried every 100ms (repo lock: 50ms)
 ```
@@ -1498,7 +1506,9 @@ Commands that apply a plan (`sync`, `apply`, `clone`, `adopt`, `discover
 without the lock and record each change with an update, sharing the update with
 the changes recorded meanwhile, so two runs' changes never overwrite each
 other. The sync run lock keeps syncs from overlapping; it never
-waits, and a sync that finds it held exits 0. Locks are per open file
+waits, and a sync that finds it held exits 0. The Muxy projects lock keeps
+two commands from syncing Muxy projects at once: the second waits up to
+`lock_timeout`, re-reads state, and finds the first's work done. Locks are per open file
 description, so a process never holds the state lock while asking for it again.
 
 Stale cleanup under `remove_and_delete` follows the same protocol: repos are
@@ -2434,8 +2444,40 @@ JSON on stdin, with `options` from `launchers.plugins.<name>`.
 | --- | --- | --- |
 | tmux | A session per fleet, a window per workspace (or agent), a pane per agent, spilling past `max_panes` into `<ws>-2`… | `new-session`/`new-window`/`split-window -e GITSTEAD_LAUNCHER=tmux -c <replica> <command>`; each pane gets the option `@gitstead-agent=<ws>/<agent>`, its title (`select-pane -T`, `allow-set-title off`) and `remain-on-exit`. An existing session is attached, filled with the agents it lacks (found by that option), or rebuilt (`on_exists`). Attach replaces gitstead (`tmux attach`, `-CC` in iTerm under `control_mode: auto`), or switches the client inside tmux; with `host:`, both run through `ssh -t`. |
 | iTerm | A window, a tab per workspace (or agent), a split per agent | One AppleScript through `osascript`: create the window (or a tab in the current one), split each tab in √n columns read left to right (or `columns`/`rows`), name each session, wait `type_delay`, write the badge escape (`OSC 1337 SetBadgeFormat`) and the command, through `ssh -t <host>` for a remote fleet. |
-| Muxy | A project per workspace, a tab per agent | `muxy [--host h] project add <dir> --name <n> --reuse --json`, `project set-color`, then by `open`: `layout` writes `.muxy/layouts/<name>.json` (`{"tabs": [{"name", "command"}]}`) through `muxy exec`; `sessions` runs `session create <project> --directory <replica> -- <command>` for each agent not running; `state` waits for the app to list the projects, quits it (asking under `restart: ask`), adds tabs to projects with none in `~/Library/Application Support/Muxy 2/desktop-state.json` (format 3 only; each pane's command in `startup_commands`), saves the old file beside it, relaunches the app and waits for the sessions. `prune_projects` deletes the projects recorded for workspaces no longer in the fleet. |
+| Muxy | A project per workspace, a tab per agent | `muxy [--host h] project add <dir> --name <n> --reuse --json`, `project set-color`, then by `open`: `layout` writes `.muxy/layouts/<name>.json` (`{"tabs": [{"name", "command"}]}`) through `muxy exec`; `sessions` runs `session create <project> --directory <replica> -- <command>` for each agent not running; `state` waits for the app to list the projects, quits it (asking under `restart: ask`), adds tabs to projects with none in `~/Library/Application Support/Muxy 2/desktop-state.json` (format 3 only; each pane's command in `startup_commands`), saves the old file beside it, relaunches the app and waits for the sessions. `prune_projects` deletes the projects recorded for workspaces no longer in the fleet; with `sync_projects`, only on another host. `sync_projects` keeps a project on this machine for every workspace here after every command (`muxy server status --json`, `project list --json`, `session list --json`, `project add --reuse`, `project delete <id> --yes`); see below. |
 | plugin | Whatever it does | The plan on stdin; its exit status is the launch's. |
+
+**Muxy projects for every workspace** (`launchers.muxy.sync_projects`).
+`main` runs `SyncMuxyProjects` after every command, whatever it returned.
+It does nothing unless the command loaded config and state. Otherwise it
+takes the Muxy projects lock, re-reads state and splits it:
+
+- the workspaces whose directories exist, which should have a project;
+- the records of workspaces still in state whose directories are missing,
+  which are held unchanged;
+- every other record.
+
+When every present workspace has a non-pending record at its directory, and
+no non-pending record lacks one, it stops without running muxy. `sync` skips
+that check. Otherwise it runs `server status` (exit 1 means no server, so
+nothing happens and no server is started), then lists projects and live
+sessions, then, workspace by workspace in name order:
+
+- it keeps the record whose project still exists at the workspace's
+  directory;
+- otherwise it records `project add --reuse` (coloring a new project).
+
+Then it handles each remaining record:
+
+- dropped if its project is kept for another workspace, gone from Muxy, or
+  Muxy's home project;
+- kept pending while the project has live sessions or child projects
+  (`parent_id`), reported only the first time;
+- otherwise deleted.
+
+A failed command is logged and noted on stderr. A failed add records
+nothing, and a failed delete stays pending, so the next run retries. The
+records, plus the held ones, are written with one state update.
 
 ### Publish
 

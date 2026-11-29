@@ -20,6 +20,7 @@ import (
 )
 
 func (c *SyncCmd) Run(ctx *Context) error {
+	ctx.verifyMuxyProjects = true
 	cfg, err := ctx.LoadConfig()
 	if err != nil {
 		return err
@@ -44,11 +45,14 @@ func (c *SyncCmd) Run(ctx *Context) error {
 		if !ctx.Quiet {
 			fmt.Fprintln(os.Stderr, "Another sync is running, skipping.")
 		}
-		return ctx.finish(map[string]string{"skipped": "another sync is running"}, nil)
+		err = ctx.finish(map[string]string{"skipped": "another sync is running"}, nil)
+		return err
 	}
 	defer release()
-	if err := st.Reload(); err != nil {
-		return fmt.Errorf("reloading state: %w", err)
+	reloadErr := st.Reload()
+	if reloadErr != nil {
+		err = fmt.Errorf("reloading state: %w", reloadErr)
+		return err
 	}
 
 	log := ctx.Logger()
@@ -89,10 +93,11 @@ func (c *SyncCmd) Run(ctx *Context) error {
 		if discovery.AnyFailed(results) {
 			log.Warn("skipping stale detection: one or more discovery rules failed")
 		} else {
-			outcome, err := staleCleanup(ctx, cfg, st).Run(st, discoveredKeys(scope.Discovered), scope.Rules)
+			cleanup := staleCleanup(ctx, cfg, st)
+			outcome, staleErr := cleanup.Run(st, discoveredKeys(scope.Discovered), scope.Rules)
 			tried++
-			if err != nil {
-				failures = append(failures, syncError{"stale cleanup", err})
+			if staleErr != nil {
+				failures = append(failures, syncError{"stale cleanup", staleErr})
 			}
 			doc.Stale = &staleJSON{NewlyStale: outcome.NewlyStale, Reapable: outcome.Reapable, Reaped: outcome.Reaped}
 			for _, key := range slices.Sorted(maps.Keys(outcome.Kept)) {
@@ -110,8 +115,10 @@ func (c *SyncCmd) Run(ctx *Context) error {
 
 	machine := ""
 	if offsiteWanted(cfg) {
-		if machine, err = ensureMachine(cfg, st); err != nil {
-			return fmt.Errorf("naming this machine for offsite refs: %w", err)
+		machine, err = ensureMachine(cfg, st)
+		if err != nil {
+			err = fmt.Errorf("naming this machine for offsite refs: %w", err)
+			return err
 		}
 	}
 	jobs, skippedRecent := c.jobs(cfg, st, pass, machine)
@@ -126,7 +133,8 @@ func (c *SyncCmd) Run(ctx *Context) error {
 		return nil
 	})
 	if err != nil {
-		return fmt.Errorf("recording the sync: %w", err)
+		err = fmt.Errorf("recording the sync: %w", err)
+		return err
 	}
 
 	// Archive retention, once this run's backups and archives are recorded.
@@ -152,8 +160,10 @@ func (c *SyncCmd) Run(ctx *Context) error {
 		jobs, _ := mirrorJobs(cfg, st, pass, c.Force)
 		mirrors := runMirrors(ctx.GoCtx(), jobs, cfg.Concurrency)
 		doc.Mirrors = mirrorsJSON(mirrors)
-		if err := recordMirrors(cfg, st, mirrors); err != nil {
-			return fmt.Errorf("recording mirrors: %w", err)
+		recordMirrorsErr := recordMirrors(cfg, st, mirrors)
+		if recordMirrorsErr != nil {
+			recordingMirrorsErr := fmt.Errorf("recording mirrors: %w", recordMirrorsErr)
+			return recordingMirrorsErr
 		}
 		for _, o := range mirrors {
 			tried++
@@ -240,7 +250,8 @@ func (c *SyncCmd) Run(ctx *Context) error {
 	for _, e := range failures {
 		errs = append(errs, e.err)
 	}
-	return ctx.finish(doc, outcomeOf(errs, tried+changesTried, "sync operations failed"))
+	finishErr := ctx.finish(doc, outcomeOf(errs, tried+changesTried, "sync operations failed"))
+	return finishErr
 }
 
 // syncJSON is what sync --json prints.
@@ -322,13 +333,15 @@ func (c *SyncCmd) jobs(cfg *config.Config, st *state.State, pass func(string, *s
 		job := repoJob(cfg, key, repo, backup)
 		// sync.enabled: false keeps a repo tracked and backed up, never fetched.
 		if !c.NoFetch && repoCfg.Sync.Enabled && !stale {
-			if !c.Force && !repo.LastFetch.IsZero() && time.Since(repo.LastFetch) < repoCfg.Sync.MinFetchInterval {
+			fetchedRecently := !c.Force && !repo.LastFetch.IsZero() && time.Since(repo.LastFetch) < repoCfg.Sync.MinFetchInterval
+			if fetchedRecently {
 				skippedRecent++
 			} else {
 				job.fetch, job.update = true, repoCfg.Sync.Update == "ff-only-clean"
 			}
 		}
-		if policy := cfg.RemoteSyncFor(key, repo.DiscoveredBy); policy.Enabled && machine != "" && !stale {
+		policy := cfg.RemoteSyncFor(key, repo.DiscoveredBy)
+		if policy.Enabled && machine != "" && !stale {
 			job.offsite = offsiteFor(cfg, policy, machine, identityOf(repo), job.sshKey, repo.OffsiteStatus)
 		}
 		job.maintain = c.maintenance(cfg)
@@ -340,7 +353,8 @@ func (c *SyncCmd) jobs(cfg *config.Config, st *state.State, pass func(string, *s
 	// unprotected by the scheduled run.
 	jobs = addCopyJobs(jobs, st, selection{c.Repos, c.Tag, c.Set}, pass, func(ws *state.WorkspaceState, agent string, cs state.CopyState) *copyJob {
 		job := copyJobFor(cfg, st, ws, agent, cs, !c.NoBackup)
-		if policy := copyRemoteSync(cfg, st, ws.Name, cs); policy.Enabled && machine != "" {
+		policy := copyRemoteSync(cfg, st, ws.Name, cs)
+		if policy.Enabled && machine != "" {
 			job.offsite = offsiteFor(cfg, policy, machine, copyIdentity(st, cs), job.sshKey, cs.OffsiteStatus)
 		}
 		if !c.NoFetch {
@@ -352,7 +366,8 @@ func (c *SyncCmd) jobs(cfg *config.Config, st *state.State, pass func(string, *s
 		if job.backup == nil && job.offsite == nil && job.refresh == "" && job.maintain == nil {
 			return nil
 		}
-		return &job
+		p := &job
+		return p
 	})
 	return jobs, skippedRecent
 }
@@ -362,14 +377,16 @@ func (c *SyncCmd) maintenance(cfg *config.Config) *config.MaintenanceConfig {
 	if c.NoMaintain || !cfg.Maintenance.Enabled {
 		return nil
 	}
-	return &cfg.Maintenance
+	maintenance := &cfg.Maintenance
+	return maintenance
 }
 
 // ownsObjects reports that ws's copies keep objects of their own, which
 // upkeep looks after; a worktree's are its repo's clone's, looked after
 // with the clone.
 func ownsObjects(ws *state.WorkspaceState) bool {
-	return ws.Isolation != config.IsolationWorktree
+	ok := ws.Isolation != config.IsolationWorktree
+	return ok
 }
 
 // refreshSource is the clone a workspace copy is refreshed from: its repo's,
@@ -379,7 +396,8 @@ func refreshSource(cfg *config.Config, st *state.State, ws *state.WorkspaceState
 		return ""
 	}
 	repo := st.Repos[cs.Repo]
-	if repo == nil || !repo.Cloned || repo.Status == "stale" || !cfg.ResolveForRepo(cs.Repo).Sync.Enabled {
+	notSynced := repo == nil || !repo.Cloned || repo.Status == "stale" || !cfg.ResolveForRepo(cs.Repo).Sync.Enabled
+	if notSynced {
 		return ""
 	}
 	return repo.LocalPath

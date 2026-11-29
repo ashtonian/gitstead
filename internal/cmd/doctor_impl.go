@@ -72,7 +72,8 @@ func (c *DoctorCmd) Run(ctx *Context) error {
 	cfg, err := ctx.LoadConfig()
 	if err != nil {
 		d.fail(fmt.Sprintf("config: %v", err))
-		return ctx.finish(doctorJSON{Checks: d.checks, Problems: d.fails}, problems(1, "config invalid"))
+		err = ctx.finish(doctorJSON{Checks: d.checks, Problems: d.fails}, problems(1, "config invalid"))
+		return err
 	}
 
 	st, err := ctx.LoadState()
@@ -81,15 +82,20 @@ func (c *DoctorCmd) Run(ctx *Context) error {
 	}
 
 	// --- Tooling ---
-	if path, lerr := exec.LookPath("git"); lerr != nil {
+	path, lerr := exec.LookPath("git")
+	if lerr != nil {
 		d.fail("git not found in PATH")
-	} else if ver, verr := exec.Command(path, "--version").Output(); verr == nil {
-		d.ok(strings.TrimSpace(string(ver)))
 	} else {
-		d.ok("git found: " + path)
+		ver, verr := exec.Command(path, "--version").Output()
+		if verr == nil {
+			d.ok(strings.TrimSpace(string(ver)))
+		} else {
+			d.ok("git found: " + path)
+		}
 	}
 
-	if files := cfg.Files(); len(files) > 0 {
+	files := cfg.Files()
+	if len(files) > 0 {
 		d.ok("config valid: " + strings.Join(files, ", "))
 	} else {
 		d.ok("config valid: no file at " + ctx.ConfigPath() + ", the defaults apply")
@@ -97,7 +103,8 @@ func (c *DoctorCmd) Run(ctx *Context) error {
 	checkMachine(cfg, d)
 
 	// --- base_dir ---
-	if fi, serr := os.Stat(cfg.BaseDir); serr == nil && fi.IsDir() {
+	fi, serr := os.Stat(cfg.BaseDir)
+	if serr == nil && fi.IsDir() {
 		if dirWritable(cfg.BaseDir) {
 			d.ok("base_dir writable: " + cfg.BaseDir)
 		} else {
@@ -124,8 +131,9 @@ func (c *DoctorCmd) Run(ctx *Context) error {
 	// --- Accounts: identity and what each covers ---
 	covered := map[string]int{}
 	for key, repo := range st.Repos {
-		if a := cfg.AccountFor(key, repo.DiscoveredBy); a != nil {
-			covered[a.Name]++
+		account := cfg.AccountFor(key, repo.DiscoveredBy)
+		if account != nil {
+			covered[account.Name]++
 		}
 	}
 	for _, a := range cfg.Accounts {
@@ -142,14 +150,16 @@ func (c *DoctorCmd) Run(ctx *Context) error {
 	}
 
 	// --- Locks ---
-	if release, lerr := st.RunLock("sync"); lerr != nil {
+	release, lerr := st.RunLock("sync")
+	if lerr != nil {
 		d.info("a sync is running")
 	} else {
 		release()
 	}
 	// A write holds the state lock for milliseconds; held longer, a run is
 	// stuck and every command will wait lock_timeout and fail.
-	if lerr := st.Lock(stuckLockAfter); lerr != nil {
+	lerr = st.Lock(stuckLockAfter)
+	if lerr != nil {
 		d.warn(fmt.Sprintf("state lock: %v -- a gitstead process may be stuck; find it with lsof", lerr))
 	} else {
 		st.ReleaseLock()
@@ -157,8 +167,9 @@ func (c *DoctorCmd) Run(ctx *Context) error {
 	}
 
 	if !c.Scheduled {
-		if host, err := newHost(ctx); err != nil {
-			d.warn(fmt.Sprintf("schedules: %v", err))
+		host, newHostErr := newHost(ctx)
+		if newHostErr != nil {
+			d.warn(fmt.Sprintf("schedules: %v", newHostErr))
 		} else {
 			checkSchedules(ctx, st, host, d)
 		}
@@ -176,8 +187,10 @@ func (c *DoctorCmd) Run(ctx *Context) error {
 			d.fail(fmt.Sprintf("repo %s: not on disk (%s); `gitstead apply` clones it again, `gitstead remove %s` stops tracking it", key, repo.LocalPath, key))
 			continue
 		}
-		if id, perr := gitops.ParseRemoteURL(ctx.GoCtx(), repo.LocalPath); perr == nil {
-			if got := id.Key(); got != key {
+		id, perr := gitops.ParseRemoteURL(ctx.GoCtx(), repo.LocalPath)
+		if perr == nil {
+			got := id.Key()
+			if got != key {
 				d.warn(fmt.Sprintf("repo %s: origin now points to %s", key, got))
 			}
 		}
@@ -192,8 +205,9 @@ func (c *DoctorCmd) Run(ctx *Context) error {
 	checkArchives(cfg, st, d)
 
 	fmt.Printf("\n%d problem(s), %d warning(s)\n", d.fails, d.warns)
-	return ctx.finish(doctorJSON{Checks: d.checks, Problems: d.fails, Warnings: d.warns},
+	err = ctx.finish(doctorJSON{Checks: d.checks, Problems: d.fails, Warnings: d.warns},
 		problems(d.fails, "doctor found %d problem(s)", d.fails))
+	return err
 }
 
 // checkMachine names the machines: section this machine's config takes, or
@@ -215,7 +229,8 @@ func checkMachine(cfg *config.Config, d *doctorReport) {
 // kept, and the archives there not on record.
 func checkArchives(cfg *config.Config, st *state.State, d *doctorReport) {
 	all := catalog(cfg, st)
-	if n := uncatalogued(all); n > 0 {
+	n := uncatalogued(all)
+	if n > 0 {
 		d.warn(fmt.Sprintf("%d archives in %s aren't on record, made by a run interrupted before recording them; `gitstead archives ls` lists them", n, cfg.Backup.ArchiveDir))
 	}
 	if len(all) == 0 {
@@ -230,8 +245,9 @@ func checkArchives(cfg *config.Config, st *state.State, d *doctorReport) {
 		}
 	}
 	kept := "kept forever (backup.archive_retention: 0)"
-	if r := cfg.Backup.ArchiveRetention; r > 0 {
-		kept = fmt.Sprintf("kept %s (backup.archive_retention)", r)
+	retention := cfg.Backup.ArchiveRetention
+	if retention > 0 {
+		kept = fmt.Sprintf("kept %s (backup.archive_retention)", retention)
 	}
 	msg := fmt.Sprintf("%d archives in %s, %s, %s", len(all), cfg.Backup.ArchiveDir, gitops.FormatBytes(size), kept)
 	if !oldest.IsZero() {
@@ -259,7 +275,8 @@ func checkManifest(cfg *config.Config, st *state.State, d *doctorReport) {
 		return
 	}
 	dir := filepath.Dir(cfg.Manifest)
-	switch fi, err := os.Stat(dir); {
+	fi, err := os.Stat(dir)
+	switch {
 	case err != nil || !fi.IsDir():
 		d.warn("manifest: " + dir + " doesn't exist; the first repo added by hand creates it")
 	case !dirWritable(dir):
@@ -278,7 +295,8 @@ func checkMirrors(cfg *config.Config, st *state.State, d *doctorReport) {
 	mirrored := 0
 	var failing []string
 	for key, r := range st.Repos {
-		if cfg.MirrorFor(key, r.DiscoveredBy).Enabled {
+		mirrorFor := cfg.MirrorFor(key, r.DiscoveredBy)
+		if mirrorFor.Enabled {
 			mirrored++
 			if r.LastMirrorError != "" {
 				failing = append(failing, key)
@@ -288,7 +306,8 @@ func checkMirrors(cfg *config.Config, st *state.State, d *doctorReport) {
 	if mirrored == 0 {
 		return
 	}
-	switch fi, err := os.Stat(cfg.Mirror.Dir); {
+	fi, err := os.Stat(cfg.Mirror.Dir)
+	switch {
 	case err != nil && os.IsNotExist(err):
 		d.info("mirror.dir " + cfg.Mirror.Dir + " will be created by the first mirror")
 	case err != nil || !fi.IsDir() || !dirWritable(cfg.Mirror.Dir):
@@ -358,13 +377,17 @@ func checkSchedules(ctx *Context, st *state.State, host scheduler.Host, d *docto
 			d.fail(fmt.Sprintf("%s is recorded but no longer installed; `gitstead install-agent --name %s` puts it back", where, s.Name))
 			continue
 		}
-		if info, err := os.Stat(s.Bin); err != nil || info.Mode()&0o111 == 0 {
+		info, err := os.Stat(s.Bin)
+		failed := err != nil || info.Mode()&0o111 == 0
+		if failed {
 			d.fail(fmt.Sprintf("%s runs %s, which is missing; `gitstead install-agent --name %s` again from the gitstead you use", where, s.Bin, s.Name))
 			continue
 		}
 		if s.Kind == scheduler.Systemd {
-			if u, err := user.Current(); err == nil {
-				if lingering, err := host.Lingering(u.Username); err == nil && !lingering {
+			u, currentErr := user.Current()
+			if currentErr == nil {
+				lingering, lingeringErr := host.Lingering(u.Username)
+				if lingeringErr == nil && !lingering {
 					d.warn(fmt.Sprintf("%s stops when you log out; `loginctl enable-linger %s` keeps it running", where, u.Username))
 				}
 			}
@@ -394,12 +417,15 @@ func doctorAsScheduled(ctx *Context, s scheduler.Schedule) (fails, warns []strin
 	env := map[string]string{"HOME": home, "USER": os.Getenv("USER"), "LOGNAME": os.Getenv("LOGNAME")}
 	maps.Copy(env, s.Env)
 	// A LaunchAgent gets the login session's ssh agent from launchd.
-	if _, ok := env["SSH_AUTH_SOCK"]; !ok && s.Kind == scheduler.Launchd && !s.Daemon {
-		if sock := os.Getenv("SSH_AUTH_SOCK"); sock != "" {
+	_, ok := env["SSH_AUTH_SOCK"]
+	if !ok && s.Kind == scheduler.Launchd && !s.Daemon {
+		sock := os.Getenv("SSH_AUTH_SOCK")
+		if sock != "" {
 			env["SSH_AUTH_SOCK"] = sock
 		}
 	}
-	if _, ok := env["PATH"]; !ok {
+	_, ok = env["PATH"]
+	if !ok {
 		env["PATH"] = "/usr/bin:/bin:/usr/sbin:/sbin" // what launchd, systemd and cron default to
 	}
 	for _, k := range slices.Sorted(maps.Keys(env)) {
@@ -409,9 +435,11 @@ func doctorAsScheduled(ctx *Context, s scheduler.Schedule) (fails, warns []strin
 	cmd.Stdout, cmd.Stderr = &stdout, &stderr
 	runErr := cmd.Run()
 	var report doctorJSON
-	if err := json.Unmarshal(stdout.Bytes(), &report); err != nil {
+	unmarshalErr := json.Unmarshal(stdout.Bytes(), &report)
+	if unmarshalErr != nil {
 		// No report: it couldn't start, or its config didn't load.
-		return nil, nil, fmt.Errorf("%v: %s", errors.Join(runErr, err), strings.TrimSpace(stderr.String()))
+		err = fmt.Errorf("%v: %s", errors.Join(runErr, unmarshalErr), strings.TrimSpace(stderr.String()))
+		return nil, nil, err
 	}
 	for _, c := range report.Checks {
 		switch c.Level {
@@ -432,6 +460,9 @@ func checkLaunchers(cfg *config.Config, d *doctorReport) {
 	if cfg.Launchers.Default != "auto" {
 		used[cfg.Launchers.Default] = true
 	}
+	if cfg.Launchers.Muxy.SyncProjects {
+		used["muxy"] = true
+	}
 	for _, f := range cfg.Fleets {
 		if f.Launcher != "" && f.Launcher != "auto" {
 			used[f.Launcher] = true
@@ -443,13 +474,15 @@ func checkLaunchers(cfg *config.Config, d *doctorReport) {
 	for _, name := range slices.Sorted(maps.Keys(used)) {
 		switch name {
 		case "tmux":
-			if _, err := exec.LookPath("tmux"); err != nil {
+			_, err := exec.LookPath("tmux")
+			if err != nil {
 				d.fail("launcher tmux: tmux isn't on PATH")
 			} else {
 				d.ok("launcher tmux: installed")
 			}
 		case "iterm":
-			if _, err := os.Stat("/Applications/iTerm.app"); err != nil {
+			_, err := os.Stat("/Applications/iTerm.app")
+			if err != nil {
 				d.fail("launcher iterm: iTerm isn't in /Applications")
 			} else {
 				d.ok("launcher iterm: installed (macOS asks for Automation permission the first time)")
@@ -458,17 +491,20 @@ func checkLaunchers(cfg *config.Config, d *doctorReport) {
 			cli := cfg.Launchers.Muxy.Command
 			if cli == "" {
 				cli = "muxy"
-				if _, err := exec.LookPath(cli); err != nil {
+				_, err := exec.LookPath(cli)
+				if err != nil {
 					cli = "/Applications/Muxy.app/Contents/MacOS/muxy"
 				}
 			}
-			if out, err := exec.Command(cli, "--version").Output(); err != nil {
+			out, err := exec.Command(cli, "--version").Output()
+			if err != nil {
 				d.fail(fmt.Sprintf("launcher muxy: %s doesn't run: %v", cli, err))
 			} else {
 				d.ok("launcher muxy: " + strings.TrimSpace(string(out)))
 			}
 		default:
-			if _, err := exec.LookPath(launch.PluginPrefix + name); err != nil {
+			_, err := exec.LookPath(launch.PluginPrefix + name)
+			if err != nil {
 				d.fail(fmt.Sprintf("launcher %s: no %s%s on PATH", name, launch.PluginPrefix, name))
 			} else {
 				d.ok(fmt.Sprintf("launcher %s: %s%s found", name, launch.PluginPrefix, name))
@@ -497,7 +533,8 @@ func checkWorkspaces(ctx *Context, st *state.State, d *doctorReport) {
 					continue
 				}
 				if ws.Isolation == config.IsolationReferenceClone {
-					if repo := st.Repos[c.Repo]; repo != nil {
+					repo := st.Repos[c.Repo]
+					if repo != nil {
 						borrowed[repo.LocalPath] = true
 					}
 				}
@@ -508,7 +545,8 @@ func checkWorkspaces(ctx *Context, st *state.State, d *doctorReport) {
 		d.ok(fmt.Sprintf("%d workspace copies present on disk", copies))
 	}
 	for _, src := range slices.Sorted(maps.Keys(borrowed)) {
-		if v, err := gitops.Git(ctx.GoCtx(), src, "config", "--get", "gc.pruneExpire"); err != nil || v != "never" {
+		v, err := gitops.Git(ctx.GoCtx(), src, "config", "--get", "gc.pruneExpire")
+		if err != nil || v != "never" {
 			d.fail(fmt.Sprintf("%s: reference clones borrow its objects, but gc.pruneExpire isn't never, so git gc there can break them; run `git -C %s config gc.pruneExpire never`", src, src))
 		}
 	}
