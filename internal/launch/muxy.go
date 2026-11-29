@@ -46,9 +46,11 @@ func (m *Muxy) Open(ctx context.Context, p Plan) error {
 			args = append([]string{"--host", host}, args...)
 		}
 		if m.cli != nil {
-			return m.cli(ctx, args...)
+			out, err := m.cli(ctx, args...)
+			return out, err
 		}
-		return runner{}.output(ctx, nil, m.binary(), args...)
+		out, err := runner{}.output(ctx, nil, m.binary(), args...)
+		return out, err
 	}
 
 	m.Projects = map[string]string{}
@@ -64,12 +66,16 @@ func (m *Muxy) Open(ctx context.Context, p Plan) error {
 		var project struct {
 			ID string `json:"id"`
 		}
-		if err := json.Unmarshal(out, &project); err != nil || project.ID == "" {
-			return fmt.Errorf("muxy project add printed %q, not a project", strings.TrimSpace(string(out)))
+		err = json.Unmarshal(out, &project)
+		if err != nil || project.ID == "" {
+			err = fmt.Errorf("muxy project add printed %q, not a project", strings.TrimSpace(string(out)))
+			return err
 		}
 		m.Projects[ws.Name] = project.ID
-		if color := m.color(i); color != "" {
-			if _, err := muxy("project", "set-color", project.ID, color); err != nil {
+		color := m.color(i)
+		if color != "" {
+			_, err = muxy("project", "set-color", project.ID, color)
+			if err != nil {
 				return err
 			}
 		}
@@ -78,10 +84,12 @@ func (m *Muxy) Open(ctx context.Context, p Plan) error {
 	if m.Opts.PruneProjects {
 		for _, ws := range slices.Sorted(maps.Keys(m.Recorded)) {
 			id := m.Recorded[ws]
-			if _, kept := m.Projects[ws]; kept {
+			_, kept := m.Projects[ws]
+			if kept {
 				continue
 			}
-			if _, err := muxy("project", "delete", id, "--yes"); err != nil {
+			_, err := muxy("project", "delete", id, "--yes")
+			if err != nil {
 				return err
 			}
 			fmt.Fprintf(m.Env.Stdout, "%-12s %s  removed (its files stay)\n", ws, id)
@@ -90,15 +98,18 @@ func (m *Muxy) Open(ctx context.Context, p Plan) error {
 
 	switch m.Opts.Open {
 	case "sessions":
-		return m.sessions(p, muxy)
+		err := m.sessions(p, muxy)
+		return err
 	case "state":
 		app := m.app
 		if app == nil {
 			app = realApp{env: m.Env}
 		}
-		return m.openState(ctx, p, app, muxy)
+		err := m.openState(ctx, p, app, muxy)
+		return err
 	default:
-		return m.layouts(p, muxy)
+		err := m.layouts(p, muxy)
+		return err
 	}
 }
 
@@ -106,7 +117,8 @@ func (m *Muxy) binary() string {
 	if m.Opts.Command != "" {
 		return m.Opts.Command
 	}
-	if path, err := m.Env.LookPath("muxy"); err == nil {
+	path, err := m.Env.LookPath("muxy")
+	if err == nil {
 		return path
 	}
 	return muxyApp
@@ -117,7 +129,8 @@ func (m *Muxy) color(i int) string {
 	case "none":
 		return ""
 	case "auto":
-		return muxyColors[i%len(muxyColors)]
+		color := muxyColors[i%len(muxyColors)]
+		return color
 	default:
 		return m.Opts.Color
 	}
@@ -167,7 +180,8 @@ func (m *Muxy) layouts(p Plan, muxy func(...string) ([]byte, error)) error {
 		if err != nil {
 			return err
 		}
-		if _, err := muxy("exec", m.Projects[ws.Name], "--", "/bin/sh", "-c", write, "sh", ".muxy/layouts/"+name+".json", string(data)); err != nil {
+		_, err = muxy("exec", m.Projects[ws.Name], "--", "/bin/sh", "-c", write, "sh", ".muxy/layouts/"+name+".json", string(data))
+		if err != nil {
 			return err
 		}
 	}

@@ -40,9 +40,11 @@ func (c *PlanCmd) Run(ctx *Context) error {
 		return err
 	}
 	if ctx.JSON {
-		return ctx.Emit(plan)
+		err = ctx.Emit(plan)
+		return err
 	}
-	if automatic := printPlan(plan, cfg.Reconcile.Auto); len(plan.Actions) > 0 {
+	automatic := printPlan(plan, cfg.Reconcile.Auto)
+	if len(plan.Actions) > 0 {
 		fmt.Printf("\nsync applies %d of %d on its own (reconcile.auto: %s); `gitstead apply` makes them all.\n", automatic, len(plan.Actions), cfg.Reconcile.Auto)
 	}
 	return nil
@@ -67,13 +69,17 @@ func (c *ApplyCmd) Run(ctx *Context) error {
 	printPlan(plan, "all")
 	if len(plan.Actions) == 0 {
 		ctx.noteChanges(plan, nil)
-		return ctx.finishChanges(blockedErr(plan))
+		err = ctx.finishChanges(blockedErr(plan))
+		return err
 	}
-	if n := plan.Disruptive(); n > 0 && !c.Yes {
+	n := plan.Disruptive()
+	if n > 0 && !c.Yes {
 		if ctx.JSON {
-			return fmt.Errorf("%d changes move or remove directories; --json needs --yes to make them", n)
+			err = fmt.Errorf("%d changes move or remove directories; --json needs --yes to make them", n)
+			return err
 		}
-		if !confirm(fmt.Sprintf("Move or remove the %d %s marked > and - above?", n, plural(n, "directory", "directories"))) {
+		question := fmt.Sprintf("Move or remove the %d %s marked > and - above?", n, plural(n, "directory", "directories"))
+		if !confirm(question) {
 			fmt.Println("Cancelled; nothing changed.")
 			return nil
 		}
@@ -81,7 +87,8 @@ func (c *ApplyCmd) Run(ctx *Context) error {
 	results := workspace.Apply(ctx.GoCtx(), cfg, reconcileEnv(cfg, st), plan, scope, reconcile.All)
 	ctx.noteChanges(plan, results)
 	printResults(results, resultsSummary)
-	return ctx.finishChanges(changesOutcome(results, plan))
+	err = ctx.finishChanges(changesOutcome(results, plan))
+	return err
 }
 
 // fullPlan discovers and plans every repo and workspace.
@@ -99,7 +106,8 @@ func fullPlan(ctx *Context, cfg *config.Config, st *state.State) (*reconcile.Pla
 		Repos:     true,
 		Discovery: reconcile.Scope{Discovered: discovered, Rules: discovery.StaleScopeOf(results, "", "")},
 	}
-	return workspace.Compute(ctx.GoCtx(), cfg, st, scope), scope, nil
+	plan := workspace.Compute(ctx.GoCtx(), cfg, st, scope)
+	return plan, scope, nil
 }
 
 // reconcileEnv is what plans apply to: st, changed one action at a time under
@@ -117,7 +125,7 @@ func reconcileEnv(cfg *config.Config, st *state.State) *reconcile.Env {
 			keep = append(keep, w.Root)
 		}
 	}
-	return &reconcile.Env{
+	env := &reconcile.Env{
 		State:          st,
 		Update:         stateUpdater(cfg, st),
 		Concurrency:    cfg.Concurrency,
@@ -129,6 +137,7 @@ func reconcileEnv(cfg *config.Config, st *state.State) *reconcile.Env {
 		InspectTimeout: cfg.Sync.InspectTimeout,
 		Hooks:          hookRunner(cfg, st, nil),
 	}
+	return env
 }
 
 // applyAuto applies what reconcile.auto allows, prints what happened and
@@ -154,7 +163,8 @@ func reportApplied(ctx *Context, plan *reconcile.Plan, results []reconcile.Resul
 // changesOutcome is the outcome of applying a plan: each failed or blocked
 // change counts against the changes attempted.
 func changesOutcome(results []reconcile.Result, plan *reconcile.Plan) error {
-	return outcomeOf(changeErrors(results, plan), len(results)+len(plan.Blocked), "changes failed or could not be made")
+	err := outcomeOf(changeErrors(results, plan), len(results)+len(plan.Blocked), "changes failed or could not be made")
+	return err
 }
 
 // changeErrors are why changes failed: each failed change's error, a change
@@ -168,7 +178,8 @@ func changeErrors(results []reconcile.Result, plan *reconcile.Plan) []error {
 			continue
 		}
 		err := r.Err
-		if cause, ok := first[r.Action.Target]; ok && errors.Is(err, reconcile.ErrSkipped) {
+		cause, ok := first[r.Action.Target]
+		if ok && errors.Is(err, reconcile.ErrSkipped) {
 			err = cause
 		} else if !ok {
 			first[r.Action.Target] = err
@@ -182,14 +193,16 @@ func changeErrors(results []reconcile.Result, plan *reconcile.Plan) []error {
 }
 
 func confirm(question string) bool {
-	if !term.IsTerminal(int(os.Stdin.Fd())) {
+	fd := os.Stdin.Fd()
+	if !term.IsTerminal(int(fd)) {
 		fmt.Println("Input is not a terminal; re-run with --yes to apply.")
 		return false
 	}
 	fmt.Printf("%s (y/n): ", question)
 	var answer string
 	fmt.Scanln(&answer)
-	return answer == "y" || answer == "Y"
+	ok := answer == "y" || answer == "Y"
+	return ok
 }
 
 // printPlan lists the plan, marking what sync won't apply on its own under
@@ -302,7 +315,8 @@ func plural(n int, one, many string) string {
 }
 
 func blockedErr(p *reconcile.Plan) error {
-	return outcome(len(p.Blocked), len(p.Blocked), "changes could not be made")
+	err := outcome(len(p.Blocked), len(p.Blocked), "changes could not be made")
+	return err
 }
 
 func logResults(ctx *Context, results []reconcile.Result) {
@@ -349,5 +363,6 @@ func tildify(s string) string {
 	if err != nil || home == "" {
 		return s
 	}
-	return strings.ReplaceAll(s, filepath.Clean(home)+string(filepath.Separator), "~"+string(filepath.Separator))
+	short := strings.ReplaceAll(s, filepath.Clean(home)+string(filepath.Separator), "~"+string(filepath.Separator))
+	return short
 }

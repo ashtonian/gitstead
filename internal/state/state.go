@@ -184,16 +184,20 @@ func Load(path string) (*State, error) {
 		if os.IsNotExist(err) {
 			return s, nil
 		}
-		return nil, fmt.Errorf("reading state file %s: %w", path, err)
+		err = fmt.Errorf("reading state file %s: %w", path, err)
+		return nil, err
 	}
 
 	s.Version = 0 // a file without a version predates versioning
-	if err := yaml.Unmarshal(data, s); err != nil {
-		return nil, fmt.Errorf("parsing state file %s: %w", path, err)
+	err = yaml.Unmarshal(data, s)
+	if err != nil {
+		err = fmt.Errorf("parsing state file %s: %w", path, err)
+		return nil, err
 	}
 	s.path = path
 	if s.Version > CurrentVersion {
-		return nil, fmt.Errorf("%w: %s is version %d, this build supports up to %d; upgrade gitstead", ErrNewerState, path, s.Version, CurrentVersion)
+		err = fmt.Errorf("%w: %s is version %d, this build supports up to %d; upgrade gitstead", ErrNewerState, path, s.Version, CurrentVersion)
+		return nil, err
 	}
 
 	if s.Repos == nil {
@@ -208,8 +212,10 @@ func Load(path string) (*State, error) {
 	if s.Schedules == nil {
 		s.Schedules = make(map[string]*ScheduleState)
 	}
-	if err := s.migrate(data); err != nil {
-		return nil, fmt.Errorf("migrating state file %s: %w", path, err)
+	err = s.migrate(data)
+	if err != nil {
+		err = fmt.Errorf("migrating state file %s: %w", path, err)
+		return nil, err
 	}
 	return s, nil
 }
@@ -231,7 +237,8 @@ func (s *State) migrate(data []byte) error {
 		var old struct {
 			Workgroups map[string]workgroupV2 `yaml:"workgroups"`
 		}
-		if err := yaml.Unmarshal(data, &old); err != nil {
+		err := yaml.Unmarshal(data, &old)
+		if err != nil {
 			return err
 		}
 		for name, wg := range old.Workgroups {
@@ -245,23 +252,31 @@ func (s *State) migrate(data []byte) error {
 // Save writes the state file atomically (write to tmp + rename).
 func (s *State) Save() error {
 	dir := filepath.Dir(s.path)
-	if err := pathutil.MkdirAll(dir, 0o700); err != nil {
-		return fmt.Errorf("creating state dir: %w", err)
+	err := pathutil.MkdirAll(dir, 0o700)
+	if err != nil {
+		err = fmt.Errorf("creating state dir: %w", err)
+		return err
 	}
 
 	data, err := yaml.Marshal(s)
 	if err != nil {
-		return fmt.Errorf("marshaling state: %w", err)
+		err = fmt.Errorf("marshaling state: %w", err)
+		return err
 	}
 
-	if err := pathutil.WriteFileAtomic(s.path, data, 0o600); err != nil {
-		return fmt.Errorf("saving state: %w", err)
+	err = pathutil.WriteFileAtomic(s.path, data, 0o600)
+	if err != nil {
+		err = fmt.Errorf("saving state: %w", err)
+		return err
 	}
 	return nil
 }
 
 // Dir is the directory the state file is in, where runs keep their leases.
-func (s *State) Dir() string { return filepath.Dir(s.path) }
+func (s *State) Dir() string {
+	dir := filepath.Dir(s.path)
+	return dir
+}
 
 // Path is the state file's path.
 func (s *State) Path() string { return s.path }
@@ -309,17 +324,21 @@ func (s *State) ReleaseLock() {
 // lock (waiting up to wait), re-reads the file, calls change and saves. A
 // change that returns an error saves nothing.
 func (s *State) Update(wait time.Duration, change func(*State) error) error {
-	if err := s.Lock(wait); err != nil {
+	err := s.Lock(wait)
+	if err != nil {
 		return err
 	}
 	defer s.ReleaseLock()
-	if err := s.Reload(); err != nil {
+	err = s.Reload()
+	if err != nil {
 		return err
 	}
-	if err := change(s); err != nil {
+	err = change(s)
+	if err != nil {
 		return err
 	}
-	return s.Save()
+	err = s.Save()
+	return err
 }
 
 // RunLock takes the exclusive lock for a long activity, such as a sync, that
@@ -331,20 +350,24 @@ func (s *State) RunLock(name string) (release func(), err error) {
 	if err != nil {
 		return nil, err
 	}
-	return func() {
+	release = func() {
 		syscall.Flock(int(f.Fd()), syscall.LOCK_UN)
 		f.Close()
-	}, nil
+	}
+	return release, nil
 }
 
 // flock takes an exclusive lock on path, retrying until wait has passed.
 func flock(path string, wait time.Duration) (*os.File, error) {
-	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
-		return nil, fmt.Errorf("creating lock dir: %w", err)
+	err := os.MkdirAll(filepath.Dir(path), 0o700)
+	if err != nil {
+		err = fmt.Errorf("creating lock dir: %w", err)
+		return nil, err
 	}
 	f, err := os.OpenFile(path, os.O_CREATE|os.O_RDWR, 0o600)
 	if err != nil {
-		return nil, fmt.Errorf("opening lock file: %w", err)
+		err = fmt.Errorf("opening lock file: %w", err)
+		return nil, err
 	}
 	deadline := time.Now().Add(wait)
 	for {
@@ -354,13 +377,16 @@ func flock(path string, wait time.Duration) (*os.File, error) {
 			return f, nil
 		case !errors.Is(err, syscall.EWOULDBLOCK):
 			f.Close()
-			return nil, fmt.Errorf("locking %s: %w", path, err)
+			err = fmt.Errorf("locking %s: %w", path, err)
+			return nil, err
 		case time.Now().After(deadline):
 			f.Close()
 			if wait <= 0 {
-				return nil, fmt.Errorf("%w (%s is held)", ErrLocked, path)
+				err = fmt.Errorf("%w (%s is held)", ErrLocked, path)
+				return nil, err
 			}
-			return nil, fmt.Errorf("%w (%s still held after %s)", ErrLocked, path, wait)
+			err = fmt.Errorf("%w (%s still held after %s)", ErrLocked, path, wait)
+			return nil, err
 		}
 		time.Sleep(lockPoll)
 	}
@@ -368,7 +394,8 @@ func flock(path string, wait time.Duration) (*os.File, error) {
 
 // HasTag checks if a repo has a specific tag.
 func (r *RepoState) HasTag(tag string) bool {
-	return slices.Contains(r.Tags, tag)
+	has := slices.Contains(r.Tags, tag)
+	return has
 }
 
 func expandHome(path string) string {
@@ -377,7 +404,8 @@ func expandHome(path string) string {
 		if err != nil {
 			return path
 		}
-		return filepath.Join(home, path[1:])
+		expanded := filepath.Join(home, path[1:])
+		return expanded
 	}
 	return path
 }

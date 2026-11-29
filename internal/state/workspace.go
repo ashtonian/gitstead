@@ -102,7 +102,8 @@ type CopyState struct {
 func (ws *WorkspaceState) Replica(agent string) *ReplicaState {
 	for i := range ws.Replicas {
 		if ws.Replicas[i].Agent == agent {
-			return &ws.Replicas[i]
+			replica := &ws.Replicas[i]
+			return replica
 		}
 	}
 	return nil
@@ -110,23 +111,29 @@ func (ws *WorkspaceState) Replica(agent string) *ReplicaState {
 
 // UpsertReplica returns the agent's replica, adding it at path if missing.
 func (ws *WorkspaceState) UpsertReplica(agent, path string) *ReplicaState {
-	if r := ws.Replica(agent); r != nil {
+	r := ws.Replica(agent)
+	if r != nil {
 		return r
 	}
 	ws.Replicas = append(ws.Replicas, ReplicaState{Agent: agent, Path: path})
-	return &ws.Replicas[len(ws.Replicas)-1]
+	added := &ws.Replicas[len(ws.Replicas)-1]
+	return added
 }
 
 // DropReplica removes the agent's replica.
 func (ws *WorkspaceState) DropReplica(agent string) {
-	ws.Replicas = slices.DeleteFunc(ws.Replicas, func(r ReplicaState) bool { return r.Agent == agent })
+	ws.Replicas = slices.DeleteFunc(ws.Replicas, func(r ReplicaState) bool {
+		match := r.Agent == agent
+		return match
+	})
 }
 
 // CopyAt returns the replica's copy at path, or nil.
 func (r *ReplicaState) CopyAt(path string) *CopyState {
 	for i := range r.Copies {
 		if r.Copies[i].Path == path {
-			return &r.Copies[i]
+			copyState := &r.Copies[i]
+			return copyState
 		}
 	}
 	return nil
@@ -136,7 +143,8 @@ func (r *ReplicaState) CopyAt(path string) *CopyState {
 func (r *ReplicaState) CopyOf(key string) *CopyState {
 	for i := range r.Copies {
 		if key != "" && r.Copies[i].Repo == key {
-			return &r.Copies[i]
+			copyState := &r.Copies[i]
+			return copyState
 		}
 	}
 	return nil
@@ -144,7 +152,8 @@ func (r *ReplicaState) CopyOf(key string) *CopyState {
 
 // UpsertCopy records c, replacing the replica's copy at the same path.
 func (r *ReplicaState) UpsertCopy(c CopyState) {
-	if old := r.CopyAt(c.Path); old != nil {
+	old := r.CopyAt(c.Path)
+	if old != nil {
 		*old = c
 		return
 	}
@@ -153,7 +162,10 @@ func (r *ReplicaState) UpsertCopy(c CopyState) {
 
 // DropCopy removes the replica's copy at path.
 func (r *ReplicaState) DropCopy(path string) {
-	r.Copies = slices.DeleteFunc(r.Copies, func(c CopyState) bool { return c.Path == path })
+	r.Copies = slices.DeleteFunc(r.Copies, func(c CopyState) bool {
+		match := c.Path == path
+		return match
+	})
 }
 
 // CopyAt returns the copy at path in a workspace's replica, or nil if it is
@@ -167,7 +179,8 @@ func (s *State) CopyAt(workspace, agent, path string) *CopyState {
 	if r == nil {
 		return nil
 	}
-	return r.CopyAt(path)
+	copyState := r.CopyAt(path)
+	return copyState
 }
 
 // ErrHasCopies reports a tracked repo that workspace copies are made from:
@@ -188,14 +201,17 @@ func (s *State) CopiesOf(key string) []string {
 		}
 	}
 	slices.Sort(out)
-	return slices.Compact(out)
+	unique := slices.Compact(out)
+	return unique
 }
 
 // CheckRemovable fails with ErrHasCopies, naming them, when workspace copies
 // are made from the tracked repo key.
 func (s *State) CheckRemovable(key string) error {
-	if copies := s.CopiesOf(key); len(copies) > 0 {
-		return fmt.Errorf("%w (%s); remove them first with gitstead ws rm --delete, or drop the repo from their workspaces", ErrHasCopies, strings.Join(copies, ", "))
+	copies := s.CopiesOf(key)
+	if len(copies) > 0 {
+		err := fmt.Errorf("%w (%s); remove them first with gitstead ws rm --delete, or drop the repo from their workspaces", ErrHasCopies, strings.Join(copies, ", "))
+		return err
 	}
 	return nil
 }
@@ -212,7 +228,8 @@ func (s *State) RenameRepo(from, to string) {
 	for _, ws := range s.Workspaces {
 		for i := range ws.Replicas {
 			for j := range ws.Replicas[i].Copies {
-				if c := &ws.Replicas[i].Copies[j]; c.Repo == from {
+				c := &ws.Replicas[i].Copies[j]
+				if c.Repo == from {
 					c.Repo = to
 				}
 			}
@@ -277,7 +294,8 @@ const maxTombstones = 500
 func (s *State) Bury(tombstones []Tombstone, archives []ArchiveEntry) {
 	s.Archives = append(s.Archives, archives...)
 	s.Tombstones = append(s.Tombstones, tombstones...)
-	if n := len(s.Tombstones) - maxTombstones; n > 0 {
+	n := len(s.Tombstones) - maxTombstones
+	if n > 0 {
 		s.Tombstones = slices.Delete(s.Tombstones, 0, n)
 	}
 }
