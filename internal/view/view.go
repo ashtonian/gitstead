@@ -117,7 +117,9 @@ func Collect(ctx context.Context, cfg *config.Config, st *state.State, opts Opti
 			}
 		}
 		for _, r := range ws.Replicas {
-			if h, ok := agents.Read(agents.LeasePath(st.Dir(), name, r.Agent)); ok {
+			// A subagent's claim has no terminal of its own to read.
+			h, ok := agents.Read(agents.LeasePath(st.Dir(), name, r.Agent))
+			if ok && !h.Claim() {
 				held[name+"/"+r.Agent] = h
 				holders = append(holders, h)
 			}

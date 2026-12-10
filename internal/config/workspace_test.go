@@ -24,6 +24,7 @@ func TestValidateWorkspaces(t *testing.T) {
 		{"a slash in the name", Config{Workspaces: []Workspace{{Name: "foo/bar", Repos: []string{"x"}}}}, "a name is letters"},
 		{"duplicate", Config{Workspaces: []Workspace{{Name: "a", Repos: []string{"x"}}, {Name: "a", Repos: []string{"y"}}}}, "duplicate workspace"},
 		{"agent names collide", Config{Workspaces: []Workspace{{Name: "a", Repos: []string{"x"}, Agents: 2, AgentName: "bot"}}}, `gives "bot" twice`},
+		{"names past agents collide", Config{Workspaces: []Workspace{{Name: "a", Repos: []string{"x"}, Agents: 1, MaxAgents: 2, AgentName: "bot"}}}, `gives "bot" twice`},
 		{"agent name escapes", Config{Workspaces: []Workspace{{Name: "a", Repos: []string{"x"}, AgentName: "../{{.N}}"}}}, "a name is letters"},
 		{"bad branch", Config{Workspaces: []Workspace{{Name: "a", Repos: []string{"x"}, Branch: "agents/{{.Agent}}.lock"}}}, "git doesn't allow"},
 		{"bad template field", Config{Workspaces: []Workspace{{Name: "a", Repos: []string{"x"}, Branch: "{{.Nope}}"}}}, "branch"},
@@ -54,6 +55,41 @@ func TestWithDefaults(t *testing.T) {
 	}
 	if w := cfg.WithDefaults(Workspace{Name: "notes", Path: "/n"}); w.Isolation != "shared" {
 		t.Errorf("a workspace over a path has isolation %q", w.Isolation)
+	}
+}
+
+// TestMaxAgents: a workspace grows to max_agents, its own or
+// workspace_defaults', never below the agents it always has, and names every
+// agent it can have after those.
+func TestMaxAgents(t *testing.T) {
+	d := WorkspaceDefaults{Root: "/ws", Isolation: "clone", Agents: 2, MaxAgents: 5, AgentName: "agent-{{.N}}", Branch: "b/{{.Agent}}"}
+	cfg := &Config{WorkspaceDefaults: d}
+	tests := []struct {
+		name      string
+		w         Workspace
+		agents    int
+		claimable []string
+	}{
+		{"the default ceiling", Workspace{Name: "app"}, 2, []string{"agent-1", "agent-2", "agent-3", "agent-4", "agent-5"}},
+		{"its own ceiling", Workspace{Name: "app", MaxAgents: 3}, 2, []string{"agent-1", "agent-2", "agent-3"}},
+		{"a ceiling below its agents", Workspace{Name: "app", Agents: 6, MaxAgents: 3}, 6, []string{"agent-1", "agent-2", "agent-3", "agent-4", "agent-5", "agent-6"}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			w := cfg.WithDefaults(tt.w)
+			agents, err := w.AgentNames()
+			if err != nil || len(agents) != tt.agents {
+				t.Errorf("AgentNames = %v, %v; want %d", agents, err, tt.agents)
+			}
+			claimable, err := w.ClaimNames()
+			if err != nil || !reflect.DeepEqual(claimable, tt.claimable) {
+				t.Errorf("ClaimNames = %v, %v; want %v", claimable, err, tt.claimable)
+			}
+		})
+	}
+	unset := &Config{WorkspaceDefaults: WorkspaceDefaults{Agents: 2, AgentName: "agent-{{.N}}"}}
+	if names, _ := unset.WithDefaults(Workspace{Name: "app"}).ClaimNames(); len(names) != 2 {
+		t.Errorf("without max_agents a workspace can have %v; want only its agents", names)
 	}
 }
 

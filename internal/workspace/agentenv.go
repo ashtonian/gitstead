@@ -23,7 +23,8 @@ type AgentSettings struct {
 	// CacheDir is the directory the workspace's agents share for build
 	// caches.
 	CacheDir string
-	// Names are the workspace's agents in order, which numbers them.
+	// Names are every agent the workspace can have, in order, which numbers
+	// them.
 	Names []string
 }
 
@@ -42,7 +43,8 @@ func SettingsFor(cfg *config.Config, name string) AgentSettings {
 	}
 	w := cfg.WithDefaults(decl)
 	base, count := w.PortBlock()
-	names, _ := w.AgentNames()
+	// Every name it can have, so a replica made on demand keeps its number.
+	names, _ := w.ClaimNames()
 	return AgentSettings{Env: w.Env, PortBase: base, PortCount: count, CacheDir: cfg.WorkspaceCacheDir(name), Names: names}
 }
 

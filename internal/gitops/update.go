@@ -4,6 +4,9 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"path/filepath"
+	"strconv"
+	"strings"
 )
 
 // FastForward brings the checked-out branch of the clone at repoPath up to
@@ -118,4 +121,66 @@ func busy(ctx context.Context, repoPath string) (reason string, err error) {
 func onBranch(ctx context.Context, repoPath string) bool {
 	_, err := Git(ctx, repoPath, "symbolic-ref", "-q", "HEAD")
 	return err == nil
+}
+
+// StartAfresh puts the clean copy at repoPath on branch, started over at
+// ref with no upstream, and brings its submodules to what ref records: a
+// copy handed to a new agent starts where a new copy would. Everything the
+// branch held before must be reachable elsewhere (CommitsOnlyOn is 0); git
+// refuses, and leaves the copy as it was, when a change is in the way.
+func StartAfresh(ctx context.Context, repoPath, branch, ref string) error {
+	if _, err := Git(ctx, repoPath, "switch", "--quiet", "--no-track", "--force-create", branch, ref); err != nil {
+		err = fmt.Errorf("starting %s afresh at %s: %w", branch, ref, err)
+		return err
+	}
+	// --force-create keeps an existing branch's upstream: the last agent's
+	// published branch, which status, pull and publish would then follow.
+	if GitExitCode(ctx, repoPath, "config", "--get", "branch."+branch+".merge") == 0 {
+		if _, err := Git(ctx, repoPath, "branch", "--unset-upstream", branch); err != nil {
+			err = fmt.Errorf("dropping %s's upstream: %w", branch, err)
+			return err
+		}
+	}
+	if !fileExists(filepath.Join(repoPath, ".gitmodules")) {
+		return nil
+	}
+	if _, err := Git(ctx, repoPath, "submodule", "update", "--init", "--recursive", "--quiet"); err != nil {
+		err = fmt.Errorf("checking out %s's submodules: %w", ref, err)
+		return err
+	}
+	return nil
+}
+
+// CommitsOnlyOn counts the commits local branch reaches that no other
+// branch, remote-tracking branch, tag or stash does: what moving the branch
+// would orphan. A branch that doesn't exist reaches none.
+func CommitsOnlyOn(ctx context.Context, repoPath, branch string) (int, error) {
+	ref := "refs/heads/" + branch
+	if GitExitCode(ctx, repoPath, "rev-parse", "--verify", "-q", ref) != 0 {
+		return 0, nil
+	}
+	others, err := Git(ctx, repoPath, "for-each-ref", "--format=%(refname)", "refs/heads", "refs/remotes", "refs/tags", "refs/stash")
+	if err != nil {
+		err = fmt.Errorf("listing refs of %s: %w", repoPath, err)
+		return 0, err
+	}
+	// On stdin: a repository can have more refs than a command line holds.
+	var revs strings.Builder
+	revs.WriteString(ref + "\n")
+	for _, other := range strings.Split(others, "\n") {
+		if other != "" && other != ref {
+			revs.WriteString("^" + other + "\n")
+		}
+	}
+	out, err := gitWithStdin(ctx, repoPath, nil, []byte(revs.String()), "rev-list", "--count", "--stdin")
+	if err != nil {
+		err = fmt.Errorf("counting commits only %s reaches: %w", branch, err)
+		return 0, err
+	}
+	n, err := strconv.Atoi(out)
+	if err != nil {
+		err = fmt.Errorf("counting commits only %s reaches: unexpected output %q", branch, out)
+		return 0, err
+	}
+	return n, nil
 }

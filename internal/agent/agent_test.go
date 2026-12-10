@@ -3,6 +3,7 @@ package agent
 import (
 	"context"
 	"errors"
+	"io/fs"
 	"os"
 	"os/exec"
 	"os/signal"
@@ -175,5 +176,140 @@ func TestProbe(t *testing.T) {
 	}
 	if elapsed := time.Since(start); elapsed > 10*time.Second {
 		t.Errorf("the probe outlived its deadline by %s", elapsed)
+	}
+}
+
+// TestClaim: a subagent's claim is held exactly while the run that took it
+// holds its own lease, refuses other runs and claims meanwhile, and ends at
+// its release or when that run ends; a new run of the same agent doesn't
+// inherit it.
+func TestClaim(t *testing.T) {
+	dir := t.TempDir()
+	parentPath, claimPath := LeasePath(dir, "app", "agent-1"), LeasePath(dir, "app", "agent-2")
+	started := time.Now()
+	parent, err := Acquire(parentPath, Holder{PID: 42, Started: started})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ref := RunRef{Agent: "agent-1", PID: 42, Started: started}
+	if err := Claim(claimPath, Holder{Started: time.Now(), Parent: &ref, Label: "review"}); err != nil {
+		t.Fatal(err)
+	}
+	h, held := Read(claimPath)
+	if !held || !h.Claim() || h.Parent.Agent != "agent-1" || h.Label != "review" {
+		t.Fatalf("Read = %+v, %v; want agent-1's claim", h, held)
+	}
+	if _, err := Acquire(claimPath, Holder{PID: 43}); !errors.Is(err, ErrClaimed) {
+		t.Errorf("a run on a claimed replica = %v, want ErrClaimed", err)
+	}
+	other := RunRef{Agent: "agent-3", PID: 44, Started: time.Now()}
+	if err := Claim(claimPath, Holder{Parent: &other}); !errors.Is(err, ErrClaimed) {
+		t.Errorf("a second claim = %v, want ErrClaimed", err)
+	}
+	if ended, err := Stop(claimPath, time.Second, true); ended || !errors.Is(err, ErrClaimed) {
+		t.Errorf("Stop on a claim = %v, %v; it must refuse rather than signal the parent", ended, err)
+	}
+	if err := Unclaim(claimPath, &other); !errors.Is(err, ErrNotClaimed) {
+		t.Errorf("another run released the claim: %v", err)
+	}
+	earlier := RunRef{Agent: "agent-1", PID: 42, Started: started.Add(-time.Hour)}
+	if err := Unclaim(claimPath, &earlier); !errors.Is(err, ErrNotClaimed) {
+		t.Errorf("an earlier run of agent-1 released the claim: %v", err)
+	}
+	if err := Unclaim(claimPath, &RunRef{Agent: "agent-1", PID: 42}); err != nil {
+		t.Fatalf("Unclaim by the run, known by its pid: %v", err)
+	}
+	if _, held := Read(claimPath); held {
+		t.Error("a released claim is held")
+	}
+	if err := Unclaim(claimPath, nil); !errors.Is(err, ErrNotClaimed) {
+		t.Errorf("releasing again = %v, want ErrNotClaimed", err)
+	}
+	if err := Unclaim(parentPath, nil); !errors.Is(err, ErrRunning) {
+		t.Errorf("releasing a run's lease = %v, want ErrRunning", err)
+	}
+
+	// The claim ends with the run that took it.
+	if err := Claim(claimPath, Holder{Parent: &ref}); err != nil {
+		t.Fatal(err)
+	}
+	parent.Release()
+	if _, held := Read(claimPath); held {
+		t.Error("a claim outlived its run")
+	}
+	// A later run of the same agent is another run: the old claim stays ended.
+	again, err := Acquire(parentPath, Holder{PID: 42, Started: started.Add(time.Second)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer again.Release()
+	if _, held := Read(claimPath); held {
+		t.Error("a new run of agent-1 revived its last run's claim")
+	}
+	l, err := Acquire(claimPath, Holder{PID: 45})
+	if err != nil {
+		t.Fatalf("a run on a replica whose claim ended: %v", err)
+	}
+	l.Release()
+	if err := Claim(claimPath, Holder{Started: time.Now()}); err == nil {
+		t.Error("a claim with no run behind it was taken")
+	}
+	// A claim for a run that has ended is over before it is written.
+	if err := Claim(claimPath, Holder{Parent: &ref}); !errors.Is(err, ErrRunEnded) {
+		t.Errorf("a claim for an ended run = %v, want ErrRunEnded", err)
+	}
+	if _, held := Read(claimPath); held {
+		t.Error("a claim for an ended run is held")
+	}
+}
+
+// Forget removes only a lease no one holds, and a lease file it removed
+// is never one a run holds: Acquire locks the file at the path.
+func TestForget(t *testing.T) {
+	dir := t.TempDir()
+	parentPath, claimPath := LeasePath(dir, "app", "agent-1"), LeasePath(dir, "app", "agent-2")
+	started := time.Now()
+	parent, err := Acquire(parentPath, Holder{PID: 42, Started: started})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer parent.Release()
+	ref := RunRef{Agent: "agent-1", PID: 42, Started: started}
+	if err := Claim(claimPath, Holder{Parent: &ref}); err != nil {
+		t.Fatal(err)
+	}
+	Forget(parentPath)
+	Forget(claimPath)
+	for _, path := range []string{parentPath, claimPath} {
+		if _, err := os.Stat(path); err != nil {
+			t.Errorf("Forget removed %s, which is held: %v", path, err)
+		}
+	}
+	if err := Unclaim(claimPath, &ref); err != nil {
+		t.Fatal(err)
+	}
+	Forget(claimPath)
+	if _, err := os.Stat(claimPath); !errors.Is(err, fs.ErrNotExist) {
+		t.Errorf("Forget left a free lease: %v", err)
+	}
+
+	// An Acquire that opened the file before Forget unlinked it.
+	stale, err := os.OpenFile(parentPath, os.O_RDWR, 0o600)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer stale.Close()
+	parent.Release()
+	Forget(parentPath)
+	if isFileAt(stale, parentPath) {
+		t.Fatal("an unlinked lease file passes for the one at its path")
+	}
+	l, err := Acquire(parentPath, Holder{PID: 46, Started: time.Now()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer l.Release()
+	if h, held := Read(parentPath); !held || h.PID != 46 {
+		t.Errorf("Read = %+v, %v; want the run that acquired the new file", h, held)
 	}
 }

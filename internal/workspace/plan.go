@@ -41,6 +41,9 @@ type Scope struct {
 	// Extra are workspaces given on the command line, planned as declared
 	// ones but recorded as made from flags.
 	Extra []config.Workspace
+	// Grow names, by workspace, the agents past those it always has whose
+	// replicas a claim is making.
+	Grow map[string][]string
 }
 
 func (s Scope) covers(name string) bool { return s.Only == nil || s.Only(name) }
@@ -58,7 +61,7 @@ func Compute(ctx context.Context, cfg *config.Config, st *state.State, scope Sco
 	decls := declarations(cfg, scope)
 	blocked = append(blocked, trackReferenced(ctx, cfg, st, desired, decls)...)
 	projected := reconcile.Projected(st, desired)
-	specs, b := Desired(cfg, projected, decls, scope.covers)
+	specs, b := Desired(cfg, projected, decls, scope.covers, scope.Grow)
 	blocked = append(blocked, b...)
 
 	paths := append(reconcile.RepoPaths(desired, st), Paths(specs, projected)...)
@@ -83,7 +86,7 @@ func Apply(ctx context.Context, cfg *config.Config, env *reconcile.Env, p *recon
 		}
 	}
 	results := repos.Apply(ctx, env, include)
-	_, fresh := Compute(ctx, cfg, env.State, Scope{Only: scope.Only, Extra: scope.Extra}).Split()
+	_, fresh := Compute(ctx, cfg, env.State, Scope{Only: scope.Only, Extra: scope.Extra, Grow: scope.Grow}).Split()
 	return append(results, fresh.Apply(ctx, env, func(a reconcile.Action) bool {
 		return include(a) && (!a.Disruptive || shown[a.Identity()])
 	})...)
@@ -164,15 +167,15 @@ func trackReferenced(ctx context.Context, cfg *config.Config, st *state.State, d
 }
 
 // Desired returns what is wanted of each workspace covers accepts: those
-// decls declare, and those recorded without a declaration, kept as they
-// are. A workspace whose declaration can't be resolved maps to nil, which
+// decls declare, with the replicas grow adds, and those recorded without a
+// declaration, kept as they are. A workspace whose declaration can't be resolved maps to nil, which
 // the plan leaves alone; a recorded workspace that was declared and no
 // longer is is absent, which the plan removes.
-func Desired(cfg *config.Config, st *state.State, decls []declaration, covers func(string) bool) (map[string]*Spec, []reconcile.Blocked) {
+func Desired(cfg *config.Config, st *state.State, decls []declaration, covers func(string) bool, grow map[string][]string) (map[string]*Spec, []reconcile.Blocked) {
 	out := map[string]*Spec{}
 	var blocked []reconcile.Blocked
 	for _, d := range decls {
-		spec, err := Resolve(cfg, st, d.Workspace)
+		spec, err := Resolve(cfg, st, d.Workspace, grow[d.Name])
 		if err != nil {
 			blocked = append(blocked, reconcile.Blocked{Target: d.Name, Reason: err.Error()})
 			out[d.Name] = nil

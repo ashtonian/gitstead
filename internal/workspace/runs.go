@@ -14,6 +14,7 @@ import (
 const (
 	AgentReady    = "ready"    // its copies are made; it hasn't run, or ran and ended
 	AgentRunning  = "running"  // its run holds the lease
+	AgentClaimed  = "claimed"  // a running agent claimed it for a subagent
 	AgentStopping = "stopping" // `ws stop` asked its run to end
 	AgentStopped  = "stopped"  // its last run ended
 	AgentMissing  = "missing"  // a copy of its is gone from disk
@@ -36,7 +37,11 @@ func AgentState(stateDir, workspace string, r *state.ReplicaState) string {
 	if !r.Retiring.IsZero() {
 		return AgentRetiring
 	}
-	if _, held := agents.Read(agents.LeasePath(stateDir, workspace, r.Agent)); held {
+	h, held := agents.Read(agents.LeasePath(stateDir, workspace, r.Agent))
+	if held && h.Claim() {
+		return AgentClaimed
+	}
+	if held {
 		if run := r.Run; run != nil && run.StopRequested.After(run.Started) {
 			return AgentStopping
 		}
@@ -64,9 +69,14 @@ func ForgetRuns(stateDir, workspace string, agentNames ...string) {
 	}
 }
 
-// CheckIdle fails when the agent's run holds its lease.
+// CheckIdle fails when the agent's run, or a subagent's claim, holds its
+// lease.
 func CheckIdle(stateDir, workspace, agent string) error {
-	if h, held := agents.Read(agents.LeasePath(stateDir, workspace, agent)); held {
+	h, held := agents.Read(agents.LeasePath(stateDir, workspace, agent))
+	switch {
+	case held && h.Claim():
+		return fmt.Errorf("%s/%s is claimed for a subagent of %s; release it first: gitstead ws release %s %s", workspace, agent, h.Parent.Agent, workspace, agent)
+	case held:
 		return fmt.Errorf("%s/%s is running (pid %d); stop it first: gitstead ws stop %s %s", workspace, agent, h.PID, workspace, agent)
 	}
 	return nil

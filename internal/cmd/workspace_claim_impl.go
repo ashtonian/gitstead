@@ -1,0 +1,488 @@
+package cmd
+
+import (
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"time"
+
+	"golang.org/x/term"
+
+	agents "github.com/ashtonian/gitstead/internal/agent"
+	"github.com/ashtonian/gitstead/internal/config"
+	"github.com/ashtonian/gitstead/internal/reconcile"
+	"github.com/ashtonian/gitstead/internal/state"
+	"github.com/ashtonian/gitstead/internal/workspace"
+)
+
+// WSClaimCmd claims a replica of its own for a running agent's subagent.
+type WSClaimCmd struct {
+	For   string `help:"The running agent to claim for, as workspace/agent (default $GITSTEAD_WORKSPACE/$GITSTEAD_AGENT, which 'ws run' sets, else the agent whose replica --at is in)."`
+	At    string `help:"Where the subagent was to work: the folder the claimer is in (default the current one). The claim prints the new replica's counterpart of it."`
+	Label string `help:"What the claim is for, shown in ws status, such as the subagent's name."`
+	Hook  string `help:"Read the claim from an agent's hook input on stdin and answer as the hook must: claude-worktree-create." enum:",claude-worktree-create" default:""`
+}
+
+// claimJSON is what ws claim took.
+type claimJSON struct {
+	Workspace string `json:"workspace"`
+	Agent     string `json:"agent"`
+	For       string `json:"for"`
+	// Path is the new replica's counterpart of where the claimer was.
+	Path    string `json:"path"`
+	Replica string `json:"replica"`
+	New     bool   `json:"new"`
+}
+
+func (c *WSClaimCmd) Run(ctx *Context) error {
+	out, restore := answerTo(ctx, c.Hook != "")
+	defer restore()
+	if c.Hook != "" {
+		in, err := claudeHookInputFor(c.Hook)
+		if err != nil {
+			return err
+		}
+		c.At, c.Label = orDefault(c.At, in.Cwd), orDefault(c.Label, in.Name)
+	}
+	cfg, err := ctx.LoadConfig()
+	if err != nil {
+		return err
+	}
+	st, err := ctx.LoadState()
+	if err != nil {
+		return err
+	}
+	at, err := absDir(c.At)
+	if err != nil {
+		return err
+	}
+	name, parent, err := c.parent(st, at)
+	if err != nil {
+		return err
+	}
+	holder := agents.Holder{Started: time.Now(), Parent: &parent, Label: c.Label}
+	picked, err := claimReplica(ctx, cfg, st, name, holder)
+	if err != nil {
+		return err
+	}
+	ws := st.Workspaces[name]
+	r := ws.Replica(picked.Agent)
+	doc := claimJSON{
+		Workspace: name, Agent: picked.Agent, For: name + "/" + parent.Agent,
+		Path: counterpart(ws, parent.Agent, at, r), Replica: r.Path, New: picked.New,
+	}
+	if ctx.JSON {
+		return ctx.Emit(doc)
+	}
+	if !ctx.Quiet && c.Hook == "" {
+		fmt.Fprintf(os.Stderr, "gitstead: claimed %s/%s for a subagent of %s\n", name, picked.Agent, parent.Agent)
+	}
+	_, err = fmt.Fprintln(out, doc.Path)
+	return err
+}
+
+// parent is the run a claim is for, and its workspace: --for, else the
+// agent 'ws run' started this under, else the one whose replica at is in.
+// A claim made from a subagent's replica is its parent run's: every claim
+// lasts as long as a run does. Started under a run (GITSTEAD_RUN) that has
+// since ended, it claims for no later run of the same agent.
+func (c *WSClaimCmd) parent(st *state.State, at string) (string, agents.RunRef, error) {
+	name, agent, found := strings.Cut(c.For, "/")
+	if c.For != "" && !found {
+		return "", agents.RunRef{}, fmt.Errorf("--for %q: give workspace/agent", c.For)
+	}
+	caller := callerRun()
+	if c.For == "" {
+		name, agent = os.Getenv("GITSTEAD_WORKSPACE"), os.Getenv("GITSTEAD_AGENT")
+	}
+	if name == "" || agent == "" {
+		name, agent = placeOf(st, at)
+	}
+	if name == "" || agent == "" {
+		return "", agents.RunRef{}, fmt.Errorf("%s is in no agent's replica, and no agent is named: claim from inside a run 'gitstead ws run' started, or pass --for workspace/agent", at)
+	}
+	h, held := agents.Read(agents.LeasePath(st.Dir(), name, agent))
+	switch {
+	case !held:
+		err := fmt.Errorf("%s/%s isn't running: a claim lasts as long as the run that takes it, so only a running agent can take one", name, agent)
+		return "", agents.RunRef{}, err
+	case h.Claim():
+		return name, *h.Parent, nil
+	}
+	run := agents.RunRef{Agent: agent, PID: h.PID, Started: h.Started}
+	if caller != nil && caller.Agent == agent && !run.Is(*caller) {
+		err := fmt.Errorf("the run of %s/%s this was started under (pid %d) has ended; another run holds it now", name, agent, caller.PID)
+		return "", agents.RunRef{}, err
+	}
+	return name, run, nil
+}
+
+// callerRun is the run this command was started under, from the
+// environment ws run gives an agent's command; nil outside one, as in the
+// shell a run leaves behind.
+func callerRun() *agents.RunRef {
+	agent := os.Getenv("GITSTEAD_AGENT")
+	pid, err := strconv.Atoi(os.Getenv(config.RunVar))
+	if agent == "" || err != nil {
+		return nil
+	}
+	return &agents.RunRef{Agent: agent, PID: pid}
+}
+
+// counterpart is r's folder that corresponds to at, in parent's replica:
+// the same copy's, or wherever at is within the replica, else r's own.
+func counterpart(ws *state.WorkspaceState, parent, at string, r *state.ReplicaState) string {
+	from := ws.Replica(parent)
+	if from == nil {
+		return r.Path
+	}
+	rel, err := filepath.Rel(resolvedPath(from.Path), at)
+	if err != nil || rel == "." || strings.HasPrefix(rel, "..") {
+		return r.Path
+	}
+	path := filepath.Join(r.Path, rel)
+	if _, err := os.Stat(path); err != nil {
+		return r.Path
+	}
+	return path
+}
+
+// WSWhereCmd prints where a run started in a folder would run: the
+// workspace, and the agent whose replica the folder is in, or none in the
+// workspace's own folder, where it would claim one. It fails where ws run
+// would need names: outside every workspace, and in a shared folder. For
+// shell launchers deciding whether to start an agent through ws run.
+type WSWhereCmd struct {
+	Dir string `arg:"" optional:"" help:"The folder (default the current one)."`
+}
+
+func (c *WSWhereCmd) Run(ctx *Context) error {
+	st, err := ctx.LoadState()
+	if err != nil {
+		return err
+	}
+	at, err := absDir(c.Dir)
+	if err != nil {
+		return err
+	}
+	name, agent := placeOf(st, at)
+	if name == "" {
+		err = fmt.Errorf("%s is in no workspace's folder", at)
+		return err
+	}
+	if st.Workspaces[name].Isolation == config.IsolationShared {
+		err = fmt.Errorf("%s is %s's shared folder, which every agent works in: name the agent to run", at, name)
+		return err
+	}
+	if ctx.JSON {
+		return ctx.Emit(map[string]string{"workspace": name, "agent": agent})
+	}
+	fmt.Println(strings.TrimSpace(name + " " + agent))
+	return nil
+}
+
+// WSReleaseCmd releases a subagent's claim.
+type WSReleaseCmd struct {
+	Target string `arg:"" optional:"" help:"The claimed replica: a path in it, or workspace/agent (default the current folder)."`
+	Keep   bool   `help:"Keep a replica made past the workspace's agents even when it holds no unique work; by default it is removed."`
+	Hook   string `help:"Read what to release from an agent's hook input on stdin: claude-worktree-remove." enum:",claude-worktree-remove" default:""`
+}
+
+func (c *WSReleaseCmd) Run(ctx *Context) error {
+	_, restore := answerTo(ctx, c.Hook != "")
+	defer restore()
+	if c.Hook != "" {
+		in, err := claudeHookInputFor(c.Hook)
+		if err != nil {
+			return err
+		}
+		c.Target = orDefault(c.Target, in.WorktreePath)
+	}
+	cfg, err := ctx.LoadConfig()
+	if err != nil {
+		return err
+	}
+	st, err := ctx.LoadState()
+	if err != nil {
+		return err
+	}
+	name, agent, err := c.target(st)
+	if err != nil {
+		return err
+	}
+	// From inside a run, only that run's own claims: a late release never
+	// ends a claim another run took since.
+	err = agents.Unclaim(agents.LeasePath(st.Dir(), name, agent), callerRun())
+	switch {
+	case errors.Is(err, agents.ErrRunning):
+		return fmt.Errorf("%s/%s is an agent's own run, not a subagent's claim; 'gitstead ws stop %s %s' ends runs", name, agent, name, agent)
+	case errors.Is(err, agents.ErrNotClaimed):
+		return fmt.Errorf("%s/%s: %w", name, agent, err)
+	case err != nil:
+		return err
+	}
+	doc := map[string]any{"workspace": name, "agent": agent, "released": true, "removed": false}
+	if !c.Keep {
+		removed, err := reapOnDemand(ctx, cfg, st, name, agent)
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "gitstead: %s/%s released, but %v\n", name, agent, err)
+		}
+		doc["removed"] = removed
+	}
+	if ctx.JSON {
+		return ctx.Emit(doc)
+	}
+	if !ctx.Quiet {
+		fmt.Fprintf(os.Stderr, "gitstead: released %s/%s\n", name, agent)
+	}
+	return nil
+}
+
+// target is the replica c names: workspace/agent, else the one its path,
+// or the current folder, is in.
+func (c *WSReleaseCmd) target(st *state.State) (string, string, error) {
+	if name, agent, ok := strings.Cut(c.Target, "/"); ok && !filepath.IsAbs(c.Target) && st.Workspaces[name] != nil {
+		if st.Workspaces[name].Replica(agent) == nil {
+			return "", "", fmt.Errorf("no agent %q in workspace %q", agent, name)
+		}
+		return name, agent, nil
+	}
+	at, err := absDir(c.Target)
+	if err != nil {
+		return "", "", err
+	}
+	name, agent := placeOf(st, at)
+	if agent == "" {
+		return "", "", fmt.Errorf("%s is in no workspace's replica", at)
+	}
+	return name, agent, nil
+}
+
+// claimReplica takes a replica of workspace name for holder, a run or a
+// subagent's claim (see workspace.Pick), and readies it: a new one's copies
+// are made, then it starts afresh at its base, freshly fetched. On failure
+// nothing stays taken.
+//
+// A new replica can come with its name's last agent's work: a worktree's
+// branch outlives the worktree. That replica is kept, holding the work for
+// its agent to find, and the claim goes on to the next; each pass makes one
+// more replica, so max_agents bounds the passes.
+func claimReplica(ctx *Context, cfg *config.Config, st *state.State, name string, holder agents.Holder) (*workspace.Picked, error) {
+	for {
+		ws := st.Workspaces[name]
+		if ws == nil {
+			return nil, fmt.Errorf("workspace %q is not created; run 'gitstead ws create %s' first", name, name)
+		}
+		spec := workspace.FromState(cfg, st, ws)
+		if spec.Shared() {
+			return nil, fmt.Errorf("every agent of %q works in its one folder, so it has no replica to claim", name)
+		}
+		picked, err := workspace.Pick(ctx.GoCtx(), spec, ws, st.Dir(), holder)
+		if err != nil {
+			return nil, err
+		}
+		vacant, err := readyReplica(ctx, cfg, st, name, picked)
+		if err != nil {
+			picked.Release()
+			err = fmt.Errorf("readying %s/%s: %w", name, picked.Agent, err)
+			return nil, err
+		}
+		if vacant {
+			return picked, nil
+		}
+		picked.Release()
+		fmt.Fprintf(os.Stderr, "gitstead: %s/%s was made on a branch holding its last agent's work; kept it for that work, claiming another\n", name, picked.Agent)
+	}
+}
+
+// readyReplica makes picked's copies when it is new, then starts it afresh
+// unless, new, it holds an agent's work (false).
+func readyReplica(ctx *Context, cfg *config.Config, st *state.State, name string, picked *workspace.Picked) (bool, error) {
+	if picked.New {
+		if err := makeReplica(ctx, cfg, st, name, picked.Agent); err != nil {
+			return false, err
+		}
+	}
+	spec := workspace.FromState(cfg, st, st.Workspaces[name])
+	if picked.New && !workspace.Vacant(ctx.GoCtx(), spec, picked.Agent) {
+		return false, nil
+	}
+	if err := startAfresh(ctx, cfg, st, spec, picked.Agent); err != nil {
+		return false, err
+	}
+	return true, nil
+}
+
+// makeReplica makes the copies of agent's new replica of workspace name,
+// which a claim holds, as ws ensure makes missing copies, and nothing else
+// of the workspace.
+func makeReplica(ctx *Context, cfg *config.Config, st *state.State, name, agent string) error {
+	if cfg.FindWorkspace(name) == nil {
+		return fmt.Errorf("workspace %q isn't declared in config, so it has no max_agents to grow to", name)
+	}
+	scope := workspace.Scope{
+		Only: func(n string) bool { return n == name },
+		Grow: map[string][]string{name: {agent}},
+	}
+	prefix := name + "/" + agent
+	include := func(a reconcile.Action) bool {
+		mine := a.Target == prefix || strings.HasPrefix(a.Target, prefix+"/")
+		return mine && reconcile.Safe(a)
+	}
+	plan := workspace.Compute(ctx.GoCtx(), cfg, st, scope)
+	results := workspace.Apply(ctx.GoCtx(), cfg, reconcileEnv(cfg, st), plan, scope, include)
+	ctx.noteChanges(plan, results)
+	var errs []error
+	for _, r := range results {
+		if r.Err != nil && include(r.Action) {
+			errs = append(errs, fmt.Errorf("%s: %w", r.Action.Target, r.Err))
+		}
+	}
+	for _, b := range plan.Blocked {
+		if b.Target == prefix || strings.HasPrefix(b.Target, prefix+"/") {
+			errs = append(errs, fmt.Errorf("%s: %s", b.Target, b.Reason))
+		}
+	}
+	if err := errors.Join(errs...); err != nil {
+		return err
+	}
+	if st.Workspaces[name].Replica(agent) == nil {
+		return fmt.Errorf("no copy of %s was made", prefix)
+	}
+	return nil
+}
+
+// startAfresh fetches the repos of agent's replica, which is vacant, puts
+// each copy back on the agent's branch at its base, and forgets the pull
+// request its last agent published from it.
+func startAfresh(ctx *Context, cfg *config.Config, st *state.State, spec *workspace.Spec, agent string) error {
+	targets := workspace.OfAgent(spec.Targets(), agent)
+	var errs []error
+	for _, r := range fetchCopies(ctx.GoCtx(), cfg, st, spec, targets) {
+		if r.Err != nil {
+			errs = append(errs, fmt.Errorf("fetching %s: %w", r.Path, r.Err))
+		}
+	}
+	if err := errors.Join(errs...); err != nil {
+		return err
+	}
+	if err := spec.StartAfresh(ctx.GoCtx(), agent); err != nil {
+		return err
+	}
+	return st.Update(cfg.LockTimeout, func(st *state.State) error {
+		r := st.Workspaces[spec.Name].Replica(agent)
+		if r == nil {
+			return nil
+		}
+		for i := range r.Copies {
+			r.Copies[i].PR, r.Copies[i].Published = "", time.Time{}
+		}
+		return nil
+	})
+}
+
+// reapOnDemand removes agent's replica of workspace name when it was made
+// past the agents the workspace always has and is vacant: no one resumes
+// such a replica by name. It reports whether it removed it.
+// Retiring takes the lease, so a replica a new run or claim took meanwhile
+// is kept.
+func reapOnDemand(ctx *Context, cfg *config.Config, st *state.State, name, agent string) (bool, error) {
+	ws := st.Workspaces[name]
+	if ws == nil {
+		return false, nil
+	}
+	spec := workspace.FromState(cfg, st, ws)
+	r := spec.Replica(agent)
+	if r == nil || !r.OnDemand || !workspace.Vacant(ctx.GoCtx(), spec, agent) {
+		return false, nil
+	}
+	opts := workspace.RetireOptions{StateDir: st.Dir(), ArchiveDir: cfg.Backup.ArchiveDir, Timeout: cfg.Sync.CloneTimeout}
+	retired := workspace.Retire(ctx.GoCtx(), spec, ws, agent, nil, opts)
+	if err := recordRetired(cfg, st, name, map[string]workspace.Retired{agent: retired}, false); err != nil {
+		err = fmt.Errorf("recording %s/%s's removal: %w", name, agent, err)
+		return false, err
+	}
+	if len(retired.Kept) > 0 {
+		err := fmt.Errorf("kept %s: %w", retired.Kept[0].Label(spec), retired.Kept[0].Err)
+		return false, err
+	}
+	return len(retired.Removed) > 0, nil
+}
+
+// placeOf finds dir among recorded workspaces: the workspace whose folder
+// it is in, and the agent whose replica it is in (replicaAt) -- "" in the
+// workspace's own folder, or in a shared one, which is every agent's.
+func placeOf(st *state.State, dir string) (name, agent string) {
+	name, agent = replicaAt(st, dir)
+	if agent != "" && st.Workspaces[name].Isolation != config.IsolationShared {
+		return name, agent
+	}
+	name, agent = "", ""
+	dir = resolvedPath(dir)
+	best := -1
+	for _, w := range st.Workspaces {
+		root := resolvedPath(w.Dir)
+		within := dir == root || strings.HasPrefix(dir, root+string(filepath.Separator))
+		if within && len(root) > best {
+			name, best = w.Name, len(root)
+		}
+	}
+	return name, agent
+}
+
+// absDir is dir, default the current folder, absolute and with its symlinks
+// resolved.
+func absDir(dir string) (string, error) {
+	if dir == "" {
+		wd, err := os.Getwd()
+		if err != nil {
+			return "", err
+		}
+		dir = wd
+	}
+	abs, err := filepath.Abs(dir)
+	if err != nil {
+		return "", err
+	}
+	return resolvedPath(abs), nil
+}
+
+// answerTo returns where a command's answer goes: for a hook, the real
+// stdout, the one line the hook reads, with everything else sent to stderr
+// until restore, as --json does.
+func answerTo(ctx *Context, hook bool) (out io.Writer, restore func()) {
+	if !hook || ctx.JSON {
+		return os.Stdout, func() {}
+	}
+	stdout := os.Stdout
+	ctx.Out, os.Stdout = stdout, os.Stderr
+	restore = func() { os.Stdout = stdout }
+	return stdout, restore
+}
+
+// claudeHookInput is what a Claude Code hook passes on stdin.
+type claudeHookInput struct {
+	Event        string `json:"hook_event_name"`
+	Cwd          string `json:"cwd"`
+	Name         string `json:"name"`
+	WorktreePath string `json:"worktree_path"`
+}
+
+// claudeHookInputFor reads hook's input from stdin.
+func claudeHookInputFor(hook string) (claudeHookInput, error) {
+	var in claudeHookInput
+	if term.IsTerminal(int(os.Stdin.Fd())) {
+		return in, fmt.Errorf("--hook %s reads the hook's input on stdin", hook)
+	}
+	data := readStdin(os.Stdin, 1<<20, 5*time.Second)
+	if err := json.Unmarshal(data, &in); err != nil {
+		err = fmt.Errorf("reading %s hook input: %w", hook, err)
+		return in, err
+	}
+	return in, nil
+}

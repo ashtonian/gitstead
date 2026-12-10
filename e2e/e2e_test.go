@@ -2835,3 +2835,377 @@ func TestE2E_ArchivePrune(t *testing.T) {
 		t.Errorf("a pruned archive should leave the catalog:\n%s", out)
 	}
 }
+
+// TestE2E_ClaimReplicas drives replicas claimed on demand. A run started
+// without an agent takes a free replica, else makes one up to max_agents; a
+// running agent claims replicas for its subagents, through Claude Code's
+// worktree hooks too; claims end with the run; a replica made on demand
+// goes once it is released or its run ends with nothing left in it; and a
+// reused replica starts afresh at its base, while one holding unfinished
+// work is passed over.
+func TestE2E_ClaimReplicas(t *testing.T) {
+	env := newLocalEnv(t)
+	tmp := t.TempDir()
+	t.Setenv("SHELL", "/bin/sh") // ws run's interactive shell, not the developer's
+	remote := filepath.Join(tmp, "remotes", "app.git")
+	gitCmd(t, tmp, "init", "-q", "--bare", "-b", "main", remote)
+	seed := filepath.Join(tmp, "seed")
+	gitCmd(t, tmp, "clone", "-q", remote, seed)
+	commit := func(dir, file string) {
+		t.Helper()
+		if err := os.WriteFile(filepath.Join(dir, file), []byte(file), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		gitCmd(t, dir, "add", ".")
+		gitCmd(t, dir, "-c", "user.name=e2e", "-c", "user.email=e2e@test.local", "commit", "-qm", file)
+	}
+	commit(seed, "README.md")
+	gitCmd(t, seed, "push", "-q", "origin", "HEAD:main")
+
+	root := filepath.Join(tmp, "workspaces")
+	wsDir := filepath.Join(root, "app")
+	notes := filepath.Join(tmp, "notes")
+	if err := os.MkdirAll(notes, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	cfg := fmt.Sprintf(`base_dir: %s
+agents:
+  - name: sh
+    command: "true"
+workspace_defaults:
+  root: %s
+  isolation: clone
+repos:
+  - url: %s
+workspaces:
+  - name: app
+    repos: [local/remotes/app]
+    agents: 1
+    max_agents: 3
+  - name: notes
+    path: %s
+fleets:
+  - name: f
+    workspaces: [app]
+    launcher: tmux
+`, env.baseDir, root, remote, notes)
+	if err := os.WriteFile(env.configFile, []byte(cfg), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if out, code := env.run(t, "sync"); code != 0 {
+		t.Fatalf("sync exit %d:\n%s", code, out)
+	}
+	if out, code := env.run(t, "ws", "ensure"); code != 0 {
+		t.Fatalf("ws ensure exit %d:\n%s", code, out)
+	}
+	agent := func(n int) string { return filepath.Join(wsDir, fmt.Sprintf("agent-%d", n)) }
+
+	// ws where tells a launcher which workspace, and agent, a folder is in.
+	for _, tt := range []struct{ dir, want string }{{wsDir, "app"}, {agent(1), "app agent-1"}, {tmp, ""}, {notes, ""}} {
+		out, code := env.run(t, "ws", "where", tt.dir)
+		if tt.want == "" && code == 0 || tt.want != "" && strings.TrimSpace(out) != tt.want {
+			t.Errorf("ws where %s = %q (exit %d), want %q", tt.dir, out, code, tt.want)
+		}
+	}
+
+	// Inside agent-1's run: a subagent claim through Claude Code's
+	// WorktreeCreate hook, another run started in the workspace's folder, a
+	// claim at the ceiling and one past it, and a release through
+	// WorktreeRemove.
+	results := filepath.Join(tmp, "results")
+	if err := os.MkdirAll(results, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	script := filepath.Join(tmp, "agent.sh")
+	body := fmt.Sprintf(`G=%[1]q
+export R=%[2]q
+echo "$GITSTEAD_RUN" > "$R/run"
+printf '{"hook_event_name":"WorktreeCreate","cwd":"%%s","name":"bold-oak"}' "$PWD" | "$G" ws claim --hook claude-worktree-create > "$R/hook" 2> "$R/hook.err"
+echo $? > "$R/hook.code"
+"$G" ws status app > "$R/status" 2>&1
+(cd %[3]q && "$G" ws run --no-check --no-shell --command 'echo "$GITSTEAD_AGENT" > "$R/inner"') > "$R/inner.out" 2>&1
+[ -d %[4]q ] && echo kept > "$R/inner.kept"
+"$G" ws claim --label second > "$R/claim2" 2> "$R/claim2.err"
+"$G" ws claim --label third > "$R/claim3" 2> "$R/claim3.err"
+echo $? > "$R/claim3.code"
+printf '{"hook_event_name":"WorktreeRemove","worktree_path":"%%s"}' "$(cat "$R/hook")" | "$G" ws release --hook claude-worktree-remove > "$R/release" 2>&1
+echo $? > "$R/release.code"
+`, env.bin, results, wsDir, agent(3))
+	if err := os.WriteFile(script, []byte(body), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if out, code := env.run(t, "ws", "run", "app", "agent-1", "--no-check", "--no-shell", "--command", "sh "+script); code != 0 {
+		t.Fatalf("ws run exit %d:\n%s", code, out)
+	}
+	read := func(name string) string {
+		t.Helper()
+		b, _ := os.ReadFile(filepath.Join(results, name))
+		return strings.TrimSpace(string(b))
+	}
+	if read("run") == "" {
+		t.Error("the agent's command ran without GITSTEAD_RUN")
+	}
+	if got := read("hook"); read("hook.code") != "0" || got != agent(2) {
+		t.Errorf("WorktreeCreate answered %q (exit %s, %s); want %s alone on stdout", got, read("hook.code"), read("hook.err"), agent(2))
+	}
+	if s := read("status"); !strings.Contains(s, "claimed") || !strings.Contains(s, "for a subagent of agent-1") || !strings.Contains(s, "bold-oak") {
+		t.Errorf("ws status during the claim:\n%s", s)
+	}
+	if got := read("inner"); got != "agent-3" {
+		t.Errorf("a run started in the workspace's folder ran in %q, want agent-3, made on demand:\n%s", got, read("inner.out"))
+	}
+	if read("inner.kept") == "" {
+		t.Error("agent-3, made on demand, should outlive its run for a resume or the next claim")
+	}
+	if got := read("claim2"); got != agent(3) {
+		t.Errorf("a claim with agent-1 running and agent-2 claimed took %q (%s); want agent-3", got, read("claim2.err"))
+	}
+	if read("claim3.code") == "0" || !strings.Contains(read("claim3.err"), "all 3 replicas") {
+		t.Errorf("a claim past max_agents: exit %s, %s", read("claim3.code"), read("claim3.err"))
+	}
+	if read("release.code") != "0" {
+		t.Errorf("WorktreeRemove exit %s:\n%s", read("release.code"), read("release"))
+	}
+	if _, err := os.Stat(agent(2)); !os.IsNotExist(err) {
+		t.Errorf("agent-2, released with nothing in it, should be gone: %v", err)
+	}
+
+	// agent-1's run is over, so its claim on agent-3 is too: no layout opens
+	// it, and prune removes it.
+	var plan struct {
+		Workspaces []struct {
+			Agents []struct{ Name string } `json:"agents"`
+		} `json:"workspaces"`
+	}
+	if stderr, code := env.runJSON(t, &plan, "fleet", "plan", "f"); code != 0 || len(plan.Workspaces) != 1 || len(plan.Workspaces[0].Agents) != 1 || plan.Workspaces[0].Agents[0].Name != "agent-1" {
+		t.Errorf("fleet plan = %+v (exit %d, %s); want agent-1 alone", plan, code, stderr)
+	}
+	if out, code := env.run(t, "ws", "prune", "app", "--yes"); code != 0 {
+		t.Fatalf("ws prune exit %d:\n%s", code, out)
+	}
+	if _, err := os.Stat(agent(3)); !os.IsNotExist(err) {
+		t.Errorf("prune should remove agent-3, made on demand and idle: %v", err)
+	}
+	if _, err := os.Stat(agent(1)); err != nil {
+		t.Errorf("prune must keep agent-1, which the workspace always has: %v", err)
+	}
+
+	// A reused replica starts afresh: back on its agent's branch, at the
+	// base as it is now, with no upstream, even after its last agent
+	// published that branch and left the replica on another.
+	commit(agent(1), "published.txt")
+	gitCmd(t, agent(1), "push", "-q", "-u", "origin", "agents/app/agent-1")
+	gitCmd(t, agent(1), "switch", "-q", "-c", "feature")
+	commit(agent(1), "feature.txt")
+	gitCmd(t, agent(1), "push", "-q", "origin", "feature")
+	commit(seed, "later.txt")
+	gitCmd(t, seed, "push", "-q", "origin", "HEAD:main")
+	base := gitCmd(t, seed, "rev-parse", "HEAD")
+	where := filepath.Join(results, "where")
+	run := fmt.Sprintf(`echo "$GITSTEAD_AGENT $(git rev-parse --abbrev-ref HEAD) $(git rev-parse HEAD) $(git rev-parse --abbrev-ref @{u} 2>/dev/null || echo no-upstream)" > %q`, where)
+	if out, code := env.run(t, "ws", "run", "app", "--no-check", "--no-shell", "--command", run); code != 0 {
+		t.Fatalf("ws run exit %d:\n%s", code, out)
+	}
+	if got, want := read("where"), "agent-1 agents/app/agent-1 "+base+" no-upstream"; got != want {
+		t.Errorf("a reused replica ran at %q, want %q", got, want)
+	}
+
+	// One holding work no one is running in is left for its agent.
+	if err := os.WriteFile(filepath.Join(agent(1), "notes.txt"), []byte("wip"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if out, code := env.run(t, "ws", "run", "app", "--no-check", "--no-shell", "--command", run); code != 0 {
+		t.Fatalf("ws run exit %d:\n%s", code, out)
+	}
+	if got := read("where"); !strings.HasPrefix(got, "agent-2 agents/app/agent-2 "+base) {
+		t.Errorf("with agent-1 holding unfinished work the run took %q, want a new agent-2", got)
+	}
+	if b, err := os.ReadFile(filepath.Join(agent(1), "notes.txt")); err != nil || string(b) != "wip" {
+		t.Errorf("agent-1's unfinished work was touched: %q, %v", b, err)
+	}
+}
+
+// TestE2E_ClaimKeepsBranchWork: under worktree isolation a replica's agent
+// branch outlives it in the repo. A subagent's unpushed commits keep its
+// replica from being released away or handed on, and a replica made again
+// under a name whose branch holds them is kept for that work, never
+// started afresh over it.
+func TestE2E_ClaimKeepsBranchWork(t *testing.T) {
+	env := newLocalEnv(t)
+	tmp := t.TempDir()
+	t.Setenv("SHELL", "/bin/sh")
+	remote := filepath.Join(tmp, "remotes", "app.git")
+	gitCmd(t, tmp, "init", "-q", "--bare", "-b", "main", remote)
+	seed := filepath.Join(tmp, "seed")
+	gitCmd(t, tmp, "clone", "-q", remote, seed)
+	if err := os.WriteFile(filepath.Join(seed, "README.md"), []byte("app"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	gitCmd(t, seed, "add", ".")
+	gitCmd(t, seed, "-c", "user.name=e2e", "-c", "user.email=e2e@test.local", "commit", "-qm", "init")
+	gitCmd(t, seed, "push", "-q", "origin", "HEAD:main")
+
+	root := filepath.Join(tmp, "workspaces")
+	cfg := fmt.Sprintf(`base_dir: %s
+agents:
+  - name: sh
+    command: "true"
+workspace_defaults:
+  root: %s
+  isolation: worktree
+repos:
+  - url: %s
+workspaces:
+  - name: app
+    repos: [local/remotes/app]
+    agents: 1
+    max_agents: 2
+`, env.baseDir, root, remote)
+	if err := os.WriteFile(env.configFile, []byte(cfg), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for _, args := range [][]string{{"sync"}, {"ws", "ensure"}} {
+		if out, code := env.run(t, args...); code != 0 {
+			t.Fatalf("%v exit %d:\n%s", args, code, out)
+		}
+	}
+	agent2 := filepath.Join(root, "app", "agent-2")
+	results := filepath.Join(tmp, "results")
+	if err := os.MkdirAll(results, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	read := func(name string) string {
+		t.Helper()
+		b, _ := os.ReadFile(filepath.Join(results, name))
+		return strings.TrimSpace(string(b))
+	}
+	inRun := func(script string) {
+		t.Helper()
+		file := filepath.Join(tmp, "agent.sh")
+		body := fmt.Sprintf("G=%q\nR=%q\n%s\n", env.bin, results, script)
+		if err := os.WriteFile(file, []byte(body), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if out, code := env.run(t, "ws", "run", "app", "agent-1", "--no-check", "--no-shell", "--command", "sh "+file); code != 0 {
+			t.Fatalf("ws run exit %d:\n%s", code, out)
+		}
+	}
+
+	// A subagent commits in its claimed replica and its agent releases it
+	// before taking the work in: the replica stays, and isn't handed on.
+	inRun(`GITSTEAD_RUN=1 "$G" ws claim --label stale > /dev/null 2> "$R/stale.err"; echo $? > "$R/stale.code"
+P=$("$G" ws claim --label sub) || exit 1
+cd "$P" && echo sub > sub.txt && git add . && git -c user.name=e2e -c user.email=e2e@test.local commit -qm sub && git rev-parse HEAD > "$R/sha"
+"$G" ws release "$P" > "$R/release" 2>&1
+"$G" ws claim --label next > "$R/next" 2> "$R/next.err"; echo $? > "$R/next.code"`)
+	if read("stale.code") == "0" || !strings.Contains(read("stale.err"), "has ended") {
+		t.Errorf("a claim from a run that has ended (GITSTEAD_RUN=1): exit %s, %s", read("stale.code"), read("stale.err"))
+	}
+	sha := read("sha")
+	if _, err := os.Stat(agent2); err != nil {
+		t.Errorf("release removed agent-2, whose branch holds the subagent's commit: %v", err)
+	}
+	if read("next.code") == "0" || !strings.Contains(read("next.err"), "holding unfinished work (agent-2)") {
+		t.Errorf("a claim with agent-2 holding a commit: exit %s, %s", read("next.code"), read("next.err"))
+	}
+
+	// Retired, the worktree goes and its branch stays in the repo. A
+	// replica made again under that name finds the commit there: kept,
+	// not started afresh over it.
+	if out, code := env.run(t, "ws", "retire", "app", "agent-2", "--yes"); code != 0 {
+		t.Fatalf("ws retire exit %d:\n%s", code, out)
+	}
+	inRun(`"$G" ws claim --label again > "$R/again" 2> "$R/again.err"; echo $? > "$R/again.code"`)
+	if read("again.code") == "0" {
+		t.Errorf("a claim took %s over the commit on agent-2's branch:\n%s", read("again"), read("again.err"))
+	}
+	if !strings.Contains(read("again.err"), "kept it for that work") {
+		t.Errorf("the claim didn't say why it kept agent-2:\n%s", read("again.err"))
+	}
+	if head := gitCmd(t, agent2, "rev-parse", "HEAD"); head != sha {
+		t.Errorf("agent-2, made again, is at %s; want the subagent's commit %s", head, sha)
+	}
+}
+
+// TestE2E_ClaimsDontCollide: runs started at once, more than max_agents
+// allows, each get a replica no other has, and the rest are refused.
+func TestE2E_ClaimsDontCollide(t *testing.T) {
+	env := newLocalEnv(t)
+	tmp := t.TempDir()
+	t.Setenv("SHELL", "/bin/sh")
+	remote := filepath.Join(tmp, "remotes", "app.git")
+	gitCmd(t, tmp, "init", "-q", "--bare", "-b", "main", remote)
+	seed := filepath.Join(tmp, "seed")
+	gitCmd(t, tmp, "clone", "-q", remote, seed)
+	if err := os.WriteFile(filepath.Join(seed, "README.md"), []byte("# app"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	gitCmd(t, seed, "add", ".")
+	gitCmd(t, seed, "-c", "user.name=e2e", "-c", "user.email=e2e@test.local", "commit", "-qm", "init")
+	gitCmd(t, seed, "push", "-q", "origin", "HEAD:main")
+	root := filepath.Join(tmp, "workspaces")
+	cfg := fmt.Sprintf(`base_dir: %s
+workspace_defaults:
+  root: %s
+  isolation: clone
+repos:
+  - url: %s
+workspaces:
+  - name: app
+    repos: [local/remotes/app]
+    agents: 1
+    max_agents: 3
+`, env.baseDir, root, remote)
+	if err := os.WriteFile(env.configFile, []byte(cfg), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if out, code := env.run(t, "sync"); code != 0 {
+		t.Fatalf("sync exit %d:\n%s", code, out)
+	}
+	if out, code := env.run(t, "ws", "ensure", "app"); code != 0 {
+		t.Fatalf("ws ensure exit %d:\n%s", code, out)
+	}
+
+	// Each run waits until every one has started, so all hold their
+	// replicas at once.
+	const runs = 5
+	started := filepath.Join(tmp, "started")
+	if err := os.MkdirAll(started, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	wait := fmt.Sprintf(`touch %[1]q/"$GITSTEAD_AGENT"; i=0; while [ "$(ls %[1]q | wc -l)" -lt 3 ] && [ $i -lt 100 ]; do sleep 0.1; i=$((i+1)); done; sleep 1`, started)
+	type result struct {
+		out  string
+		code int
+	}
+	done := make(chan result, runs)
+	for range runs {
+		go func() {
+			out, code := env.run(t, "ws", "run", "app", "--no-check", "--no-shell", "--command", wait)
+			done <- result{out, code}
+		}()
+	}
+	took := map[string]int{}
+	refused := 0
+	for range runs {
+		r := <-done
+		if r.code != 0 {
+			if !strings.Contains(r.out, "all 3 replicas") {
+				t.Errorf("a run failed otherwise than at the ceiling (exit %d):\n%s", r.code, r.out)
+			}
+			refused++
+			continue
+		}
+		_, after, _ := strings.Cut(r.out, "running in app/")
+		name, _, _ := strings.Cut(after, "\n")
+		took[name]++
+	}
+	if len(took) != 3 || refused != runs-3 {
+		t.Errorf("runs took %v and %d were refused; want agent-1..3 once each and %d refused", took, refused, runs-3)
+	}
+	for name, n := range took {
+		if n != 1 {
+			t.Errorf("%d runs shared %s", n, name)
+		}
+	}
+}

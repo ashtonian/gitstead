@@ -714,6 +714,7 @@ workspace_defaults:
   root: "~/workspaces"
   isolation: worktree        # worktree | clone | reference-clone | shared
   agents: 1
+  max_agents: 0              # replicas a declared workspace may grow to as runs and subagents claim them; 0 = agents
   agent_name: "agent-{{.N}}"
   branch: "agents/{{.Workspace}}/{{.Agent}}"
   hooks:
@@ -2211,7 +2212,7 @@ reconnects them, a repo with copies is never untracked).
 | Concept | What it is |
 | --- | --- |
 | Workspace | One repo or several related ones (`repos:` keys, globs, local paths, URLs; or `set:`), or a shared folder (`path:`), × `agents`. Its directory is `<root>/<name>`. |
-| Replica | One agent's folder: `<dir>/<agent>`; with shared isolation, the shared folder. |
+| Replica | One agent's folder: `<dir>/<agent>`; with shared isolation, the shared folder. A declared workspace has `agents` of them always, and grows to `max_agents` as runs and subagents claim them (see [Claims](#claims)). |
 | Copy | One checkout of a repo in a replica: the replica itself when the workspace has one repo, `<replica>/<name>` when it has several (by name, or as much of the key as tells repos apart). Its own copy ID, branch, account config and backup history. |
 | Source | The repo's tracked clone, which every copy is made from. |
 
@@ -2338,8 +2339,11 @@ failed and other git errors are failures: exit 1 when every copy failed, else
 
 ### Runs and leases
 
-`ws run <workspace> <agent>` is one agent's run, in the terminal it is called
-from:
+`ws run [<workspace> [<agent>]]` is one agent's run, in the terminal it is
+called from. Without a workspace, the folder it runs in names it, and the
+replica that folder is in names the agent. Without an agent it claims a
+replica (see [Claims](#claims)), whose lease it holds from then on, and runs
+the profile's `command`.
 
 1. Check the agent's copies and print any issue (`--no-check` skips it).
 2. Take the lease `<state dir>/runs/<workspace>/<agent>.lease`: an exclusive
@@ -2359,9 +2363,11 @@ from:
    the agent would inherit) SIGINT and SIGQUIT so they don't end it first, and
    on SIGTERM or SIGHUP hangs up: SIGHUP to the terminal's foreground group
    (the agent's job) and to the shell, which doesn't pass it on itself.
-5. Record the end and exit status (128+n for signal n), release the lease, and
-   exec an interactive shell in the replica, with the same environment
-   (`--no-shell` exits instead).
+5. Record the end and exit status (128+n for signal n), release the lease --
+   which ends the claims the run took for subagents -- and exec an
+   interactive shell in the replica, with the same environment (`--no-shell`
+   exits instead). A replica made past `agents` stays for a resume in place
+   and the next claim; `ws release` and `ws prune` remove it.
 
 While the agent runs in a tmux pane, a watcher looks at the pane every 2s
 (`activity.Watch` over the tracker `top` uses, with its own state handle): 5s
@@ -2390,7 +2396,11 @@ names `agent_name` gives the workspace, else among its agents by name),
 workspace's own added name by name) rendered as Go templates of the same
 (`{{add .Port 1}}`), sorted by name. Config validation renders every template
 for a sample agent and rejects names that aren't variable names or start with
-`GITSTEAD_`.
+`GITSTEAD_`. The agent's command alone also gets `GITSTEAD_RUN`, the run's
+pid, which the shell left after it doesn't: launchers tell from it that they
+run inside a run, under its lease. Every `GITSTEAD_*` context variable is
+dropped from gitstead's own environment before an agent's are added, so a
+nested run's agent never sees its parent's.
 
 Ports: an agent without a block gets one under the state lock -- the lowest
 `count` ports from `base` that overlap no recorded agent's block and that
@@ -2400,14 +2410,89 @@ agents their environment before running anything, since giving ports writes
 the state. The shared cache is `<cache_root>/<workspace>`, made on first use
 and deleted by `ws rm --delete` and by `remove-workspace` on apply.
 
+### Claims
+
+A replica is free for a claim when its lease is not held, it isn't being
+retired, and it is vacant (`workspace.Vacant`): every copy is on disk, a full
+inspection finds nothing removing it would lose (`UniqueWorkOf`), and no
+commit only its agent branch reaches (`gitops.CommitsOnlyOn`: what no other
+branch, remote-tracking branch, tag or stash reaches), which resetting the
+branch would orphan -- under worktree isolation removal keeps the branch, so
+`UniqueWorkOf` doesn't count those. `workspace.Pick` takes, for
+a run's holder or a claim's, the first free replica in name order, else the
+first name among `agent_name` 1..`max_agents` with no replica, recorded or
+being made; for each it takes the lease first and, for an existing replica,
+inspects it again under the lease, so concurrent claims never share a replica
+and work begun without a lease still counts. Neither: a `NoneFreeError`
+naming the replicas running, claimed for subagents and holding unfinished
+work. A replica with unique work and no holder is never handed on.
+
+A new replica's copies are made by the workspace plan with `Scope.Grow`
+naming it, applying only that agent's safe actions. They can come with the
+name's last agent's branch (a worktree's local branch, or a clone tracking
+origin's): a new replica that isn't vacant is kept, recorded, holding that
+work, the claim given up and `Pick` run again, which passes it over; each
+pass makes one more replica, so `max_agents` bounds them. A vacant replica,
+new or reused, is fetched as `ws fetch` fetches and each copy put back on its
+agent's branch at its base (`git switch --no-track --force-create <branch>
+<base>`, then `git branch --unset-upstream` when it has one, then its
+submodules), which orphans nothing since it is vacant; its copies' recorded
+`pr` and `published` are cleared. On failure the lease or claim is given up.
+Only declared workspaces grow; one made from flags has the replicas it has.
+
+`ws claim` takes a claim for a subagent of a running agent: `--for
+<workspace>/<agent>`, else `GITSTEAD_WORKSPACE`/`GITSTEAD_AGENT`, else the
+replica `--at` (default the current folder) is in. That agent's lease must be
+held: by its run, whose pid and start time the claim records, or by a claim,
+whose run it records instead. A command started under a run
+(`GITSTEAD_RUN`) of that agent claims only for that run: another run holding
+the lease now is refused. The claim is the lease file's JSON record with
+`parent` (agent, pid, start time) and `label`, written under the flock and
+then unlocked. It reads as held while the parent agent's lease is held by a
+run with that pid and start time, so it ends with the run however the run
+ends, and a later run of that agent doesn't revive it. `Claim` checks the
+parent still holds its lease before unlocking, and gives the lease up with
+`ErrRunEnded` when it doesn't. `Acquire` refuses a held claim (`ErrClaimed`)
+as it refuses a run; `Unclaim` (`ws release`) truncates it under the flock,
+refusing a run's lease (`ErrRunning`) and, given a run (`RunRef.Is`: agent,
+pid, and start time when known), a claim another run took. A claimer giving
+up its claim passes its own run; `ws release` from inside a run passes that
+run (`GITSTEAD_AGENT`, `GITSTEAD_RUN`), so a late WorktreeRemove can't end a
+claim taken since. `Forget` unlinks a lease file only under its exclusive
+lock, and `Acquire` checks after locking that the file it locked is the one
+at the path, reopening it when not, so a lease is never held on an unlinked
+file. `ws
+claim` prints the new replica's counterpart of `--at` (the same relative
+path, when it exists; else the replica), or with `--json` the workspace,
+agent, path and replica. `ws release` takes a path in the replica or
+`<workspace>/<agent>`, then removes a vacant replica made past `agents`,
+unless `--keep`. A run's lease covers only what runs under it: a shell or
+agent in a replica outside `ws run` holds none, and a claim may start a
+vacant replica afresh under it.
+
+`--hook claude-worktree-create` reads Claude Code's WorktreeCreate input on
+stdin (`cwd` as `--at`, `name` as `--label`) and prints only the path on
+stdout, everything else on stderr; `ws release --hook
+claude-worktree-remove` reads WorktreeRemove's `worktree_path`. A failed
+claim exits non-zero, which fails the worktree's creation. `ws where [dir]` prints the workspace and agent a folder is in (the agent's
+replica, deepest first; none in the workspace's own folder) and exits
+non-zero outside every workspace and in a shared folder, where `ws run` needs
+names, for shell launchers that route an agent started
+in a workspace through `ws run`.
+
 `ws stop` reads the holder's pid from the lease, sends SIGTERM, and waits up to
 `--timeout` for the lease to be released; with `--kill`, it then SIGKILLs the
 holder and every descendant (from `ps`). It records `stop_requested`, so the
 agent shows as `stopping` meanwhile. A copy is never removed while its agent
 holds the lease, and a removed replica's lease file is deleted.
 
-Agent states, from the lease and the record: `running`, `stopping`, `missing`
-(a copy gone from disk), `stopped` (a run on record), `ready`. Logs are the
+`ws stop` refuses a claim (`ErrClaimed`) rather than signal the parent's pid,
+and stopping every agent of a workspace passes over claims, which end with
+their runs.
+
+Agent states, from the lease and the record: `running`, `claimed` (for a
+subagent), `stopping`, `missing` (a copy gone from disk), `stopped` (a run on
+record), `ready`. Logs are the
 terminal's: an agent's TUI output isn't a useful log, and tmux, iTerm and Muxy
 keep scrollback.
 
@@ -2423,7 +2508,7 @@ A fleet (`fleets:`) is workspaces opened side by side with one launcher;
    copies of, and refuses to open if one fails. `ws run` makes the same check
    for its agent's copies before taking the lease, unless `--no-check`.
 3. Builds the launch plan (`launch.Build`): per workspace its directory, and
-   per agent its replica, title (`launchers.title`), profile, state, and
+   per agent the workspace always has (not one made past `agents`) its replica, title (`launchers.title`), profile, state, and
    command: `<gitstead> --config <c> --state <s> ws run <ws> <agent>
    [--profile p | --command c] [--fresh] [--no-check] [--no-shell]`, quoted
    only where a shell needs it. With `host:`, the plan comes from gitstead on
@@ -2540,7 +2625,9 @@ made again.
   verified git bundle in `backup.archive_dir` before the copy is removed;
   `--force` discards it instead. A copy that can't be inspected, archived or
   removed stays on disk and in state. **`ws prune`** removes only copies a full
-  inspection finds free of unique work. **`ws pull --backup-first`** (default
+  inspection finds free of unique work: of a replica the workspace always
+  has, one level with an upstream; of one made past `agents`, one with no
+  commit only its agent branch has. **`ws pull --backup-first`** (default
   on) snapshots dirty copies first, and `ws pull` leaves a copy it can't
   fast-forward or rebase cleanly as it was (see [Pull](#pull)).
 - A tracked repo with workspace copies, or with linked worktrees, is never

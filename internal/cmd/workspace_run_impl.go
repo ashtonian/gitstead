@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"os"
+	"strconv"
 	"strings"
 	"syscall"
 	"time"
@@ -16,10 +17,11 @@ import (
 
 // WSRunCmd runs an agent in its replica, in this terminal: what each pane a
 // launcher opens runs. It holds the agent's lease while the agent runs,
-// records the run, and then leaves a shell in the replica.
+// records the run, and then leaves a shell in the replica. Without an agent
+// it claims one: a free replica, else a new one up to max_agents.
 type WSRunCmd struct {
-	Name    string `arg:"" help:"Workspace name." predictor:"workspace"`
-	Agent   string `arg:"" help:"The agent whose replica to run in."`
+	Name    string `arg:"" optional:"" help:"Workspace name (default the workspace whose folder this is)." predictor:"workspace"`
+	Agent   string `arg:"" optional:"" help:"The agent whose replica to run in (default the replica this is in; in the workspace's own folder, a free one, made if every one is busy and max_agents allows)."`
 	Profile string `help:"Agent profile to run (default: the workspace's agent, else the first)."`
 	Command string `help:"Run this command instead of an agent profile."`
 	Fresh   bool   `help:"Start afresh even when the profile can resume a session."`
@@ -53,10 +55,39 @@ func (c *WSRunCmd) run(ctx *Context) error {
 	if err != nil {
 		return err
 	}
-	ws := st.Workspaces[c.Name]
-	if ws == nil {
+	if err := c.place(st); err != nil {
+		return err
+	}
+	if st.Workspaces[c.Name] == nil {
 		return fmt.Errorf("workspace %q is not created; run 'gitstead ws create %s' first", c.Name, c.Name)
 	}
+	profile, err := c.profile(cfg)
+	if err != nil {
+		return err
+	}
+	now := time.Now()
+	launcher, session, socket := terminal()
+	holder := agents.Holder{
+		PID: os.Getpid(), Profile: profile.Name, Launcher: launcher, Session: session, Socket: socket, Started: now,
+	}
+
+	// A claimed replica is someone else's last one, or new: its run starts
+	// afresh, and its lease is held from the claim on.
+	var lease *agents.Lease
+	if c.Agent == "" {
+		c.Fresh = true
+		holder.Command = agents.CommandFor(profile, false, true)
+		picked, err := claimReplica(ctx, cfg, st, c.Name, holder)
+		if err != nil {
+			return err
+		}
+		c.Agent, lease = picked.Agent, picked.Lease
+		defer lease.Release()
+		if !ctx.Quiet {
+			fmt.Printf("gitstead: running in %s/%s\n", c.Name, c.Agent)
+		}
+	}
+	ws := st.Workspaces[c.Name]
 	r := ws.Replica(c.Agent)
 	if r == nil {
 		return fmt.Errorf("no agent %q in workspace %q", c.Agent, c.Name)
@@ -78,10 +109,7 @@ func (c *WSRunCmd) run(ctx *Context) error {
 		}
 	}
 
-	profile, command, err := c.command(cfg, r)
-	if err != nil {
-		return err
-	}
+	command := agents.CommandFor(profile, r.Run != nil, c.Fresh)
 	vars, err := agentEnv(cfg, st, c.Name, c.Agent)
 	if err != nil {
 		return err
@@ -90,19 +118,19 @@ func (c *WSRunCmd) run(ctx *Context) error {
 	// The profile's env comes first: the workspace's says what this agent's
 	// is, such as its port.
 	env := append(envList(profile.Env), vars...)
-	now := time.Now()
-	launcher, session, socket := terminal()
+	env = append(env, config.RunVar+"="+strconv.Itoa(holder.PID))
 	run := state.RunState{
-		Profile: profile.Name, Command: command, PID: os.Getpid(), Started: now,
+		Profile: profile.Name, Command: command, PID: holder.PID, Started: now,
 		Launcher: launcher, Session: session, Socket: socket,
 	}
-	lease, err := agents.Acquire(agents.LeasePath(st.Dir(), c.Name, c.Agent), agents.Holder{
-		PID: run.PID, Profile: run.Profile, Command: command, Launcher: launcher, Session: session, Socket: socket, Started: now,
-	})
-	if err != nil {
-		return fmt.Errorf("%s/%s: %w", c.Name, c.Agent, err)
+	if lease == nil {
+		holder.Command = command
+		lease, err = agents.Acquire(agents.LeasePath(st.Dir(), c.Name, c.Agent), holder)
+		if err != nil {
+			return fmt.Errorf("%s/%s: %w", c.Name, c.Agent, err)
+		}
+		defer lease.Release()
 	}
-	defer lease.Release()
 	if err := c.record(cfg, st, func(rs *state.ReplicaState) { rs.Run = &run }); err != nil {
 		return err
 	}
@@ -117,6 +145,10 @@ func (c *WSRunCmd) run(ctx *Context) error {
 			rs.Run.Ended, rs.Run.ExitCode = time.Now(), code
 		}
 	})
+	// Its subagents' claims end with it. The replica stays, even one made
+	// past the workspace's agents: a session resumed in place needs its
+	// folder, and the next claim reuses it.
+	lease.Release()
 	switch {
 	case runErr != nil:
 		return runErr
@@ -128,10 +160,29 @@ func (c *WSRunCmd) run(ctx *Context) error {
 	return nil
 }
 
-// command is the profile and the line the run types.
-func (c *WSRunCmd) command(cfg *config.Config, r *state.ReplicaState) (config.AgentProfile, string, error) {
+// place fills in the workspace and agent from the folder this runs in when
+// they aren't named: the workspace whose folder it is in, and the agent
+// whose replica it is in, if any.
+func (c *WSRunCmd) place(st *state.State) error {
+	if c.Name != "" {
+		return nil
+	}
+	wd, err := absDir("")
+	if err != nil {
+		return err
+	}
+	name, agent := placeOf(st, wd)
+	if name == "" {
+		return fmt.Errorf("%s is in no workspace's folder; name the workspace", wd)
+	}
+	c.Name, c.Agent = name, agent
+	return nil
+}
+
+// profile is the profile the run types the command of.
+func (c *WSRunCmd) profile(cfg *config.Config) (config.AgentProfile, error) {
 	if c.Command != "" {
-		return config.AgentProfile{Command: c.Command}, c.Command, nil
+		return config.AgentProfile{Command: c.Command}, nil
 	}
 	name := c.Profile
 	if name == "" {
@@ -142,10 +193,7 @@ func (c *WSRunCmd) command(cfg *config.Config, r *state.ReplicaState) (config.Ag
 		}
 	}
 	p, err := agents.Profile(cfg, name)
-	if err != nil {
-		return p, "", err
-	}
-	return p, agents.CommandFor(p, r.Run != nil, c.Fresh), nil
+	return p, err
 }
 
 // record changes the agent's replica record under the state lock.
@@ -263,10 +311,15 @@ func stopAgents(ctx *Context, cfg *config.Config, st *state.State, name, agent s
 	doc := []stopJSON{}
 	for _, a := range names {
 		path := agents.LeasePath(st.Dir(), name, a)
-		if _, held := agents.Read(path); !held {
+		h, held := agents.Read(path)
+		if !held {
 			if agent != "" && !ctx.Quiet {
 				fmt.Printf("  %s: not running\n", a)
 			}
+			continue
+		}
+		// A subagent's claim ends with its parent's run.
+		if h.Claim() && agent == "" {
 			continue
 		}
 		tried++

@@ -34,13 +34,23 @@ func (s *Spec) Baseline(ctx context.Context, t Located) Baseline {
 	case b.Upstream != "":
 		b.Ref = b.Upstream
 	case s.Shared():
-	case s.BaseRef != "":
-		b.Ref = gitops.NameBase(ctx, t.Path, s.BaseRef)
 	default:
-		// A copy whose repo gitstead can't find names its own default branch.
-		b.Ref = gitops.DefaultBase(ctx, cmp.Or(SourceOf(ctx, t.Copy), t.Path))
+		b.Ref = s.Base(ctx, t)
 	}
 	return b
+}
+
+// Base is what a new branch in copy t starts from: the workspace's base ref,
+// resolved as new branches resolve it, else its repo's default branch (see
+// gitops.DefaultBase); "" when the repo names none.
+func (s *Spec) Base(ctx context.Context, t Located) string {
+	if s.BaseRef != "" {
+		ref := gitops.NameBase(ctx, t.Path, s.BaseRef)
+		return ref
+	}
+	// A copy whose repo gitstead can't find names its own default branch.
+	ref := gitops.DefaultBase(ctx, cmp.Or(SourceOf(ctx, t.Copy), t.Path))
+	return ref
 }
 
 // UpdateToBase brings the copy at path, whose branch has no upstream, up to

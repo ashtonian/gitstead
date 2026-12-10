@@ -110,8 +110,13 @@ func Build(cfg *config.Config, st *state.State, req Request) (Plan, error) {
 			profile = ""
 		}
 		pw := Workspace{Name: name, Dir: ws.Dir}
+		spec := workspace.FromState(cfg, st, ws)
 		for i := range ws.Replicas {
 			r := &ws.Replicas[i]
+			// A replica made on demand is its claimer's, not the layout's.
+			if sr := spec.Replica(r.Agent); sr != nil && sr.OnDemand {
+				continue
+			}
 			title, err := config.RenderLaunch(cfg.Launchers.Title, config.LaunchNames{Fleet: req.Fleet, Workspace: name, Agent: r.Agent, Profile: profile})
 			if err != nil {
 				return Plan{}, err

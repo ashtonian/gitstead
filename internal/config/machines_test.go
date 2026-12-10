@@ -35,6 +35,7 @@ machines:
     base_dir: ~/fast/repos
     workspace_defaults:
       root: /Volumes/A/ws
+      max_agents: 8
       env: {CACHE: /Volumes/A/cache}
     overrides:
       - repos: ["github.com/acme/*"]
@@ -44,6 +45,7 @@ machines:
     workspaces:
       - name: app
         agents: 6
+        max_agents: 10
         root: /Volumes/B/ws
       - name: tools
         repos: [github.com/acme/tool]
@@ -82,7 +84,7 @@ func TestLoad_MachineSectionApplies(t *testing.T) {
 		t.Errorf("base_dir = %q, want %q (expanded)", cfg.BaseDir, want)
 	}
 	d := cfg.WorkspaceDefaults
-	if d.Root != "/Volumes/A/ws" || d.Agents != 2 || d.Env["SHARED"] != "1" || d.Env["CACHE"] != "/Volumes/A/cache" {
+	if d.Root != "/Volumes/A/ws" || d.Agents != 2 || d.MaxAgents != 8 || d.Env["SHARED"] != "1" || d.Env["CACHE"] != "/Volumes/A/cache" {
 		t.Errorf("workspace_defaults = %+v", d)
 	}
 	if got := cfg.ResolveForRepo("github.com/acme/api").BaseDir; got != "/Volumes/B/repos" {
@@ -95,7 +97,7 @@ func TestLoad_MachineSectionApplies(t *testing.T) {
 		t.Errorf("repos = %+v, want the top level's then the machine's", cfg.Repos)
 	}
 	app := cfg.FindWorkspace("app")
-	if app == nil || app.Agents != 6 || app.Root != "/Volumes/B/ws" || !slices.Equal(app.Repos, []string{"github.com/me/app"}) {
+	if app == nil || app.Agents != 6 || app.MaxAgents != 10 || app.Root != "/Volumes/B/ws" || !slices.Equal(app.Repos, []string{"github.com/me/app"}) {
 		t.Errorf("app = %+v, want 6 agents under /Volumes/B/ws, its repos kept", app)
 	}
 	if cfg.FindWorkspace("tools") == nil || cfg.FindWorkspace("notes") == nil {

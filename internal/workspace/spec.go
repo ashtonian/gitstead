@@ -38,15 +38,32 @@ type Spec struct {
 	// Folder is the folder a workspace over a path shares; "" otherwise.
 	Folder   string
 	Replicas []Replica
+	// Claimable names, in order, every agent the workspace can have: those
+	// it always has, then those made when runs claim more (max_agents). A
+	// workspace config doesn't declare can have only those it has.
+	Claimable []string
 	// Settings are what config says of its agents' commands.
 	Settings AgentSettings
 }
 
 // Replica is one agent's folder.
 type Replica struct {
-	Agent  string
-	Path   string
-	Copies []Copy
+	Agent string
+	Path  string
+	// OnDemand marks a replica past the agents the workspace always has:
+	// made when every other one was busy, and removed once idle.
+	OnDemand bool
+	Copies   []Copy
+}
+
+// Replica returns agent's replica, or nil.
+func (s *Spec) Replica(agent string) *Replica {
+	for i := range s.Replicas {
+		if s.Replicas[i].Agent == agent {
+			return &s.Replicas[i]
+		}
+	}
+	return nil
 }
 
 // Copy is one checkout of a repo in a replica.
@@ -115,18 +132,24 @@ func LabelOf(ws *state.WorkspaceState, agent, path string) string {
 	return ws.Name + "/" + agent
 }
 
-// Resolve returns the declared workspace decl as config wants it. st must
-// track every repo decl names, as Compute arranges.
-func Resolve(cfg *config.Config, st *state.State, decl config.Workspace) (*Spec, error) {
+// Resolve returns the declared workspace decl as config wants it: the
+// agents it always has, and of those past them up to max_agents, the ones
+// st records and the ones grow names, which a claim is making. st must track
+// every repo decl names, as Compute arranges.
+func Resolve(cfg *config.Config, st *state.State, decl config.Workspace, grow []string) (*Spec, error) {
 	w := cfg.WithDefaults(decl)
 	agents, err := w.AgentNames()
+	if err != nil {
+		return nil, err
+	}
+	claimable, err := w.ClaimNames()
 	if err != nil {
 		return nil, err
 	}
 	spec := &Spec{Name: w.Name, Dir: w.Dir(), Isolation: w.Isolation, BaseRef: w.BaseRef, Declared: true, Settings: SettingsFor(cfg, w.Name)}
 
 	if w.Path != "" {
-		spec.Folder, spec.Dir = w.Path, w.Path
+		spec.Folder, spec.Dir, spec.Claimable = w.Path, w.Path, agents
 		for _, a := range agents {
 			spec.Replicas = append(spec.Replicas, Replica{Agent: a, Path: w.Path})
 		}
@@ -137,7 +160,7 @@ func Resolve(cfg *config.Config, st *state.State, decl config.Workspace) (*Spec,
 		return nil, err
 	}
 	if spec.Shared() {
-		spec.Dir = st.Repos[keys[0]].LocalPath
+		spec.Dir, spec.Claimable = st.Repos[keys[0]].LocalPath, agents
 		for _, a := range agents {
 			spec.Replicas = append(spec.Replicas, Replica{Agent: a, Path: spec.Dir})
 		}
@@ -151,12 +174,19 @@ func Resolve(cfg *config.Config, st *state.State, decl config.Workspace) (*Spec,
 			}
 		}
 	}
+	spec.Claimable = claimable
+	recorded := st.Workspaces[w.Name]
 	dirs := copyDirs(keys)
-	for n, agent := range agents {
-		r := Replica{Agent: agent, Path: filepath.Join(spec.Dir, agent)}
+	for i, agent := range claimable {
+		onDemand := i >= len(agents)
+		made := recorded != nil && recorded.Replica(agent) != nil
+		if onDemand && !made && !slices.Contains(grow, agent) {
+			continue
+		}
+		r := Replica{Agent: agent, Path: filepath.Join(spec.Dir, agent), OnDemand: onDemand}
 		for _, key := range keys {
 			repo := st.Repos[key]
-			branch, err := w.BranchFor(agent, n+1, repo.Name)
+			branch, err := w.BranchFor(agent, i+1, repo.Name)
 			if err != nil {
 				return nil, err
 			}
@@ -182,16 +212,29 @@ func Resolve(cfg *config.Config, st *state.State, decl config.Workspace) (*Spec,
 func FromState(cfg *config.Config, st *state.State, ws *state.WorkspaceState) *Spec {
 	spec := &Spec{Name: ws.Name, Dir: ws.Dir, Isolation: ws.Isolation, BaseRef: ws.BaseRef, Declared: ws.Declared}
 	var decl config.Workspace
+	// Only a workspace config declares grows past the agents it has.
+	var always []string
 	if cfg != nil {
 		spec.Settings = SettingsFor(cfg, ws.Name)
 		decl = config.Workspace{Name: ws.Name}
-		if d := cfg.FindWorkspace(ws.Name); d != nil {
+		d := cfg.FindWorkspace(ws.Name)
+		if d != nil {
 			decl = *d
 		}
 		decl = cfg.WithDefaults(decl)
+		if d != nil && ws.Declared && !spec.Shared() {
+			always, _ = decl.AgentNames()
+			spec.Claimable, _ = decl.ClaimNames()
+		}
+	}
+	if always == nil {
+		for _, rs := range ws.Replicas {
+			spec.Claimable = append(spec.Claimable, rs.Agent)
+		}
 	}
 	for _, rs := range ws.Replicas {
-		r := Replica{Agent: rs.Agent, Path: rs.Path}
+		onDemand := always != nil && !slices.Contains(always, rs.Agent)
+		r := Replica{Agent: rs.Agent, Path: rs.Path, OnDemand: onDemand}
 		for _, cs := range rs.Copies {
 			c := Copy{Repo: cs.Repo, URL: cs.URL, Path: cs.Path, Branch: cs.Branch}
 			if repo := st.Repos[cs.Repo]; repo != nil {
