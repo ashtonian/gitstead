@@ -96,7 +96,8 @@ $XDG_DATA_HOME/gitstead/                (~/.local/share/gitstead)
   state.yaml.sync.lock                 held for a whole sync run: one at a time
   state.yaml.muxy-projects.lock        held while Muxy projects are synced after a command
   events.jsonl (+ .lock)               operation log: one JSON line per change (report, log)
-  runs/<workspace>/<agent>.lease       held while an agent runs
+  runs/<workspace>/<agent>.lease       held while an agent runs, or naming the run that
+                                       claimed the replica for a subagent
   hooks/                               output of post_clone and post_create hooks
   patches/<copy-id>/<backup-id>/       patch backups: staged.patch, unstaged.patch,
                                        untracked.tar.gz, metadata.json
@@ -269,7 +270,17 @@ deleted or moved meanwhile
 ```
 
 An agent's **lease** (`runs/<workspace>/<agent>.lease`, an flock) is held
-while it runs; nothing removes its copies while it is held. **Retiring** an
+while it runs; nothing removes its copies while it is held. A replica
+**claimed** for a subagent has no process of its own to hold an flock: its
+lease file records the run that claimed it (agent, pid, start time), and
+reads as held while that run holds its own lease with that pid and start
+time. So a claim ends exactly when its run does, a later run of the same
+agent doesn't revive it, and a claim never names another claim, so reading
+one never chains. A run started without an agent, or a claim, takes the
+first free replica with no unique work, else the next name up to
+`max_agents` (`workspace.Pick`); it takes each lease before checking the
+replica again, so concurrent claims never share one, and a new replica's
+copies are made by the ordinary plan, scoped to that agent (`Scope.Grow`). **Retiring** an
 agent marks it retiring, archives each copy's unique work, removes the copies
 and records tombstones; an interrupted retire is left for `ws retire` to
 finish. `fleet` opens several workspaces' agents side by side through a
@@ -308,7 +319,7 @@ its holder dies.
 | Sync run | `state.yaml.sync.lock` | a whole `sync` | one sync at a time; another just skips |
 | Muxy projects | `state.yaml.muxy-projects.lock` | while a command's Muxy projects are synced; up to `lock_timeout` to get it | one sync of Muxy projects at a time, each from the state the last left |
 | Repo | `.git/gitstead.lock` | shared while a copy is made from the repo, until recorded; exclusive while it is deleted, archived or moved | a repo is never deleted or moved from under a copy being made of it |
-| Agent lease | `runs/<ws>/<agent>.lease` | while the agent runs | its copies aren't removed while it works |
+| Agent lease | `runs/<ws>/<agent>.lease` | while the agent runs; for a subagent's claim, no lock, only the claiming run's identity, held while that run's own lease is | its copies aren't removed, and no other run or claim takes the replica, while it works |
 | Manifest | `locks/manifest-<digest>.lock` | one manifest write | the shared manifest, written by several machines' runs |
 | Operation log | `events.jsonl.lock` | one append or trim | no line lost to a concurrent trim |
 | Plain-text log | `<log>.lock` (`gitstead.log`, `log.file`) | one rotation | a rotation that sized the log before another rotated it can't move the new, small log over the older generation |
@@ -399,7 +410,7 @@ The ones that shape the code most:
 | `internal/gitops` | Everything that runs git: clone, fetch, status, snapshots, backups, restore, archives, upkeep (`maintain.go`), copy IDs, worktrees. |
 | `internal/workspace` | Workspaces: resolving config into replicas and copies, planning their changes on the reconcile engine, making, moving and removing copies, health and what a copy is compared with (which `ws pull` brings it up to). Depends on the inventory, never the reverse. |
 | `internal/hook` | Running `post_clone` and `post_create` hooks: environment, timeouts, logs. |
-| `internal/agent` | Running agents: profile commands, the lease that marks an agent running, and `ws run` itself. |
+| `internal/agent` | Running agents: profile commands, the lease that marks an agent running, subagents' claims, and `ws run` itself. |
 | `internal/launch` | Fleets' terminals: the launch plan, and the tmux, iTerm, Muxy and plugin launchers; Muxy projects kept in step with workspaces (`sync_projects`). |
 | `internal/activity` | Reading agents' terminal activity (tmux panes, Muxy), and watching a pane for an agent waiting. |
 | `internal/view` | `gitstead top`: collecting every repo and copy's state and terminal activity, and laying it out. |

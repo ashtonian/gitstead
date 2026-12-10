@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"path/filepath"
 )
 
 // FastForward brings the checked-out branch of the clone at repoPath up to
@@ -118,4 +119,24 @@ func busy(ctx context.Context, repoPath string) (reason string, err error) {
 func onBranch(ctx context.Context, repoPath string) bool {
 	_, err := Git(ctx, repoPath, "symbolic-ref", "-q", "HEAD")
 	return err == nil
+}
+
+// StartAfresh puts the clean copy at repoPath on branch, started over at
+// ref, and brings its submodules to what ref records: a copy handed to a new
+// agent starts where a new copy would. Everything the branch held before
+// must be reachable elsewhere, as a copy with no unique work's is; git
+// refuses, and leaves the copy as it was, when a change is in the way.
+func StartAfresh(ctx context.Context, repoPath, branch, ref string) error {
+	if _, err := Git(ctx, repoPath, "switch", "--quiet", "--no-track", "--force-create", branch, ref); err != nil {
+		err = fmt.Errorf("starting %s afresh at %s: %w", branch, ref, err)
+		return err
+	}
+	if !fileExists(filepath.Join(repoPath, ".gitmodules")) {
+		return nil
+	}
+	if _, err := Git(ctx, repoPath, "submodule", "update", "--init", "--recursive", "--quiet"); err != nil {
+		err = fmt.Errorf("checking out %s's submodules: %w", ref, err)
+		return err
+	}
+	return nil
 }

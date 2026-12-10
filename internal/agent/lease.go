@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -14,7 +15,13 @@ import (
 // ErrRunning reports an agent whose lease another run holds.
 var ErrRunning = errors.New("the agent is already running")
 
-// Holder is what a lease file says about the run holding it.
+// ErrClaimed reports a replica claimed for a running agent's subagent.
+var ErrClaimed = errors.New("the replica is claimed for a subagent")
+
+// ErrNotClaimed reports a release of a replica no subagent claim holds.
+var ErrNotClaimed = errors.New("the replica isn't claimed for a subagent")
+
+// Holder is what a lease file says about the run, or the claim, holding it.
 type Holder struct {
 	PID      int    `json:"pid"`
 	Profile  string `json:"profile,omitempty"`
@@ -24,12 +31,31 @@ type Holder struct {
 	// Socket is the tmux server a tmux run's pane is on.
 	Socket  string    `json:"socket,omitempty"`
 	Started time.Time `json:"started"`
+	// Parent is, for a replica claimed for a subagent, the run that claimed
+	// it; nil for a run's own lease. Such a claim holds no lock: it lasts
+	// for as long as that run holds its own lease, or until it is released.
+	Parent *RunRef `json:"parent,omitempty"`
+	// Label is what a claim was taken for, such as the name an agent gave
+	// its subagent's worktree.
+	Label string `json:"label,omitempty"`
 }
+
+// RunRef identifies one run of an agent: a new run of the same agent is
+// another run.
+type RunRef struct {
+	Agent   string    `json:"agent"`
+	PID     int       `json:"pid"`
+	Started time.Time `json:"started"`
+}
+
+// Claim reports whether h is a subagent's claim rather than a run's lease.
+func (h Holder) Claim() bool { return h.Parent != nil }
 
 // Lease is an agent's claim on its replica while it runs: an exclusive
 // flock on a file under the state directory. The kernel releases it when
 // the holder exits, however it exits, so a held lease always means a live
-// run.
+// run. A subagent's claim is the same file holding a Holder whose Parent
+// names a run: held while that run's own lease is.
 type Lease struct {
 	f *os.File
 }
@@ -42,7 +68,7 @@ func LeasePath(dir, workspace, agent string) string {
 
 // Acquire takes the lease at path for holder, without waiting. It returns
 // ErrRunning, with what the lease says of the run holding it, when another
-// run holds it.
+// run holds it, and ErrClaimed when a live run claimed it for a subagent.
 func Acquire(path string, holder Holder) (*Lease, error) {
 	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
 		return nil, err
@@ -55,23 +81,73 @@ func Acquire(path string, holder Holder) (*Lease, error) {
 		f.Close()
 		if errors.Is(err, syscall.EWOULDBLOCK) {
 			if h, ok := Read(path); ok {
-				return nil, fmt.Errorf("%w (pid %d, since %s)", ErrRunning, h.PID, h.Started.Local().Format(time.DateTime))
+				err = fmt.Errorf("%w (pid %d, since %s)", ErrRunning, h.PID, h.Started.Local().Format(time.DateTime))
+				return nil, err
 			}
 			return nil, ErrRunning
 		}
-		return nil, fmt.Errorf("locking %s: %w", path, err)
+		err = fmt.Errorf("locking %s: %w", path, err)
+		return nil, err
 	}
-	data, err := json.Marshal(holder)
-	if err == nil {
-		if err = f.Truncate(0); err == nil {
-			_, err = f.WriteAt(data, 0)
-		}
+	current, recorded := decode(f)
+	if recorded && current.Claim() && runHolds(path, *current.Parent) {
+		f.Close()
+		err = fmt.Errorf("%w of %s since %s", ErrClaimed, current.Parent.Agent, current.Started.Local().Format(time.DateTime))
+		return nil, err
+	}
+	if err := write(f, holder); err != nil {
+		f.Close()
+		err = fmt.Errorf("writing %s: %w", path, err)
+		return nil, err
+	}
+	lease := &Lease{f: f}
+	return lease, nil
+}
+
+// Claim takes the lease at path for a subagent of the run holder.Parent
+// names, as Acquire takes it, and leaves it held on that run's behalf.
+func Claim(path string, holder Holder) error {
+	if holder.Parent == nil {
+		return errors.New("a claim needs the run it is taken for")
+	}
+	lease, err := Acquire(path, holder)
+	if err != nil {
+		return err
+	}
+	// Unlocked, not released: what the file says keeps it held.
+	err = lease.f.Close()
+	lease.f = nil
+	return err
+}
+
+// Unclaim releases the subagent's claim at path. A parent other than ""
+// must be the agent whose run took it. It returns ErrNotClaimed when no
+// claim holds it, and ErrRunning when a run does.
+func Unclaim(path, parent string) error {
+	f, err := os.OpenFile(path, os.O_RDWR, 0o600)
+	if errors.Is(err, fs.ErrNotExist) {
+		return ErrNotClaimed
 	}
 	if err != nil {
-		f.Close()
-		return nil, fmt.Errorf("writing %s: %w", path, err)
+		return err
 	}
-	return &Lease{f: f}, nil
+	defer f.Close()
+	if err := flockRetry(f); err != nil {
+		if errors.Is(err, syscall.EWOULDBLOCK) {
+			return ErrRunning
+		}
+		err = fmt.Errorf("locking %s: %w", path, err)
+		return err
+	}
+	h, recorded := decode(f)
+	if !recorded || !h.Claim() {
+		return ErrNotClaimed
+	}
+	if parent != "" && h.Parent.Agent != parent {
+		err = fmt.Errorf("it is claimed for a subagent of %s, not of %s", h.Parent.Agent, parent)
+		return err
+	}
+	return f.Truncate(0)
 }
 
 // flockRetry takes an exclusive lock on f, retrying briefly: a Read checking
@@ -87,6 +163,29 @@ func flockRetry(f *os.File) error {
 	return err
 }
 
+// write replaces what f says with holder. f must be locked.
+func write(f *os.File, holder Holder) error {
+	data, err := json.Marshal(holder)
+	if err != nil {
+		return err
+	}
+	if err := f.Truncate(0); err != nil {
+		return err
+	}
+	_, err = f.WriteAt(data, 0)
+	return err
+}
+
+// decode reads the holder f records; false when it records none.
+func decode(f *os.File) (Holder, bool) {
+	var h Holder
+	data, err := io.ReadAll(io.NewSectionReader(f, 0, 1<<20))
+	if err != nil || len(data) == 0 || json.Unmarshal(data, &h) != nil {
+		return Holder{}, false
+	}
+	return h, true
+}
+
 // Release gives the lease up.
 func (l *Lease) Release() {
 	if l == nil || l.f == nil {
@@ -98,24 +197,48 @@ func (l *Lease) Release() {
 	l.f = nil
 }
 
-// Read returns the run holding the lease at path; false when none does.
+// Read returns the run, or the subagent's claim, holding the lease at path;
+// false when none does.
 func Read(path string) (Holder, bool) {
+	h, locked, recorded := inspect(path)
+	if locked {
+		return h, true
+	}
+	if recorded && h.Claim() && runHolds(path, *h.Parent) {
+		return h, true
+	}
+	return Holder{}, false
+}
+
+// inspect reads the lease at path. locked reports whether a run holds its
+// lock, and h is then what that run wrote; otherwise h is what the file
+// records, if anything does (recorded): a subagent's claim, or nothing.
+func inspect(path string) (h Holder, locked, recorded bool) {
 	f, err := os.Open(path)
 	if err != nil {
-		return Holder{}, false
+		return Holder{}, false, false
 	}
 	defer f.Close()
-	// A lease we can take is held by no one.
-	if err := syscall.Flock(int(f.Fd()), syscall.LOCK_SH|syscall.LOCK_NB); err == nil {
-		_ = syscall.Flock(int(f.Fd()), syscall.LOCK_UN)
-		return Holder{}, false
+	// A lease we can share is held by no run, and no Acquire or Unclaim is
+	// halfway through writing it.
+	if err := syscall.Flock(int(f.Fd()), syscall.LOCK_SH|syscall.LOCK_NB); err != nil {
+		h, recorded = decode(f)
+		return h, true, recorded
 	}
-	var h Holder
-	data, err := os.ReadFile(path)
-	if err != nil || json.Unmarshal(data, &h) != nil {
-		return Holder{PID: 0}, true
+	h, recorded = decode(f)
+	_ = syscall.Flock(int(f.Fd()), syscall.LOCK_UN)
+	return h, false, recorded
+}
+
+// runHolds reports whether run, which claimed the lease at path for a
+// subagent, still holds its own lease beside it.
+func runHolds(path string, run RunRef) bool {
+	own := filepath.Join(filepath.Dir(path), run.Agent+".lease")
+	if own == path {
+		return false
 	}
-	return h, true
+	h, locked, _ := inspect(own)
+	return locked && h.PID == run.PID && h.Started.Equal(run.Started)
 }
 
 // Wait waits up to timeout for the lease at path to be released, checking

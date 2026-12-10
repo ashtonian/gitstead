@@ -638,7 +638,11 @@ workspace_defaults:
   #   shared          - every agent works in one folder: the repo's clone, or
   #                     a workspace's path
   isolation: "worktree"
-  agents: 1                         # agents per workspace
+  agents: 1                         # agents per workspace, each with a replica made up front
+  # Replicas a declared workspace may grow to: `ws run` without an agent and
+  # `ws claim` (a subagent's) take a free one, else make the next up to this;
+  # ws release and ws prune remove those with nothing in them. 0 = agents.
+  max_agents: 0
   agent_name: "agent-{{.N}}"        # {{.N}}, {{.Workspace}}
   # A new copy's branch ({{.Workspace}}, {{.Agent}}, {{.N}}, {{.Repo}});
   # existing copies keep theirs.

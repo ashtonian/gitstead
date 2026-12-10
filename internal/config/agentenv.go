@@ -61,11 +61,16 @@ func (v AgentVars) Environ() []string {
 	return env
 }
 
+// RunVar is set, to the run's pid, for the command ws run runs as the agent
+// and not for the shell it leaves behind: a launcher sees from it that it
+// runs inside a run, whose lease is held, rather than in a replica's shell.
+const RunVar = "GITSTEAD_RUN"
+
 // ContextVars are the variables gitstead tells an agent's commands and hooks
 // where they are. A command started from inside one -- an agent running
 // gitstead -- must not pass its own on to another, so Environ leaves them out.
 var ContextVars = []string{
-	"GITSTEAD_WORKSPACE", "GITSTEAD_AGENT", "GITSTEAD_AGENT_N", "GITSTEAD_REPLICA",
+	RunVar, "GITSTEAD_WORKSPACE", "GITSTEAD_AGENT", "GITSTEAD_AGENT_N", "GITSTEAD_REPLICA",
 	"GITSTEAD_PORT", "GITSTEAD_PORTS", "GITSTEAD_CACHE",
 	"GITSTEAD_EVENT", "GITSTEAD_PATH", "GITSTEAD_REPO", "GITSTEAD_SOURCE", "GITSTEAD_BRANCH",
 }

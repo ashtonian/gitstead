@@ -177,3 +177,76 @@ func TestProbe(t *testing.T) {
 		t.Errorf("the probe outlived its deadline by %s", elapsed)
 	}
 }
+
+// TestClaim: a subagent's claim is held exactly while the run that took it
+// holds its own lease, refuses other runs and claims meanwhile, and ends at
+// its release or when that run ends; a new run of the same agent doesn't
+// inherit it.
+func TestClaim(t *testing.T) {
+	dir := t.TempDir()
+	parentPath, claimPath := LeasePath(dir, "app", "agent-1"), LeasePath(dir, "app", "agent-2")
+	started := time.Now()
+	parent, err := Acquire(parentPath, Holder{PID: 42, Started: started})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ref := RunRef{Agent: "agent-1", PID: 42, Started: started}
+	if err := Claim(claimPath, Holder{Started: time.Now(), Parent: &ref, Label: "review"}); err != nil {
+		t.Fatal(err)
+	}
+	h, held := Read(claimPath)
+	if !held || !h.Claim() || h.Parent.Agent != "agent-1" || h.Label != "review" {
+		t.Fatalf("Read = %+v, %v; want agent-1's claim", h, held)
+	}
+	if _, err := Acquire(claimPath, Holder{PID: 43}); !errors.Is(err, ErrClaimed) {
+		t.Errorf("a run on a claimed replica = %v, want ErrClaimed", err)
+	}
+	other := RunRef{Agent: "agent-3", PID: 44, Started: time.Now()}
+	if err := Claim(claimPath, Holder{Parent: &other}); !errors.Is(err, ErrClaimed) {
+		t.Errorf("a second claim = %v, want ErrClaimed", err)
+	}
+	if ended, err := Stop(claimPath, time.Second, true); ended || !errors.Is(err, ErrClaimed) {
+		t.Errorf("Stop on a claim = %v, %v; it must refuse rather than signal the parent", ended, err)
+	}
+	if err := Unclaim(claimPath, "agent-3"); err == nil {
+		t.Error("another agent released the claim")
+	}
+	if err := Unclaim(claimPath, "agent-1"); err != nil {
+		t.Fatalf("Unclaim: %v", err)
+	}
+	if _, held := Read(claimPath); held {
+		t.Error("a released claim is held")
+	}
+	if err := Unclaim(claimPath, ""); !errors.Is(err, ErrNotClaimed) {
+		t.Errorf("releasing again = %v, want ErrNotClaimed", err)
+	}
+	if err := Unclaim(parentPath, ""); !errors.Is(err, ErrRunning) {
+		t.Errorf("releasing a run's lease = %v, want ErrRunning", err)
+	}
+
+	// The claim ends with the run that took it.
+	if err := Claim(claimPath, Holder{Parent: &ref}); err != nil {
+		t.Fatal(err)
+	}
+	parent.Release()
+	if _, held := Read(claimPath); held {
+		t.Error("a claim outlived its run")
+	}
+	// A later run of the same agent is another run: the old claim stays ended.
+	again, err := Acquire(parentPath, Holder{PID: 42, Started: started.Add(time.Second)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer again.Release()
+	if _, held := Read(claimPath); held {
+		t.Error("a new run of agent-1 revived its last run's claim")
+	}
+	l, err := Acquire(claimPath, Holder{PID: 45})
+	if err != nil {
+		t.Fatalf("a run on a replica whose claim ended: %v", err)
+	}
+	l.Release()
+	if err := Claim(claimPath, Holder{Started: time.Now()}); err == nil {
+		t.Error("a claim with no run behind it was taken")
+	}
+}

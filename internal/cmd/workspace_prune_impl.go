@@ -19,8 +19,14 @@ type WSPruneCmd struct {
 
 // reapable reports whether a copy can be removed without losing anything:
 // present, clean, nothing under way, and nothing beyond an upstream it has.
-func reapable(h workspace.CopyHealth) bool {
-	return h.Present && !h.Dirty && !h.Untracked && h.Stuck == "" && h.Upstream != "" && h.Ahead == 0
+// A copy of a replica made on demand needn't have an upstream: its agent's
+// branch never gets one, and the full inspection finds any commit no remote
+// has.
+func reapable(h workspace.CopyHealth, onDemand bool) bool {
+	if !h.Present || h.Dirty || h.Untracked || h.Stuck != "" {
+		return false
+	}
+	return onDemand || h.Upstream != "" && h.Ahead == 0
 }
 
 func (c *WSPruneCmd) Run(ctx *Context) error {
@@ -60,7 +66,9 @@ func (c *WSPruneCmd) Run(ctx *Context) error {
 		}
 		var reap []workspace.Located
 		for _, h := range workspace.Health(ctx.GoCtx(), spec, spec.Copies()) {
-			if !reapable(h) {
+			r := spec.Replica(h.Agent)
+			onDemand := r != nil && r.OnDemand
+			if !reapable(h, onDemand) {
 				continue
 			}
 			// Health is a summary; deletion needs the full inspection, and

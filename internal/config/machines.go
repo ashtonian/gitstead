@@ -46,6 +46,7 @@ type MachineWorkspaceDefaults struct {
 	Root      *string           `koanf:"root"       yaml:"root,omitempty"`
 	Isolation *string           `koanf:"isolation"  yaml:"isolation,omitempty"  validate:"omitempty,oneof=worktree clone reference-clone shared"`
 	Agents    *int              `koanf:"agents"     yaml:"agents,omitempty"     validate:"omitempty,min=1,max=64"`
+	MaxAgents *int              `koanf:"max_agents" yaml:"max_agents,omitempty" validate:"omitempty,min=0,max=64"`
 	AgentName *string           `koanf:"agent_name" yaml:"agent_name,omitempty"`
 	Branch    *string           `koanf:"branch"     yaml:"branch,omitempty"`
 	BaseRef   *string           `koanf:"base_ref"   yaml:"base_ref,omitempty"`
@@ -223,6 +224,9 @@ func (d *MachineWorkspaceDefaults) over(base WorkspaceDefaults) WorkspaceDefault
 	if d.Agents != nil {
 		base.Agents = *d.Agents
 	}
+	if d.MaxAgents != nil {
+		base.MaxAgents = *d.MaxAgents
+	}
 	base.Env = mergeEnv(base.Env, d.Env)
 	return base
 }
@@ -273,6 +277,9 @@ func (w Workspace) over(base Workspace) Workspace {
 	}
 	if w.Agents != 0 {
 		base.Agents = w.Agents
+	}
+	if w.MaxAgents != 0 {
+		base.MaxAgents = w.MaxAgents
 	}
 	if w.RemoteSync != nil {
 		base.RemoteSync = w.RemoteSync

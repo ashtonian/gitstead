@@ -3,6 +3,7 @@
 [Documentation](README.md) · [Quick start](../README.md#quick-start)
 
 - [Running agents](#running-agents)
+- [Claiming replicas: runs and subagents](#claiming-replicas-runs-and-subagents)
 - [Agent environment: ports, env and shared caches](#agent-environment-ports-env-and-shared-caches)
 - [When an agent is waiting for you](#when-an-agent-is-waiting-for-you)
 - [Publishing and retiring](#publishing-and-retiring)
@@ -71,7 +72,9 @@ gitstead ws open app --agent claude                     # tmux session, a pane p
 ## Running agents
 
 `gitstead ws run <workspace> <agent>` runs an agent in its replica, in the
-current terminal; every pane `ws open` makes runs it. It checks the agent's
+current terminal; every pane `ws open` makes runs it. Without the agent it
+claims a replica (see [Claiming replicas](#claiming-replicas-runs-and-subagents));
+without either it works out both from the folder it is in. It checks the agent's
 copies, then types the agent profile's command into an interactive shell there
 (`$SHELL -i -c`), so shell functions such as a wrapper around `claude` work, with
 the profile's `env` and then the agent's environment set (see below). When the
@@ -83,16 +86,80 @@ too).
 While it runs, the agent holds a *lease*: a lock on
 `<state dir>/runs/<workspace>/<agent>.lease` that the system releases when the
 run ends, however it ends. A second `ws run` of the same agent is refused, and
-no command removes a copy whose agent holds its lease (`ws rm --delete`,
-`ws prune`, `remove-copy` on apply). `gitstead ws stop <workspace> [agent]`
+no command removes a copy whose agent holds its lease, or that is claimed for
+a subagent (`ws rm --delete`, `ws prune`, `remove-copy` on apply). `gitstead ws stop <workspace> [agent]`
 ends runs the way closing their terminal would -- SIGHUP to the agent and its
 shell -- waiting up to `--timeout` (30s); `--kill` then kills what is left.
 
 `ws status` shows each agent's state: `ready` (copies made, never run),
-`running` (and since when it has been waiting for you, if it is), `stopping`,
+`running` (and since when it has been waiting for you, if it is), `claimed`
+(for a subagent of which agent, since when, and its label), `stopping`,
 `stopped` (with its last exit status), `missing` (a copy gone from disk) or
 `retiring` (a retire that didn't finish), then the pull requests its copies
 opened and the agents recently retired.
+
+## Claiming replicas: runs and subagents
+
+Agents started whenever they are needed -- a terminal opened in the
+workspace's folder, a subagent an agent hands work to -- each need a replica
+no other agent is in. A workspace hands each one its own, growing past its
+`agents` up to `max_agents`:
+
+```yaml
+workspace_defaults:
+  agents: 2          # agent-1 and agent-2 always exist
+  max_agents: 8      # agent-3 .. agent-8 are made when every other one is busy
+```
+
+`gitstead ws run` without an agent *claims* one: in the workspace's own
+folder, or with only the workspace named. It takes the first replica, in name
+order, that no run or claim holds and that holds no unique work -- nothing
+changed, untracked, stashed or unpushed -- and starts it afresh: fetched, back
+on the agent's branch at its base, as a new copy starts, running the profile's
+`command` rather than `resume`. With none free it makes the next one, up to
+`max_agents`; past that it refuses and says what each replica is doing. Each
+replica's lease is taken before it is checked again, so runs started at once
+never share one. A replica holding unique work that no one runs in is never
+handed on: it is its agent's to resume by name (`ws run <workspace> <agent>`),
+publish or retire.
+
+A running agent claims a replica for a subagent with `gitstead ws claim`. It
+finds the agent from the environment `ws run` sets, else from the replica it
+runs in (`--for <workspace>/<agent>` names one), and prints the claimed
+replica's counterpart of where it was: in a workspace of several repos, the
+same repo's copy. The claim lasts as long as the run that took it: the lease
+file records that run, so the claim ends when the run does, however it ends,
+and a later run of the same agent doesn't inherit it. A claim taken from a
+subagent's replica is its parent run's. `gitstead ws release [path]` ends one
+sooner. `ws stop` leaves claims alone: a subagent runs inside its parent.
+
+A replica made past `agents` stays when its run ends, so a session resumed in
+place finds its folder and the next claim reuses it; `ws release` removes it
+once it holds no unique work, and so does `ws prune`. A workspace never has
+more than `max_agents` replicas, and `ws open` and fleets open only the ones
+it always has.
+
+Claude Code's subagents and `--worktree` sessions get claimed replicas through
+its worktree hooks, which replace the worktrees it makes itself. The claim
+needs a running agent, so set them only for sessions `ws run` starts -- in a
+settings file the profile's command passes with `--settings`, say:
+
+```json
+{
+  "hooks": {
+    "WorktreeCreate": [{"hooks": [{"type": "command", "command": "gitstead ws claim --hook claude-worktree-create"}]}],
+    "WorktreeRemove": [{"hooks": [{"type": "command", "command": "gitstead ws release --hook claude-worktree-remove"}]}]
+  }
+}
+```
+
+`ws claim --hook claude-worktree-create` reads the hook's input, claims a
+replica labelled with the worktree's name and prints the path Claude Code
+works in; when none is free it fails, and the subagent doesn't start. Claude
+Code doesn't run a hook when a subagent finishes, so its replica stays claimed
+until the session ends or the agent runs `gitstead ws release <path>` once it
+has taken in the subagent's work. Agents without such hooks, such as Codex,
+run `gitstead ws claim` themselves and hand the subagent the path.
 
 ## Agent environment: ports, env and shared caches
 
@@ -105,6 +172,7 @@ leaves, `ws exec`, `post_create` hooks -- run with an environment of its own:
 | `GITSTEAD_WORKSPACE`, `GITSTEAD_AGENT`, `GITSTEAD_AGENT_N`, `GITSTEAD_REPLICA` | The workspace, the agent, its number (from 1) and its folder |
 | `GITSTEAD_PORT`, `GITSTEAD_PORTS` | The first of the agent's own block of ports, and how many |
 | `GITSTEAD_CACHE` | A directory the workspace's agents share for build caches |
+| `GITSTEAD_RUN` | The run's pid: set for the agent `ws run` starts, not for the shell it leaves, so a launcher can tell it is inside a run, under its lease |
 
 Then comes the workspace's `env`, whose values are templates of the same:
 `{{.Workspace}}`, `{{.Agent}}`, `{{.N}}`, `{{.Replica}}`, `{{.Port}}`,
@@ -249,8 +317,11 @@ that act on copies take `--agent` to pick one agent's.
 | `create <name>` | Create a workspace from flags (`--repo`, `--set` or `--path`; `--agents`, `--isolation`, `--branch`, `--base-ref`, `--root`), or the one config declares. `--save` (`--force`) writes it to config; `--open` with `--agent`/`--cmd` opens it. |
 | `ensure [name]` | Make what is missing of one workspace or all of them; list moves and removals for `gitstead apply`. Idempotent. |
 | `open <name>` | Open the agents with a launcher, as a fleet of one (see [Fleets](LAUNCHERS.md#fleets-and-launchers)), after making missing copies. `--launcher`, `--agent`, `--cmd`, `--fresh`, `--no-attach`, `--print`, `--no-ensure`. |
-| `run <name> <agent>` | Run the agent in its replica in this terminal, under its lease, then leave a shell there. `--profile`, `--command`, `--fresh`, `--no-check`, `--no-shell`. |
-| `stop <name> [agent]` | End running agents as closing their terminals would. `--timeout`, `--kill`. |
+| `run [name [agent]]` | Run the agent in its replica in this terminal, under its lease, then leave a shell there. Without the agent, claim a free replica, or make one up to `max_agents`. `--profile`, `--command`, `--fresh`, `--no-check`, `--no-shell`. |
+| `claim` | Claim a replica for a running agent's subagent, for as long as the agent runs, and print its path. `--for`, `--at`, `--label`, `--hook claude-worktree-create`, `--json`. |
+| `release [path]` | Release a subagent's claim; a replica made past `agents` with nothing in it is removed (`--keep` keeps it). `--hook claude-worktree-remove`. |
+| `stop <name> [agent]` | End running agents as closing their terminals would; subagents' claims end with them. `--timeout`, `--kill`. |
+| `where [dir]` | Print where `ws run` started in a folder would run: the workspace, and the agent whose replica the folder is in (none in the workspace's own folder, where it claims one); exit non-zero where `ws run` needs names, outside every workspace and in a shared folder. For shell functions that start agents: in a workspace's folder, start them with `ws run` so each gets a replica of its own. `--json`. |
 | `publish <name> [agent...]` | Push agents' branches; `--pr` opens a pull request per repo (`--draft`, `--base`, `--title`, `--body`). |
 | `retire <name> <agent...>` | Archive the agents' copies' unique work, remove the copies, keep tombstones. `--all`, `--stop`, `--timeout`, `--force`, `--yes`. |
 | `check <name>` | Exit non-zero when a copy is missing, on the wrong branch, mid-rebase or merge, or behind. `--agent`. |
@@ -259,7 +330,7 @@ that act on copies take `--agent` to pick one agent's.
 | `pull <name>` | Bring every copy up to what `status` compares it with: its upstream (`git pull`), or for an agent branch without one what it started from (`base_ref`, else origin's default branch), fetched first as `fetch` fetches it. Fast-forwards only, unless `--rebase`; a copy that has diverged, has a change in the way, or whose rebase stops is left as it was, with the reason. Backs up dirty copies first (`--backup-first`, on by default). |
 | `commit`, `push`, `exec` | Run across copies. |
 | `backup <name>` / `recover <name>` | Back up / restore each copy's WIP (`--offsite`; `recover --into`/`--apply`). |
-| `prune <name>` | Remove copies with no unique work: clean, no stash, nothing unpushed, verified by a full inspection. `--dry-run`, `--all`. |
+| `prune <name>` | Remove copies with no unique work: clean, no stash, nothing unpushed, verified by a full inspection. A copy of a replica the workspace always has needs an upstream it is level with; one made past `agents` doesn't. `--dry-run`, `--all`. |
 | `ls` | List workspaces, created and declared. |
 | `rm <name>` | Forget the workspace, leaving its files. `--delete` retires every copy; `--force` discards unique work instead; `--offsite` takes each copy offsite first and keeps any it can't; `--stop` ends running agents first. |
 | `adopt <name> <dir>` | Record a directory of existing checkouts as a workspace, one agent per checkout. |
@@ -276,12 +347,13 @@ own `remote_sync`, after its repos are fetched.
 | `agents[].status` | none | A status probe: a shell command run in a running agent's replica, with its environment, within `sync.inspect_timeout`, whose first line of output `ws status` and `fleet status` show as the agent's status (`agent_status` under `--json`) -- what it is working on, say. A probe that prints nothing and fails, or runs out of time, shows why; one that prints shows its first line whatever its exit status. |
 | `workspace_defaults.root` | `~/workspaces` | Holds a directory per workspace. |
 | `workspace_defaults.isolation` | `worktree` | `worktree`, `clone`, `reference-clone` or `shared`. |
-| `workspace_defaults.agents` | `1` | Agents per workspace (1–64). |
+| `workspace_defaults.agents` | `1` | Agents per workspace (1–64), each with a replica made up front. |
+| `workspace_defaults.max_agents` | `agents` | Replicas a declared workspace may grow to (0–64) as runs and subagents claim them; 0, or less than `agents`, is `agents`. |
 | `workspace_defaults.agent_name` | `agent-{{.N}}` | Names agent N (`{{.N}}`, `{{.Workspace}}`). |
 | `workspace_defaults.branch` | `agents/{{.Workspace}}/{{.Agent}}` | A new copy's branch (`{{.Workspace}}`, `{{.Agent}}`, `{{.N}}`, `{{.Repo}}`). |
 | `workspace_defaults.base_ref` | upstream's default branch | Where new branches start. |
 | `workspace_defaults.agent` | the first profile | The agent profile workspaces' agents run. |
 | `workspaces[].name` | required | Letters, digits, `-` and `_`. |
 | `workspaces[].repos` / `.set` / `.path` | one required | The repos, or the shared folder. |
-| `workspaces[].root`, `.isolation`, `.agents`, `.agent_name`, `.branch`, `.base_ref`, `.agent` | `workspace_defaults` | Per-workspace settings. |
+| `workspaces[].root`, `.isolation`, `.agents`, `.max_agents`, `.agent_name`, `.branch`, `.base_ref`, `.agent` | `workspace_defaults` | Per-workspace settings. |
 | `workspaces[].remote_sync` | the repo's | `remote_sync` for the workspace's copies. |

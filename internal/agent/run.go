@@ -114,6 +114,12 @@ func Stop(path string, timeout time.Duration, kill bool) (bool, error) {
 	if !held {
 		return true, nil
 	}
+	// A subagent runs inside its parent's process: stopping it is the
+	// parent's to do, and ending the claim is a release.
+	if h.Claim() {
+		err := fmt.Errorf("%w of %s; 'gitstead ws release' ends the claim", ErrClaimed, h.Parent.Agent)
+		return false, err
+	}
 	if h.PID <= 0 {
 		return false, fmt.Errorf("the lease at %s doesn't say which process holds it", path)
 	}

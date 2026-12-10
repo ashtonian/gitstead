@@ -604,10 +604,14 @@ func statusViews(spec *workspace.Spec, hs []workspace.CopyHealth, runs map[strin
 type copyStatusJSON struct {
 	Workspace string `json:"workspace"`
 	Agent     string `json:"agent,omitempty"`
-	// AgentState is the agent's lifecycle state: ready, running, stopping,
-	// stopped or missing; Run its latest run.
+	// AgentState is the agent's lifecycle state: ready, running, claimed,
+	// stopping, stopped, missing or retiring; Run its latest run.
 	AgentState string          `json:"agent_state,omitempty"`
 	Run        *state.RunState `json:"run,omitempty"`
+	// ClaimedFor is, for a replica claimed for a subagent, the agent that
+	// claimed it, and ClaimLabel what for.
+	ClaimedFor string `json:"claimed_for,omitempty"`
+	ClaimLabel string `json:"claim_label,omitempty"`
 	// AgentStatus is what its profile's status probe printed, while it runs.
 	AgentStatus string   `json:"agent_status,omitempty"`
 	Repo        string   `json:"repo,omitempty"`
@@ -631,6 +635,8 @@ type agentRun struct {
 	state  string
 	run    *state.RunState
 	status string
+	// claim is the subagent's claim holding the replica, when one does.
+	claim *agents.Holder
 }
 
 // probeStatuses runs, for each running agent of workspace name whose profile
@@ -671,7 +677,14 @@ func agentRuns(st *state.State, name string) map[string]agentRun {
 	}
 	for i := range ws.Replicas {
 		r := &ws.Replicas[i]
-		out[r.Agent] = agentRun{state: workspace.AgentState(st.Dir(), name, r), run: r.Run}
+		ar := agentRun{state: workspace.AgentState(st.Dir(), name, r), run: r.Run}
+		if ar.state == workspace.AgentClaimed {
+			h, held := agents.Read(agents.LeasePath(st.Dir(), name, r.Agent))
+			if held && h.Claim() {
+				ar.claim = &h
+			}
+		}
+		out[r.Agent] = ar
 	}
 	return out
 }
@@ -679,6 +692,9 @@ func agentRuns(st *state.State, name string) map[string]agentRun {
 func (v *copyStatusJSON) addRun(runs map[string]agentRun) {
 	if ar, ok := runs[v.Agent]; ok {
 		v.AgentState, v.Run, v.AgentStatus = ar.state, ar.run, ar.status
+		if ar.claim != nil {
+			v.ClaimedFor, v.ClaimLabel = ar.claim.Parent.Agent, ar.claim.Label
+		}
 	}
 }
 
@@ -693,6 +709,14 @@ func printAgents(st *state.State, name string, runs map[string]agentRun) {
 	for _, r := range ws.Replicas {
 		ar := runs[r.Agent]
 		profile, last := "-", "-"
+		if h := ar.claim; h != nil {
+			last = fmt.Sprintf("for a subagent of %s since %s", h.Parent.Agent, h.Started.Local().Format(time.DateTime))
+			if h.Label != "" {
+				last += " (" + h.Label + ")"
+			}
+			fmt.Fprintf(tw, "%s\t%s\t%s\t%s\n", r.Agent, ar.state, profile, last)
+			continue
+		}
 		if run := ar.run; run != nil {
 			profile = dashIfEmpty(run.Profile)
 			switch ar.state {

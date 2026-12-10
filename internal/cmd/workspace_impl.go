@@ -34,7 +34,10 @@ type WorkspaceCmd struct {
 	Push     WSPushCmd     `cmd:"" help:"Push every copy."`
 	Exec     WSExecCmd     `cmd:"" help:"Run a command in each copy (after --)."`
 	Open     WSOpenCmd     `cmd:"" help:"Open the workspace's agents with a launcher: tmux, iTerm, Muxy or a plugin."`
-	Run      WSRunCmd      `cmd:"" help:"Run an agent in its replica, in this terminal: what each pane of 'ws open' runs."`
+	Run      WSRunCmd      `cmd:"" help:"Run an agent in its replica, in this terminal: what each pane of 'ws open' runs. Without an agent, claim a free replica."`
+	Claim    WSClaimCmd    `cmd:"" help:"Claim a replica for a running agent's subagent, for as long as the agent runs: a free one, else a new one up to max_agents."`
+	Release  WSReleaseCmd  `cmd:"" help:"Release a subagent's claim, removing a replica made past the workspace's agents once it holds nothing."`
+	Where    WSWhereCmd    `cmd:"" help:"Print where a run started in a folder would run: its workspace, and the agent whose replica it is in (non-zero exit where ws run needs names)."`
 	Env      WSEnvCmd      `cmd:"" help:"Print an agent's environment -- its ports, cache and workspace env -- as shell exports."`
 	Waiting  WSWaitingCmd  `cmd:"" help:"Tell gitstead an agent is waiting for you: for agents' own notification hooks."`
 	Stop     WSStopCmd     `cmd:"" help:"End agents' runs, as closing their terminals would."`

@@ -44,6 +44,11 @@ type WorkspaceDefaults struct {
 	Isolation string `koanf:"isolation"  yaml:"isolation"  default:"worktree" validate:"oneof=worktree clone reference-clone shared"`
 	// Agents is how many agents a workspace has, each with its own replica.
 	Agents int `koanf:"agents" yaml:"agents" default:"1" validate:"min=1,max=64"`
+	// MaxAgents is how many replicas a workspace may grow to as runs and
+	// their subagents claim copies of their own (ws run without an agent, ws
+	// claim): past Agents, a replica is made when every other one is busy.
+	// 0, or a number below Agents, is Agents.
+	MaxAgents int `koanf:"max_agents" yaml:"max_agents,omitempty" validate:"min=0,max=64"`
 	// AgentName names agent N ({{.N}}, {{.Workspace}}).
 	AgentName string `koanf:"agent_name" yaml:"agent_name" default:"agent-{{.N}}"`
 	// Branch names a new copy's branch ({{.Workspace}}, {{.Agent}}, {{.N}},
@@ -83,6 +88,7 @@ type Workspace struct {
 	Root       string              `koanf:"root"        yaml:"root,omitempty"`
 	Isolation  string              `koanf:"isolation"   yaml:"isolation,omitempty" validate:"omitempty,oneof=worktree clone reference-clone shared"`
 	Agents     int                 `koanf:"agents"      yaml:"agents,omitempty"    validate:"min=0,max=64"`
+	MaxAgents  int                 `koanf:"max_agents"  yaml:"max_agents,omitempty" validate:"min=0,max=64"`
 	AgentName  string              `koanf:"agent_name"  yaml:"agent_name,omitempty"`
 	Branch     string              `koanf:"branch"      yaml:"branch,omitempty"`
 	BaseRef    string              `koanf:"base_ref"    yaml:"base_ref,omitempty"`
@@ -129,6 +135,12 @@ func (c *Config) WithDefaults(w Workspace) Workspace {
 	if w.Agents == 0 {
 		w.Agents = d.Agents
 	}
+	if w.MaxAgents == 0 {
+		w.MaxAgents = d.MaxAgents
+	}
+	if w.MaxAgents < w.Agents {
+		w.MaxAgents = w.Agents
+	}
 	if w.AgentName == "" {
 		w.AgentName = d.AgentName
 	}
@@ -173,15 +185,28 @@ func (w Workspace) Dir() string {
 	return filepath.Join(w.Root, w.Name)
 }
 
-// AgentNames names the workspace's agents, 1 to Agents. w must have its
-// defaults.
+// AgentNames names the workspace's agents, 1 to Agents: those it always
+// has. w must have its defaults.
 func (w Workspace) AgentNames() ([]string, error) {
+	names, err := w.agentNames(w.Agents)
+	return names, err
+}
+
+// ClaimNames names every agent the workspace can have, 1 to MaxAgents: its
+// Agents, then those made when runs claim more. w must have its defaults.
+func (w Workspace) ClaimNames() ([]string, error) {
+	names, err := w.agentNames(w.MaxAgents)
+	return names, err
+}
+
+// agentNames names agents 1 to count from AgentName.
+func (w Workspace) agentNames(count int) ([]string, error) {
 	tmpl, err := template.New("agent_name").Option("missingkey=error").Parse(w.AgentName)
 	if err != nil {
 		return nil, fmt.Errorf("agent_name %q: %w", w.AgentName, err)
 	}
-	names := make([]string, 0, w.Agents)
-	for n := 1; n <= w.Agents; n++ {
+	names := make([]string, 0, count)
+	for n := 1; n <= count; n++ {
 		var b bytes.Buffer
 		if err := tmpl.Execute(&b, struct {
 			N         int
@@ -325,7 +350,8 @@ func validateWorkspace(cfg *Config, decl Workspace) error {
 	if w.Isolation == IsolationShared && decl.Path == "" && (decl.Set != "" || len(decl.Repos) != 1) {
 		return fmt.Errorf("shared isolation works in one folder: give path, or exactly one repo")
 	}
-	if _, err := w.AgentNames(); err != nil {
+	// Every name up to max_agents, which includes the agents it always has.
+	if _, err := w.ClaimNames(); err != nil {
 		return err
 	}
 	if w.Agent != "" && len(cfg.Agents) > 0 && cfg.FindAgent(w.Agent) == nil {
