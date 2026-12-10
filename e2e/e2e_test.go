@@ -2869,6 +2869,9 @@ func TestE2E_ClaimReplicas(t *testing.T) {
 		t.Fatal(err)
 	}
 	cfg := fmt.Sprintf(`base_dir: %s
+agents:
+  - name: sh
+    command: "true"
 workspace_defaults:
   root: %s
   isolation: clone
@@ -2988,8 +2991,10 @@ echo $? > "$R/release.code"
 	}
 
 	// A reused replica starts afresh: back on its agent's branch, at the
-	// base as it is now, even after its last agent left it on a published
-	// branch.
+	// base as it is now, with no upstream, even after its last agent
+	// published that branch and left the replica on another.
+	commit(agent(1), "published.txt")
+	gitCmd(t, agent(1), "push", "-q", "-u", "origin", "agents/app/agent-1")
 	gitCmd(t, agent(1), "switch", "-q", "-c", "feature")
 	commit(agent(1), "feature.txt")
 	gitCmd(t, agent(1), "push", "-q", "origin", "feature")
@@ -2997,11 +3002,11 @@ echo $? > "$R/release.code"
 	gitCmd(t, seed, "push", "-q", "origin", "HEAD:main")
 	base := gitCmd(t, seed, "rev-parse", "HEAD")
 	where := filepath.Join(results, "where")
-	run := fmt.Sprintf(`echo "$GITSTEAD_AGENT $(git rev-parse --abbrev-ref HEAD) $(git rev-parse HEAD)" > %q`, where)
+	run := fmt.Sprintf(`echo "$GITSTEAD_AGENT $(git rev-parse --abbrev-ref HEAD) $(git rev-parse HEAD) $(git rev-parse --abbrev-ref @{u} 2>/dev/null || echo no-upstream)" > %q`, where)
 	if out, code := env.run(t, "ws", "run", "app", "--no-check", "--no-shell", "--command", run); code != 0 {
 		t.Fatalf("ws run exit %d:\n%s", code, out)
 	}
-	if got, want := read("where"), "agent-1 agents/app/agent-1 "+base; got != want {
+	if got, want := read("where"), "agent-1 agents/app/agent-1 "+base+" no-upstream"; got != want {
 		t.Errorf("a reused replica ran at %q, want %q", got, want)
 	}
 
@@ -3017,6 +3022,108 @@ echo $? > "$R/release.code"
 	}
 	if b, err := os.ReadFile(filepath.Join(agent(1), "notes.txt")); err != nil || string(b) != "wip" {
 		t.Errorf("agent-1's unfinished work was touched: %q, %v", b, err)
+	}
+}
+
+// TestE2E_ClaimKeepsBranchWork: under worktree isolation a replica's agent
+// branch outlives it in the repo. A subagent's unpushed commits keep its
+// replica from being released away or handed on, and a replica made again
+// under a name whose branch holds them is kept for that work, never
+// started afresh over it.
+func TestE2E_ClaimKeepsBranchWork(t *testing.T) {
+	env := newLocalEnv(t)
+	tmp := t.TempDir()
+	t.Setenv("SHELL", "/bin/sh")
+	remote := filepath.Join(tmp, "remotes", "app.git")
+	gitCmd(t, tmp, "init", "-q", "--bare", "-b", "main", remote)
+	seed := filepath.Join(tmp, "seed")
+	gitCmd(t, tmp, "clone", "-q", remote, seed)
+	if err := os.WriteFile(filepath.Join(seed, "README.md"), []byte("app"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	gitCmd(t, seed, "add", ".")
+	gitCmd(t, seed, "-c", "user.name=e2e", "-c", "user.email=e2e@test.local", "commit", "-qm", "init")
+	gitCmd(t, seed, "push", "-q", "origin", "HEAD:main")
+
+	root := filepath.Join(tmp, "workspaces")
+	cfg := fmt.Sprintf(`base_dir: %s
+agents:
+  - name: sh
+    command: "true"
+workspace_defaults:
+  root: %s
+  isolation: worktree
+repos:
+  - url: %s
+workspaces:
+  - name: app
+    repos: [local/remotes/app]
+    agents: 1
+    max_agents: 2
+`, env.baseDir, root, remote)
+	if err := os.WriteFile(env.configFile, []byte(cfg), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for _, args := range [][]string{{"sync"}, {"ws", "ensure"}} {
+		if out, code := env.run(t, args...); code != 0 {
+			t.Fatalf("%v exit %d:\n%s", args, code, out)
+		}
+	}
+	agent2 := filepath.Join(root, "app", "agent-2")
+	results := filepath.Join(tmp, "results")
+	if err := os.MkdirAll(results, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	read := func(name string) string {
+		t.Helper()
+		b, _ := os.ReadFile(filepath.Join(results, name))
+		return strings.TrimSpace(string(b))
+	}
+	inRun := func(script string) {
+		t.Helper()
+		file := filepath.Join(tmp, "agent.sh")
+		body := fmt.Sprintf("G=%q\nR=%q\n%s\n", env.bin, results, script)
+		if err := os.WriteFile(file, []byte(body), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if out, code := env.run(t, "ws", "run", "app", "agent-1", "--no-check", "--no-shell", "--command", "sh "+file); code != 0 {
+			t.Fatalf("ws run exit %d:\n%s", code, out)
+		}
+	}
+
+	// A subagent commits in its claimed replica and its agent releases it
+	// before taking the work in: the replica stays, and isn't handed on.
+	inRun(`GITSTEAD_RUN=1 "$G" ws claim --label stale > /dev/null 2> "$R/stale.err"; echo $? > "$R/stale.code"
+P=$("$G" ws claim --label sub) || exit 1
+cd "$P" && echo sub > sub.txt && git add . && git -c user.name=e2e -c user.email=e2e@test.local commit -qm sub && git rev-parse HEAD > "$R/sha"
+"$G" ws release "$P" > "$R/release" 2>&1
+"$G" ws claim --label next > "$R/next" 2> "$R/next.err"; echo $? > "$R/next.code"`)
+	if read("stale.code") == "0" || !strings.Contains(read("stale.err"), "has ended") {
+		t.Errorf("a claim from a run that has ended (GITSTEAD_RUN=1): exit %s, %s", read("stale.code"), read("stale.err"))
+	}
+	sha := read("sha")
+	if _, err := os.Stat(agent2); err != nil {
+		t.Errorf("release removed agent-2, whose branch holds the subagent's commit: %v", err)
+	}
+	if read("next.code") == "0" || !strings.Contains(read("next.err"), "holding unfinished work (agent-2)") {
+		t.Errorf("a claim with agent-2 holding a commit: exit %s, %s", read("next.code"), read("next.err"))
+	}
+
+	// Retired, the worktree goes and its branch stays in the repo. A
+	// replica made again under that name finds the commit there: kept,
+	// not started afresh over it.
+	if out, code := env.run(t, "ws", "retire", "app", "agent-2", "--yes"); code != 0 {
+		t.Fatalf("ws retire exit %d:\n%s", code, out)
+	}
+	inRun(`"$G" ws claim --label again > "$R/again" 2> "$R/again.err"; echo $? > "$R/again.code"`)
+	if read("again.code") == "0" {
+		t.Errorf("a claim took %s over the commit on agent-2's branch:\n%s", read("again"), read("again.err"))
+	}
+	if !strings.Contains(read("again.err"), "kept it for that work") {
+		t.Errorf("the claim didn't say why it kept agent-2:\n%s", read("again.err"))
+	}
+	if head := gitCmd(t, agent2, "rev-parse", "HEAD"); head != sha {
+		t.Errorf("agent-2, made again, is at %s; want the subagent's commit %s", head, sha)
 	}
 }
 

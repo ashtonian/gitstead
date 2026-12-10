@@ -276,9 +276,12 @@ lease file records the run that claimed it (agent, pid, start time), and
 reads as held while that run holds its own lease with that pid and start
 time. So a claim ends exactly when its run does, a later run of the same
 agent doesn't revive it, and a claim never names another claim, so reading
-one never chains. A run started without an agent, or a claim, takes the
-first free replica with no unique work, else the next name up to
-`max_agents` (`workspace.Pick`); it takes each lease before checking the
+one never chains. A lease file is unlinked only under its lock, and a locker
+checks it locked the file still at the path, so no lease is ever held on a
+file no one else can see. A run started without an agent, or a claim, takes the
+first free replica that is vacant -- no unique work, and no commit only its
+agent branch has, which starting it afresh would orphan -- else the next name
+up to `max_agents` (`workspace.Pick`); it takes each lease before checking the
 replica again, so concurrent claims never share one, and a new replica's
 copies are made by the ordinary plan, scoped to that agent (`Scope.Grow`). **Retiring** an
 agent marks it retiring, archives each copy's unique work, removes the copies

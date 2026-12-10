@@ -5,6 +5,7 @@ import (
 	"maps"
 	"slices"
 
+	"github.com/ashtonian/gitstead/internal/gitops"
 	"github.com/ashtonian/gitstead/internal/workspace"
 )
 
@@ -19,9 +20,9 @@ type WSPruneCmd struct {
 
 // reapable reports whether a copy can be removed without losing anything:
 // present, clean, nothing under way, and nothing beyond an upstream it has.
-// A copy of a replica made on demand needn't have an upstream: its agent's
-// branch never gets one, and the full inspection finds any commit no remote
-// has.
+// A copy of a replica made past the workspace's agents needn't have an
+// upstream: no one resumes it by name, so it goes once the full inspection
+// and its agent branch (CommitsOnlyOn) show nothing only it holds.
 func reapable(h workspace.CopyHealth, onDemand bool) bool {
 	if !h.Present || h.Dirty || h.Untracked || h.Stuck != "" {
 		return false
@@ -78,6 +79,17 @@ func (c *WSPruneCmd) Run(ctx *Context) error {
 					fmt.Printf("  keeping %s: %s\n", h.Label(spec), work)
 				}
 				continue
+			}
+			if onDemand {
+				// A worktree's branch outlives it, where the next replica of
+				// this name would pick it up; keep the replica that shows it.
+				only, oerr := gitops.CommitsOnlyOn(ctx.GoCtx(), h.Path, h.Branch)
+				if oerr != nil || only > 0 {
+					if oerr == nil {
+						fmt.Printf("  keeping %s: %d commits only %s has\n", h.Label(spec), only, h.Branch)
+					}
+					continue
+				}
 			}
 			reap = append(reap, h.Located)
 		}

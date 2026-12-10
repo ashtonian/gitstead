@@ -2413,8 +2413,12 @@ and deleted by `ws rm --delete` and by `remove-workspace` on apply.
 ### Claims
 
 A replica is free for a claim when its lease is not held, it isn't being
-retired, every copy is on disk, and a full inspection finds no unique work in
-any (`UniqueWorkOf`: what removing it would lose). `workspace.Pick` takes, for
+retired, and it is vacant (`workspace.Vacant`): every copy is on disk, a full
+inspection finds nothing removing it would lose (`UniqueWorkOf`), and no
+commit only its agent branch reaches (`gitops.CommitsOnlyOn`: what no other
+branch, remote-tracking branch, tag or stash reaches), which resetting the
+branch would orphan -- under worktree isolation removal keeps the branch, so
+`UniqueWorkOf` doesn't count those. `workspace.Pick` takes, for
 a run's holder or a claim's, the first free replica in name order, else the
 first name among `agent_name` 1..`max_agents` with no replica, recorded or
 being made; for each it takes the lease first and, for an existing replica,
@@ -2424,29 +2428,47 @@ naming the replicas running, claimed for subagents and holding unfinished
 work. A replica with unique work and no holder is never handed on.
 
 A new replica's copies are made by the workspace plan with `Scope.Grow`
-naming it, applying only that agent's safe actions; a reused one is fetched
-as `ws fetch` fetches and each copy put back on its agent's branch at its
-base (`git switch --no-track --force-create <branch> <base>`, then its
-submodules), which loses nothing since it holds no unique work. On failure
-the lease or claim is given up. Only declared workspaces grow; one made from
-flags has the replicas it has.
+naming it, applying only that agent's safe actions. They can come with the
+name's last agent's branch (a worktree's local branch, or a clone tracking
+origin's): a new replica that isn't vacant is kept, recorded, holding that
+work, the claim given up and `Pick` run again, which passes it over; each
+pass makes one more replica, so `max_agents` bounds them. A vacant replica,
+new or reused, is fetched as `ws fetch` fetches and each copy put back on its
+agent's branch at its base (`git switch --no-track --force-create <branch>
+<base>`, then `git branch --unset-upstream` when it has one, then its
+submodules), which orphans nothing since it is vacant; its copies' recorded
+`pr` and `published` are cleared. On failure the lease or claim is given up.
+Only declared workspaces grow; one made from flags has the replicas it has.
 
 `ws claim` takes a claim for a subagent of a running agent: `--for
 <workspace>/<agent>`, else `GITSTEAD_WORKSPACE`/`GITSTEAD_AGENT`, else the
 replica `--at` (default the current folder) is in. That agent's lease must be
 held: by its run, whose pid and start time the claim records, or by a claim,
-whose run it records instead. The claim is the lease file's JSON record with
+whose run it records instead. A command started under a run
+(`GITSTEAD_RUN`) of that agent claims only for that run: another run holding
+the lease now is refused. The claim is the lease file's JSON record with
 `parent` (agent, pid, start time) and `label`, written under the flock and
 then unlocked. It reads as held while the parent agent's lease is held by a
 run with that pid and start time, so it ends with the run however the run
-ends, and a later run of that agent doesn't revive it. `Acquire` refuses a
-held claim (`ErrClaimed`) as it refuses a run; `Unclaim` (`ws release`)
-truncates it under the flock, refusing a run's lease (`ErrRunning`). `ws
+ends, and a later run of that agent doesn't revive it. `Claim` checks the
+parent still holds its lease before unlocking, and gives the lease up with
+`ErrRunEnded` when it doesn't. `Acquire` refuses a held claim (`ErrClaimed`)
+as it refuses a run; `Unclaim` (`ws release`) truncates it under the flock,
+refusing a run's lease (`ErrRunning`) and, given a run (`RunRef.Is`: agent,
+pid, and start time when known), a claim another run took. A claimer giving
+up its claim passes its own run; `ws release` from inside a run passes that
+run (`GITSTEAD_AGENT`, `GITSTEAD_RUN`), so a late WorktreeRemove can't end a
+claim taken since. `Forget` unlinks a lease file only under its exclusive
+lock, and `Acquire` checks after locking that the file it locked is the one
+at the path, reopening it when not, so a lease is never held on an unlinked
+file. `ws
 claim` prints the new replica's counterpart of `--at` (the same relative
 path, when it exists; else the replica), or with `--json` the workspace,
 agent, path and replica. `ws release` takes a path in the replica or
-`<workspace>/<agent>`, then removes a replica made past `agents` that holds
-no unique work, unless `--keep`.
+`<workspace>/<agent>`, then removes a vacant replica made past `agents`,
+unless `--keep`. A run's lease covers only what runs under it: a shell or
+agent in a replica outside `ws run` holds none, and a claim may start a
+vacant replica afresh under it.
 
 `--hook claude-worktree-create` reads Claude Code's WorktreeCreate input on
 stdin (`cwd` as `--at`, `name` as `--label`) and prints only the path on
@@ -2604,7 +2626,8 @@ made again.
   `--force` discards it instead. A copy that can't be inspected, archived or
   removed stays on disk and in state. **`ws prune`** removes only copies a full
   inspection finds free of unique work: of a replica the workspace always
-  has, one level with an upstream; of one made past `agents`, any. **`ws pull --backup-first`** (default
+  has, one level with an upstream; of one made past `agents`, one with no
+  commit only its agent branch has. **`ws pull --backup-first`** (default
   on) snapshots dirty copies first, and `ws pull` leaves a copy it can't
   fast-forward or rebase cleanly as it was (see [Pull](#pull)).
 - A tracked repo with workspace copies, or with linked worktrees, is never

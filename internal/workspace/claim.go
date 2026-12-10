@@ -47,30 +47,33 @@ type Picked struct {
 	New bool
 	// Lease is a run's lease on it; nil for a subagent's claim, which the
 	// lease file holds on the run's behalf.
-	Lease *agents.Lease
-	path  string
+	Lease  *agents.Lease
+	path   string
+	parent *agents.RunRef
 }
 
-// Release gives up what Pick took: a run's lease, or a subagent's claim.
+// Release gives up what Pick took: a run's lease, or a subagent's claim --
+// this one's, not a claim another took after it ended.
 func (p *Picked) Release() {
 	if p.Lease != nil {
 		p.Lease.Release()
 		return
 	}
-	_ = agents.Unclaim(p.path, "")
+	_ = agents.Unclaim(p.path, p.parent)
 }
 
 // Pick takes a replica of spec for holder, a run or a subagent's claim:
-// the first, in name order, that is free -- no run or claim holds it, it
-// isn't being retired, its copies are all there and none holds unique work
-// -- else the first name spec can claim that has no replica yet. It
-// returns a *NoneFreeError when there is neither. ws is the workspace as
-// recorded, stateDir where leases are.
+// the first, in name order, that no run or claim holds, that isn't being
+// retired and that is vacant (see Vacant), else the first name spec can
+// claim that has no replica yet. It returns a *NoneFreeError when there is
+// neither. ws is the workspace as recorded, stateDir where leases are.
 //
-// A replica with unique work and no one in it is passed over, never handed
-// on: it is its last agent's to resume by name, publish or retire. Each
-// lease is taken before the replica is checked again, so two claims never
-// take the same one and work begun without a lease still counts.
+// A replica holding work and no one in it is passed over, never handed on:
+// it is its last agent's to resume by name, publish or retire. Each lease
+// is taken before the replica is checked again, so two claims never take
+// the same one and work begun without a lease still counts. A new name's
+// copies may come with its last agent's branch (a worktree's stays in its
+// repo); the claimer checks the replica it makes with Vacant too.
 func Pick(ctx context.Context, spec *Spec, ws *state.WorkspaceState, stateDir string, holder agents.Holder) (*Picked, error) {
 	none := &NoneFreeError{Workspace: spec.Name, Max: len(spec.Claimable)}
 	for _, r := range spec.Replicas {
@@ -87,7 +90,7 @@ func Pick(ctx context.Context, spec *Spec, ws *state.WorkspaceState, stateDir st
 			none.Unfinished = append(none.Unfinished, r.Agent)
 			continue
 		}
-		if !idle(ctx, spec.Isolation, r) {
+		if !vacant(ctx, spec.Isolation, r) {
 			none.Unfinished = append(none.Unfinished, r.Agent)
 			continue
 		}
@@ -96,7 +99,7 @@ func Pick(ctx context.Context, spec *Spec, ws *state.WorkspaceState, stateDir st
 			none.Running = append(none.Running, r.Agent)
 			continue
 		}
-		if !idle(ctx, spec.Isolation, r) {
+		if !vacant(ctx, spec.Isolation, r) {
 			picked.Release()
 			none.Unfinished = append(none.Unfinished, r.Agent)
 			continue
@@ -122,7 +125,7 @@ func Pick(ctx context.Context, spec *Spec, ws *state.WorkspaceState, stateDir st
 // take takes the lease at path for holder: a run's, which it keeps, or a
 // subagent's claim, which the file keeps.
 func take(path, agent string, holder agents.Holder) (*Picked, error) {
-	picked := &Picked{Agent: agent, path: path}
+	picked := &Picked{Agent: agent, path: path, parent: holder.Parent}
 	if holder.Claim() {
 		err := agents.Claim(path, holder)
 		if err != nil {
@@ -143,9 +146,12 @@ func retiring(ws *state.WorkspaceState, agent string) bool {
 	return r != nil && !r.Retiring.IsZero()
 }
 
-// idle reports whether every copy of r is there and holds nothing removing
-// it would lose: work an agent handed a replica would otherwise inherit.
-func idle(ctx context.Context, isolation string, r Replica) bool {
+// vacant reports whether every copy of r is there and holds nothing of an
+// agent's: nothing removing it would lose, and no commit only its agent
+// branch reaches, which starting it afresh would orphan -- under worktree
+// isolation the branch lives on in the repo, so removal alone doesn't count
+// it. Anything that can't be told counts as held.
+func vacant(ctx context.Context, isolation string, r Replica) bool {
 	for _, c := range r.Copies {
 		if !gitops.HasGitDir(c.Path) {
 			return false
@@ -154,20 +160,25 @@ func idle(ctx context.Context, isolation string, r Replica) bool {
 		if err != nil || lost {
 			return false
 		}
+		only, err := gitops.CommitsOnlyOn(ctx, c.Path, c.Branch)
+		if err != nil || only > 0 {
+			return false
+		}
 	}
 	return true
 }
 
-// Idle reports whether replica agent of spec holds no unique work, so
-// removing it loses nothing.
-func Idle(ctx context.Context, spec *Spec, agent string) bool {
+// Vacant reports whether replica agent of spec holds nothing of an agent's,
+// so starting it afresh or removing it loses and hides nothing.
+func Vacant(ctx context.Context, spec *Spec, agent string) bool {
 	r := spec.Replica(agent)
-	return r != nil && idle(ctx, spec.Isolation, *r)
+	return r != nil && vacant(ctx, spec.Isolation, *r)
 }
 
-// StartAfresh puts each copy of agent's replica, which holds no unique
-// work, back on the agent's own branch at its base, as a new copy starts:
-// what a replica handed to a new run or subagent gets. Fetching is the
+// StartAfresh puts each copy of agent's replica, which is vacant, back on
+// the agent's own branch at its base with no upstream, as a new copy
+// starts: what a replica handed to a new run or subagent gets. Fetching,
+// and forgetting the pull request the last agent published, are the
 // caller's.
 func (s *Spec) StartAfresh(ctx context.Context, agent string) error {
 	r := s.Replica(agent)

@@ -7,6 +7,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"time"
 
@@ -88,12 +89,14 @@ func (c *WSClaimCmd) Run(ctx *Context) error {
 // parent is the run a claim is for, and its workspace: --for, else the
 // agent 'ws run' started this under, else the one whose replica at is in.
 // A claim made from a subagent's replica is its parent run's: every claim
-// lasts as long as a run does.
+// lasts as long as a run does. Started under a run (GITSTEAD_RUN) that has
+// since ended, it claims for no later run of the same agent.
 func (c *WSClaimCmd) parent(st *state.State, at string) (string, agents.RunRef, error) {
 	name, agent, found := strings.Cut(c.For, "/")
 	if c.For != "" && !found {
 		return "", agents.RunRef{}, fmt.Errorf("--for %q: give workspace/agent", c.For)
 	}
+	caller := callerRun()
 	if c.For == "" {
 		name, agent = os.Getenv("GITSTEAD_WORKSPACE"), os.Getenv("GITSTEAD_AGENT")
 	}
@@ -112,7 +115,23 @@ func (c *WSClaimCmd) parent(st *state.State, at string) (string, agents.RunRef, 
 		return name, *h.Parent, nil
 	}
 	run := agents.RunRef{Agent: agent, PID: h.PID, Started: h.Started}
+	if caller != nil && caller.Agent == agent && !run.Is(*caller) {
+		err := fmt.Errorf("the run of %s/%s this was started under (pid %d) has ended; another run holds it now", name, agent, caller.PID)
+		return "", agents.RunRef{}, err
+	}
 	return name, run, nil
+}
+
+// callerRun is the run this command was started under, from the
+// environment ws run gives an agent's command; nil outside one, as in the
+// shell a run leaves behind.
+func callerRun() *agents.RunRef {
+	agent := os.Getenv("GITSTEAD_AGENT")
+	pid, err := strconv.Atoi(os.Getenv(config.RunVar))
+	if agent == "" || err != nil {
+		return nil
+	}
+	return &agents.RunRef{Agent: agent, PID: pid}
 }
 
 // counterpart is r's folder that corresponds to at, in parent's replica:
@@ -196,7 +215,9 @@ func (c *WSReleaseCmd) Run(ctx *Context) error {
 	if err != nil {
 		return err
 	}
-	err = agents.Unclaim(agents.LeasePath(st.Dir(), name, agent), "")
+	// From inside a run, only that run's own claims: a late release never
+	// ends a claim another run took since.
+	err = agents.Unclaim(agents.LeasePath(st.Dir(), name, agent), callerRun())
 	switch {
 	case errors.Is(err, agents.ErrRunning):
 		return fmt.Errorf("%s/%s is an agent's own run, not a subagent's claim; 'gitstead ws stop %s %s' ends runs", name, agent, name, agent)
@@ -244,32 +265,57 @@ func (c *WSReleaseCmd) target(st *state.State) (string, string, error) {
 
 // claimReplica takes a replica of workspace name for holder, a run or a
 // subagent's claim (see workspace.Pick), and readies it: a new one's copies
-// are made, a reused one's started afresh at its base, freshly fetched. On
-// failure nothing stays taken.
+// are made, then it starts afresh at its base, freshly fetched. On failure
+// nothing stays taken.
+//
+// A new replica can come with its name's last agent's work: a worktree's
+// branch outlives the worktree. That replica is kept, holding the work for
+// its agent to find, and the claim goes on to the next; each pass makes one
+// more replica, so max_agents bounds the passes.
 func claimReplica(ctx *Context, cfg *config.Config, st *state.State, name string, holder agents.Holder) (*workspace.Picked, error) {
-	ws := st.Workspaces[name]
-	if ws == nil {
-		return nil, fmt.Errorf("workspace %q is not created; run 'gitstead ws create %s' first", name, name)
-	}
-	spec := workspace.FromState(cfg, st, ws)
-	if spec.Shared() {
-		return nil, fmt.Errorf("every agent of %q works in its one folder, so it has no replica to claim", name)
-	}
-	picked, err := workspace.Pick(ctx.GoCtx(), spec, ws, st.Dir(), holder)
-	if err != nil {
-		return nil, err
-	}
-	if picked.New {
-		err = makeReplica(ctx, cfg, st, name, picked.Agent)
-	} else {
-		err = startAfresh(ctx, cfg, st, spec, picked.Agent)
-	}
-	if err != nil {
+	for {
+		ws := st.Workspaces[name]
+		if ws == nil {
+			return nil, fmt.Errorf("workspace %q is not created; run 'gitstead ws create %s' first", name, name)
+		}
+		spec := workspace.FromState(cfg, st, ws)
+		if spec.Shared() {
+			return nil, fmt.Errorf("every agent of %q works in its one folder, so it has no replica to claim", name)
+		}
+		picked, err := workspace.Pick(ctx.GoCtx(), spec, ws, st.Dir(), holder)
+		if err != nil {
+			return nil, err
+		}
+		vacant, err := readyReplica(ctx, cfg, st, name, picked)
+		if err != nil {
+			picked.Release()
+			err = fmt.Errorf("readying %s/%s: %w", name, picked.Agent, err)
+			return nil, err
+		}
+		if vacant {
+			return picked, nil
+		}
 		picked.Release()
-		err = fmt.Errorf("readying %s/%s: %w", name, picked.Agent, err)
-		return nil, err
+		fmt.Fprintf(os.Stderr, "gitstead: %s/%s was made on a branch holding its last agent's work; kept it for that work, claiming another\n", name, picked.Agent)
 	}
-	return picked, nil
+}
+
+// readyReplica makes picked's copies when it is new, then starts it afresh
+// unless, new, it holds an agent's work (false).
+func readyReplica(ctx *Context, cfg *config.Config, st *state.State, name string, picked *workspace.Picked) (bool, error) {
+	if picked.New {
+		if err := makeReplica(ctx, cfg, st, name, picked.Agent); err != nil {
+			return false, err
+		}
+	}
+	spec := workspace.FromState(cfg, st, st.Workspaces[name])
+	if picked.New && !workspace.Vacant(ctx.GoCtx(), spec, picked.Agent) {
+		return false, nil
+	}
+	if err := startAfresh(ctx, cfg, st, spec, picked.Agent); err != nil {
+		return false, err
+	}
+	return true, nil
 }
 
 // makeReplica makes the copies of agent's new replica of workspace name,
@@ -311,8 +357,9 @@ func makeReplica(ctx *Context, cfg *config.Config, st *state.State, name, agent 
 	return nil
 }
 
-// startAfresh fetches the repos of agent's replica, which holds no unique
-// work, and puts each copy back on the agent's branch at its base.
+// startAfresh fetches the repos of agent's replica, which is vacant, puts
+// each copy back on the agent's branch at its base, and forgets the pull
+// request its last agent published from it.
 func startAfresh(ctx *Context, cfg *config.Config, st *state.State, spec *workspace.Spec, agent string) error {
 	targets := workspace.OfAgent(spec.Targets(), agent)
 	var errs []error
@@ -324,12 +371,24 @@ func startAfresh(ctx *Context, cfg *config.Config, st *state.State, spec *worksp
 	if err := errors.Join(errs...); err != nil {
 		return err
 	}
-	return spec.StartAfresh(ctx.GoCtx(), agent)
+	if err := spec.StartAfresh(ctx.GoCtx(), agent); err != nil {
+		return err
+	}
+	return st.Update(cfg.LockTimeout, func(st *state.State) error {
+		r := st.Workspaces[spec.Name].Replica(agent)
+		if r == nil {
+			return nil
+		}
+		for i := range r.Copies {
+			r.Copies[i].PR, r.Copies[i].Published = "", time.Time{}
+		}
+		return nil
+	})
 }
 
 // reapOnDemand removes agent's replica of workspace name when it was made
-// past the agents the workspace always has and holds no unique work: such a
-// replica lasts only while it is used. It reports whether it removed it.
+// past the agents the workspace always has and is vacant: no one resumes
+// such a replica by name. It reports whether it removed it.
 // Retiring takes the lease, so a replica a new run or claim took meanwhile
 // is kept.
 func reapOnDemand(ctx *Context, cfg *config.Config, st *state.State, name, agent string) (bool, error) {
@@ -339,7 +398,7 @@ func reapOnDemand(ctx *Context, cfg *config.Config, st *state.State, name, agent
 	}
 	spec := workspace.FromState(cfg, st, ws)
 	r := spec.Replica(agent)
-	if r == nil || !r.OnDemand || !workspace.Idle(ctx.GoCtx(), spec, agent) {
+	if r == nil || !r.OnDemand || !workspace.Vacant(ctx.GoCtx(), spec, agent) {
 		return false, nil
 	}
 	opts := workspace.RetireOptions{StateDir: st.Dir(), ArchiveDir: cfg.Backup.ArchiveDir, Timeout: cfg.Sync.CloneTimeout}

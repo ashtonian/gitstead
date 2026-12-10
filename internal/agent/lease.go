@@ -21,6 +21,10 @@ var ErrClaimed = errors.New("the replica is claimed for a subagent")
 // ErrNotClaimed reports a release of a replica no subagent claim holds.
 var ErrNotClaimed = errors.New("the replica isn't claimed for a subagent")
 
+// ErrRunEnded reports a claim for a run that has ended: a claim lasts only
+// as long as its run.
+var ErrRunEnded = errors.New("the run the claim is for has ended")
+
 // Holder is what a lease file says about the run, or the claim, holding it.
 type Holder struct {
 	PID      int    `json:"pid"`
@@ -51,6 +55,15 @@ type RunRef struct {
 // Claim reports whether h is a subagent's claim rather than a run's lease.
 func (h Holder) Claim() bool { return h.Parent != nil }
 
+// Is reports whether r is the run other names. A zero other.Started
+// matches any start: a run known only by its agent and pid.
+func (r RunRef) Is(other RunRef) bool {
+	if r.Agent != other.Agent || r.PID != other.PID {
+		return false
+	}
+	return other.Started.IsZero() || r.Started.Equal(other.Started)
+}
+
 // Lease is an agent's claim on its replica while it runs: an exclusive
 // flock on a file under the state directory. The kernel releases it when
 // the holder exits, however it exits, so a held lease always means a live
@@ -73,12 +86,8 @@ func Acquire(path string, holder Holder) (*Lease, error) {
 	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
 		return nil, err
 	}
-	f, err := os.OpenFile(path, os.O_RDWR|os.O_CREATE, 0o600)
+	f, err := lockFile(path)
 	if err != nil {
-		return nil, err
-	}
-	if err := flockRetry(f); err != nil {
-		f.Close()
 		if errors.Is(err, syscall.EWOULDBLOCK) {
 			if h, ok := Read(path); ok {
 				err = fmt.Errorf("%w (pid %d, since %s)", ErrRunning, h.PID, h.Started.Local().Format(time.DateTime))
@@ -105,7 +114,9 @@ func Acquire(path string, holder Holder) (*Lease, error) {
 }
 
 // Claim takes the lease at path for a subagent of the run holder.Parent
-// names, as Acquire takes it, and leaves it held on that run's behalf.
+// names, as Acquire takes it, and leaves it held on that run's behalf. It
+// returns ErrRunEnded, holding nothing, when that run has already ended:
+// such a claim would be over as it was written.
 func Claim(path string, holder Holder) error {
 	if holder.Parent == nil {
 		return errors.New("a claim needs the run it is taken for")
@@ -114,16 +125,23 @@ func Claim(path string, holder Holder) error {
 	if err != nil {
 		return err
 	}
+	// Checked under the lock, so no one takes the replica between the
+	// check and the claim.
+	if !runHolds(path, *holder.Parent) {
+		lease.Release()
+		return ErrRunEnded
+	}
 	// Unlocked, not released: what the file says keeps it held.
 	err = lease.f.Close()
 	lease.f = nil
 	return err
 }
 
-// Unclaim releases the subagent's claim at path. A parent other than ""
-// must be the agent whose run took it. It returns ErrNotClaimed when no
-// claim holds it, and ErrRunning when a run does.
-func Unclaim(path, parent string) error {
+// Unclaim releases the subagent's claim at path. With of, only a claim
+// that run took (RunRef.Is): never one another run took after it. It
+// returns ErrNotClaimed when no such claim is recorded, and ErrRunning when
+// a run holds the lease.
+func Unclaim(path string, of *RunRef) error {
 	f, err := os.OpenFile(path, os.O_RDWR, 0o600)
 	if errors.Is(err, fs.ErrNotExist) {
 		return ErrNotClaimed
@@ -143,11 +161,45 @@ func Unclaim(path, parent string) error {
 	if !recorded || !h.Claim() {
 		return ErrNotClaimed
 	}
-	if parent != "" && h.Parent.Agent != parent {
-		err = fmt.Errorf("it is claimed for a subagent of %s, not of %s", h.Parent.Agent, parent)
+	if of != nil && !h.Parent.Is(*of) {
+		err = fmt.Errorf("%w by this run: a subagent of %s's run (pid %d) claimed it", ErrNotClaimed, h.Parent.Agent, h.Parent.PID)
 		return err
 	}
 	return f.Truncate(0)
+}
+
+// lockFile opens the lease at path, creating it, and locks it. A lease
+// Forget unlinked between the open and the lock is a file no one else will
+// lock again, so it opens the one at path afresh.
+func lockFile(path string) (*os.File, error) {
+	for range 5 {
+		f, err := os.OpenFile(path, os.O_RDWR|os.O_CREATE, 0o600)
+		if err != nil {
+			return nil, err
+		}
+		if err := flockRetry(f); err != nil {
+			f.Close()
+			return nil, err
+		}
+		if isFileAt(f, path) {
+			return f, nil
+		}
+		f.Close()
+	}
+	return nil, fmt.Errorf("%s keeps being replaced", path)
+}
+
+// isFileAt reports whether f is the file at path now.
+func isFileAt(f *os.File, path string) bool {
+	opened, err := f.Stat()
+	if err != nil {
+		return false
+	}
+	current, err := os.Stat(path)
+	if err != nil {
+		return false
+	}
+	return os.SameFile(opened, current)
 }
 
 // flockRetry takes an exclusive lock on f, retrying briefly: a Read checking
@@ -257,11 +309,25 @@ func Wait(path string, timeout, poll time.Duration) bool {
 }
 
 // Forget removes the lease file of an agent no longer running, such as one
-// whose replica was removed.
+// whose replica was removed. It unlinks the file under its lock, so an
+// Acquire that opened it meanwhile finds it gone (lockFile) rather than
+// holding a lease no one else can see.
 func Forget(path string) {
-	if _, held := Read(path); !held {
-		if err := os.Remove(path); err == nil || errors.Is(err, fs.ErrNotExist) {
-			_ = os.Remove(filepath.Dir(path)) // the workspace's, once empty
-		}
+	f, err := os.OpenFile(path, os.O_RDWR, 0o600)
+	if err != nil {
+		return
+	}
+	defer f.Close()
+	if syscall.Flock(int(f.Fd()), syscall.LOCK_EX|syscall.LOCK_NB) != nil {
+		return
+	}
+	if h, recorded := decode(f); recorded && h.Claim() && runHolds(path, *h.Parent) {
+		return
+	}
+	if !isFileAt(f, path) {
+		return
+	}
+	if err := os.Remove(path); err == nil || errors.Is(err, fs.ErrNotExist) {
+		_ = os.Remove(filepath.Dir(path)) // the workspace's, once empty
 	}
 }

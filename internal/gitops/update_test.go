@@ -231,3 +231,75 @@ func TestRebase(t *testing.T) {
 		}
 	})
 }
+
+// CommitsOnlyOn counts what moving a branch would orphan: commits no other
+// branch, remote-tracking branch, tag or stash reaches.
+func TestCommitsOnlyOn(t *testing.T) {
+	ctx := context.Background()
+	tests := []struct {
+		name    string
+		prepare func(t *testing.T, clone string)
+		want    int
+	}{
+		{"no such branch", func(t *testing.T, c string) {}, 0},
+		{"at the base", func(t *testing.T, c string) { mustGit(t, c, "branch", "agent") }, 0},
+		{"unpushed commits", func(t *testing.T, c string) {
+			mustGit(t, c, "switch", "-q", "-c", "agent")
+			commitFile(t, c, "one.txt", "1\n")
+			commitFile(t, c, "two.txt", "2\n")
+		}, 2},
+		{"pushed", func(t *testing.T, c string) {
+			mustGit(t, c, "switch", "-q", "-c", "agent")
+			commitFile(t, c, "one.txt", "1\n")
+			mustGit(t, c, "push", "-q", "origin", "agent")
+		}, 0},
+		{"also on another branch", func(t *testing.T, c string) {
+			mustGit(t, c, "switch", "-q", "-c", "agent")
+			commitFile(t, c, "one.txt", "1\n")
+			mustGit(t, c, "branch", "feature")
+		}, 0},
+		{"tagged", func(t *testing.T, c string) {
+			mustGit(t, c, "switch", "-q", "-c", "agent")
+			commitFile(t, c, "one.txt", "1\n")
+			mustGit(t, c, "tag", "kept")
+		}, 0},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			_, clone := remoteAndClone(t)
+			tt.prepare(t, clone)
+			got, err := gitops.CommitsOnlyOn(ctx, clone, "agent")
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got != tt.want {
+				t.Errorf("CommitsOnlyOn = %d, want %d", got, tt.want)
+			}
+		})
+	}
+}
+
+// A branch started afresh is at the ref, with no upstream: the last
+// agent's published branch is no longer what it follows.
+func TestStartAfreshDropsUpstream(t *testing.T) {
+	ctx := context.Background()
+	_, clone := remoteAndClone(t)
+	base := mustGit(t, clone, "rev-parse", "HEAD")
+	mustGit(t, clone, "switch", "-q", "-c", "agent")
+	commitFile(t, clone, "published.txt", "pr\n")
+	mustGit(t, clone, "push", "-q", "-u", "origin", "agent")
+
+	if err := gitops.StartAfresh(ctx, clone, "agent", base); err != nil {
+		t.Fatal(err)
+	}
+	if got := mustGit(t, clone, "rev-parse", "HEAD"); got != base {
+		t.Errorf("HEAD = %s, want the base %s", got, base)
+	}
+	if upstream := gitops.Upstream(ctx, clone); upstream != "" {
+		t.Errorf("the branch still follows %s", upstream)
+	}
+	// Again with no upstream to drop.
+	if err := gitops.StartAfresh(ctx, clone, "agent", base); err != nil {
+		t.Fatal(err)
+	}
+}

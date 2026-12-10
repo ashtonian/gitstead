@@ -113,15 +113,23 @@ workspace_defaults:
 
 `gitstead ws run` without an agent *claims* one: in the workspace's own
 folder, or with only the workspace named. It takes the first replica, in name
-order, that no run or claim holds and that holds no unique work -- nothing
-changed, untracked, stashed or unpushed -- and starts it afresh: fetched, back
-on the agent's branch at its base, as a new copy starts, running the profile's
-`command` rather than `resume`. With none free it makes the next one, up to
-`max_agents`; past that it refuses and says what each replica is doing. Each
-replica's lease is taken before it is checked again, so runs started at once
-never share one. A replica holding unique work that no one runs in is never
-handed on: it is its agent's to resume by name (`ws run <workspace> <agent>`),
-publish or retire.
+order, that no run or claim holds and that is *vacant* -- nothing changed,
+untracked, stashed or unpushed, and no commit only its agent branch has,
+whatever the isolation -- and starts it afresh: fetched, back on the agent's
+branch at its base with no upstream, as a new copy starts, its last pull
+request forgotten, running the profile's `command` rather than `resume`. With
+none free it makes the next one, up to `max_agents`, and starts that afresh
+too; past that it refuses and says what each replica is doing. Each replica's
+lease is taken before it is checked again, so runs started at once never
+share one. A replica holding work that no one runs in is never handed on: it
+is its agent's to resume by name (`ws run <workspace> <agent>`), publish or
+retire. A worktree's branch outlives the worktree, so a replica made again
+under a name whose branch still holds commits only it has is kept, holding
+them for its agent to find, and the claim moves on to the next name.
+
+A run's lease covers what runs under it. A shell or an agent working in a
+replica outside `ws run` -- the shell a run leaves behind included -- holds
+none, so once the replica is vacant a claim may start it afresh under it.
 
 A running agent claims a replica for a subagent with `gitstead ws claim`. It
 finds the agent from the environment `ws run` sets, else from the replica it
@@ -129,13 +137,17 @@ runs in (`--for <workspace>/<agent>` names one), and prints the claimed
 replica's counterpart of where it was: in a workspace of several repos, the
 same repo's copy. The claim lasts as long as the run that took it: the lease
 file records that run, so the claim ends when the run does, however it ends,
-and a later run of the same agent doesn't inherit it. A claim taken from a
-subagent's replica is its parent run's. `gitstead ws release [path]` ends one
-sooner. `ws stop` leaves claims alone: a subagent runs inside its parent.
+and a later run of the same agent doesn't inherit it; a claim from a command
+whose run has ended (`GITSTEAD_RUN`) is refused rather than given to the
+agent's next run. A claim taken from a subagent's replica is its parent
+run's. `gitstead ws release [path]` ends one sooner: from inside a run, only
+that run's own claims. `ws stop` leaves claims alone: a subagent runs inside
+its parent.
 
 A replica made past `agents` stays when its run ends, so a session resumed in
 place finds its folder and the next claim reuses it; `ws release` removes it
-once it holds no unique work, and so does `ws prune`. A workspace never has
+once it is vacant, and so does `ws prune`. One holding a subagent's commits
+its agent hasn't taken in yet stays, released or not. A workspace never has
 more than `max_agents` replicas, and `ws open` and fleets open only the ones
 it always has.
 
@@ -319,7 +331,7 @@ that act on copies take `--agent` to pick one agent's.
 | `open <name>` | Open the agents with a launcher, as a fleet of one (see [Fleets](LAUNCHERS.md#fleets-and-launchers)), after making missing copies. `--launcher`, `--agent`, `--cmd`, `--fresh`, `--no-attach`, `--print`, `--no-ensure`. |
 | `run [name [agent]]` | Run the agent in its replica in this terminal, under its lease, then leave a shell there. Without the agent, claim a free replica, or make one up to `max_agents`. `--profile`, `--command`, `--fresh`, `--no-check`, `--no-shell`. |
 | `claim` | Claim a replica for a running agent's subagent, for as long as the agent runs, and print its path. `--for`, `--at`, `--label`, `--hook claude-worktree-create`, `--json`. |
-| `release [path]` | Release a subagent's claim; a replica made past `agents` with nothing in it is removed (`--keep` keeps it). `--hook claude-worktree-remove`. |
+| `release [path]` | Release a subagent's claim (from inside a run, only that run's); a vacant replica made past `agents` is removed (`--keep` keeps it). `--hook claude-worktree-remove`. |
 | `stop <name> [agent]` | End running agents as closing their terminals would; subagents' claims end with them. `--timeout`, `--kill`. |
 | `where [dir]` | Print where `ws run` started in a folder would run: the workspace, and the agent whose replica the folder is in (none in the workspace's own folder, where it claims one); exit non-zero where `ws run` needs names, outside every workspace and in a shared folder. For shell functions that start agents: in a workspace's folder, start them with `ws run` so each gets a replica of its own. `--json`. |
 | `publish <name> [agent...]` | Push agents' branches; `--pr` opens a pull request per repo (`--draft`, `--base`, `--title`, `--body`). |
@@ -330,7 +342,7 @@ that act on copies take `--agent` to pick one agent's.
 | `pull <name>` | Bring every copy up to what `status` compares it with: its upstream (`git pull`), or for an agent branch without one what it started from (`base_ref`, else origin's default branch), fetched first as `fetch` fetches it. Fast-forwards only, unless `--rebase`; a copy that has diverged, has a change in the way, or whose rebase stops is left as it was, with the reason. Backs up dirty copies first (`--backup-first`, on by default). |
 | `commit`, `push`, `exec` | Run across copies. |
 | `backup <name>` / `recover <name>` | Back up / restore each copy's WIP (`--offsite`; `recover --into`/`--apply`). |
-| `prune <name>` | Remove copies with no unique work: clean, no stash, nothing unpushed, verified by a full inspection. A copy of a replica the workspace always has needs an upstream it is level with; one made past `agents` doesn't. `--dry-run`, `--all`. |
+| `prune <name>` | Remove copies with no unique work: clean, no stash, nothing unpushed, verified by a full inspection. A copy of a replica the workspace always has needs an upstream it is level with; one made past `agents` doesn't, but needs no commit only its agent branch has. `--dry-run`, `--all`. |
 | `ls` | List workspaces, created and declared. |
 | `rm <name>` | Forget the workspace, leaving its files. `--delete` retires every copy; `--force` discards unique work instead; `--offsite` takes each copy offsite first and keeps any it can't; `--stop` ends running agents first. |
 | `adopt <name> <dir>` | Record a directory of existing checkouts as a workspace, one agent per checkout. |
