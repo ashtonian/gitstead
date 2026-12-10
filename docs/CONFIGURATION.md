@@ -357,7 +357,7 @@ machines:
 | `backup` | Each key it sets replaces the top-level one: any [backup key](BACKUPS.md), `archive_dir` and `patch_dir` included. An override's `backup` keys still win for the repos it covers. |
 | `overrides`, `repos`, `discovery` | Added after the top-level entries. Overrides apply in order, so a section's override wins over a top-level one for the same repos. |
 | `workspaces` | An entry with a top-level workspace's name changes the keys it sets of that one -- `repos`, `set` and `path` replace each other together; `env` adds names -- and keeps the rest. A new name is a workspace on this machine only. |
-| `fleets` | As workspaces: by name, the keys it sets; a new name is this machine's own. |
+| `fleets` | As workspaces: by name, the keys it sets; its `groups`, or its `workspaces`, replace the fleet's parts. A new name is this machine's own. |
 
 Lists are added to rather than replaced, so a section never has to repeat
 what every machine shares; to drop a top-level entry on one machine, move it

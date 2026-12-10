@@ -617,3 +617,28 @@ func TestDocument_KeepsMachineAliases(t *testing.T) {
 		t.Errorf("a refused Save wrote:\n%s", after)
 	}
 }
+
+// A machine's groups, or its workspaces, replace the fleet's parts, so a
+// merged fleet is never both.
+func TestFleetOverReplacesParts(t *testing.T) {
+	whole := Fleet{Name: "d", Workspaces: []string{"app"}, Agent: "claude", Launcher: "tmux", Host: "h"}
+	grouped := Fleet{Name: "d", Groups: []FleetGroup{{Workspaces: []string{"app"}, Launcher: "muxy"}}, Host: "h"}
+	tests := []struct {
+		name          string
+		machine, base Fleet
+		want          Fleet
+	}{
+		{"groups replace workspaces", Fleet{Name: "d", Groups: grouped.Groups}, whole, Fleet{Name: "d", Groups: grouped.Groups, Host: "h"}},
+		{"workspaces replace groups", Fleet{Name: "d", Workspaces: []string{"notes"}, Launcher: "iterm"}, grouped,
+			Fleet{Name: "d", Workspaces: []string{"notes"}, Launcher: "iterm", Host: "h"}},
+		{"a host keeps the groups", Fleet{Name: "d", Host: "other"}, grouped, Fleet{Name: "d", Groups: grouped.Groups, Host: "other"}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got := tt.machine.over(tt.base)
+			if !reflect.DeepEqual(got, tt.want) {
+				t.Errorf("over = %+v, want %+v", got, tt.want)
+			}
+		})
+	}
+}

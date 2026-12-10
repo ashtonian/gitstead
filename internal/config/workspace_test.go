@@ -180,6 +180,53 @@ func TestValidateFleets(t *testing.T) {
 			c.Agents = []AgentProfile{{Name: "claude", Command: "claude"}}
 			c.Fleets = []Fleet{{Name: "d", Workspaces: []string{"app"}, Agent: "codex"}}
 		}, "unknown agent"},
+		{"groups", func(c *Config) {
+			c.Agents = []AgentProfile{{Name: "claude", Command: "claude"}, {Name: "codex", Command: "codex"}}
+			c.Fleets = []Fleet{{Name: "d", Groups: []FleetGroup{
+				{Workspaces: []string{"app"}, Agent: "claude", Launcher: "tmux"},
+				{Workspaces: []string{"app"}, Agent: "codex", Launcher: "muxy"},
+			}}}
+		}, ""},
+		{"groups beside workspaces", func(c *Config) {
+			c.Fleets = []Fleet{{Name: "d", Workspaces: []string{"app"}, Groups: []FleetGroup{{Workspaces: []string{"app"}}}}}
+		}, "not beside them"},
+		{"groups beside a launcher", func(c *Config) {
+			c.Fleets = []Fleet{{Name: "d", Launcher: "tmux", Groups: []FleetGroup{{Workspaces: []string{"app"}}}}}
+		}, "not beside them"},
+		{"neither", func(c *Config) { c.Fleets = []Fleet{{Name: "d"}} }, "list its workspaces, or its groups"},
+		{"groups by one name", func(c *Config) {
+			c.Fleets = []Fleet{{Name: "d", Groups: []FleetGroup{
+				{Workspaces: []string{"app"}, Launcher: "tmux"},
+				{Name: "tmux", Workspaces: []string{"app"}, Launcher: "iterm"},
+			}}}
+		}, "name its groups apart"},
+		{"a group by another fleet's name", func(c *Config) {
+			c.Fleets = []Fleet{
+				{Name: "d-tmux", Workspaces: []string{"app"}},
+				{Name: "d", Groups: []FleetGroup{{Workspaces: []string{"app"}, Launcher: "tmux"}}},
+			}
+		}, "name its groups apart"},
+		{"bad group name", func(c *Config) {
+			c.Fleets = []Fleet{{Name: "d", Groups: []FleetGroup{{Name: "a.b", Workspaces: []string{"app"}}}}}
+		}, "a name is"},
+		{"a group by its agent's dotted name", func(c *Config) {
+			c.Agents = []AgentProfile{{Name: "claude.v2", Command: "claude"}}
+			c.Fleets = []Fleet{{Name: "d", Groups: []FleetGroup{{Workspaces: []string{"app"}, Agent: "claude.v2"}}}}
+		}, ""},
+		{"groups one tmux session apart", func(c *Config) {
+			c.Agents = []AgentProfile{{Name: "claude.v2", Command: "claude"}, {Name: "claude-v2", Command: "claude"}}
+			c.Fleets = []Fleet{{Name: "d", Groups: []FleetGroup{
+				{Workspaces: []string{"app"}, Agent: "claude.v2"},
+				{Workspaces: []string{"app"}, Agent: "claude-v2"},
+			}}}
+		}, "name its groups apart"},
+		{"a group's unknown agent", func(c *Config) {
+			c.Agents = []AgentProfile{{Name: "claude", Command: "claude"}}
+			c.Fleets = []Fleet{{Name: "d", Groups: []FleetGroup{{Workspaces: []string{"app"}, Agent: "codex"}}}}
+		}, "unknown agent"},
+		{"a group's workspace twice", func(c *Config) {
+			c.Fleets = []Fleet{{Name: "d", Groups: []FleetGroup{{Name: "g", Workspaces: []string{"app", "app"}}}}}
+		}, `group "g" lists workspace "app" twice`},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -248,5 +295,37 @@ func TestMirrorFor(t *testing.T) {
 	}
 	if got := cfg.MirrorPath("github.com/me/x"); got != filepath.Join("/m", "github.com", "me", "x.git") {
 		t.Errorf("MirrorPath = %s", got)
+	}
+}
+
+func TestFleetParts(t *testing.T) {
+	tests := []struct {
+		name  string
+		fleet Fleet
+		plans []string
+		all   []string
+	}{
+		{"one launcher", Fleet{Name: "daily", Workspaces: []string{"app", "notes"}, Launcher: "tmux"}, []string{"daily"}, []string{"app", "notes"}},
+		{"groups by name, agent, launcher and place", Fleet{Name: "all", Groups: []FleetGroup{
+			{Name: "main", Workspaces: []string{"app"}, Agent: "claude"},
+			{Workspaces: []string{"notes", "app"}, Agent: "codex", Launcher: "muxy"},
+			{Workspaces: []string{"web"}, Launcher: "iterm"},
+			{Workspaces: []string{"app"}},
+		}}, []string{"all-main", "all-codex", "all-iterm", "all-group-4"}, []string{"app", "notes", "web"}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			var plans []string
+			for _, part := range tt.fleet.Parts() {
+				plans = append(plans, tt.fleet.PlanName(part))
+			}
+			if !reflect.DeepEqual(plans, tt.plans) {
+				t.Errorf("plan names = %v, want %v", plans, tt.plans)
+			}
+			all := tt.fleet.AllWorkspaces()
+			if !reflect.DeepEqual(all, tt.all) {
+				t.Errorf("AllWorkspaces = %v, want %v", all, tt.all)
+			}
+		})
 	}
 }

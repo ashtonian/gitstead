@@ -6,6 +6,7 @@ import (
 	"testing"
 	"time"
 
+	agents "github.com/ashtonian/gitstead/internal/agent"
 	"github.com/ashtonian/gitstead/internal/config"
 	"github.com/ashtonian/gitstead/internal/state"
 )
@@ -62,22 +63,22 @@ func TestNoteWaiting(t *testing.T) {
 		t.Fatal(err)
 	}
 	st.Workspaces = map[string]*state.WorkspaceState{"app": {Name: "app", Replicas: []state.ReplicaState{
-		{Agent: "agent-1", Run: &state.RunState{Command: "claude", Started: time.Now().Add(-time.Hour)}},
+		{Agent: "agent-1", Runs: []state.RunState{{Command: "claude", Started: time.Now().Add(-time.Hour)}}},
 	}}}
 	if err := st.Save(); err != nil {
 		t.Fatal(err)
 	}
 	cfg := &config.Config{LockTimeout: time.Second}
-	run := func() *state.RunState { return st.Workspaces["app"].Replica("agent-1").Run }
+	run := func() *state.RunState { return st.Workspaces["app"].Replica("agent-1").LastRun() }
 
-	if err := noteWaiting(cfg, st, "app", "agent-1", "its pane has been quiet for 30s", true); err != nil {
+	if err := noteWaiting(cfg, st, "app", "agent-1", 0, "its pane has been quiet for 30s", true); err != nil {
 		t.Fatal(err)
 	}
 	first := run().Waiting
 	if first.IsZero() {
 		t.Fatal("a watched pane's wait wasn't recorded")
 	}
-	_ = noteWaiting(cfg, st, "app", "agent-1", "quiet again", true)
+	_ = noteWaiting(cfg, st, "app", "agent-1", 0, "quiet again", true)
 	if run().WaitingFor != "its pane has been quiet for 30s" {
 		t.Errorf("a second watched report replaced the first: %q", run().WaitingFor)
 	}
@@ -85,17 +86,60 @@ func TestNoteWaiting(t *testing.T) {
 	if err := st.Save(); err != nil {
 		t.Fatal(err)
 	}
-	_ = noteWaiting(cfg, st, "app", "agent-1", "Claude needs your permission to use Bash", false)
+	_ = noteWaiting(cfg, st, "app", "agent-1", 0, "Claude needs your permission to use Bash", false)
 	if run().WaitingFor != "Claude needs your permission to use Bash" {
 		t.Errorf("the agent's own report should replace the pane's: %q", run().WaitingFor)
 	}
-	if err := clearWaiting(cfg, st, "app", "agent-1"); err != nil || !run().Waiting.IsZero() {
+	if err := clearWaiting(cfg, st, "app", "agent-1", 0); err != nil || !run().Waiting.IsZero() {
 		t.Errorf("clear: %v, waiting %v", err, run().Waiting)
 	}
 	run().Ended = time.Now()
 	_ = st.Save()
-	_ = noteWaiting(cfg, st, "app", "agent-1", "late", false)
+	_ = noteWaiting(cfg, st, "app", "agent-1", 0, "late", false)
 	if !run().Waiting.IsZero() {
 		t.Error("a run that ended can't be waiting")
+	}
+}
+
+// A hook naming its run by pid records on the run holding the replica with
+// that pid, not on another profile's ended run whose pid was the same.
+func TestNoteWaitingByPID(t *testing.T) {
+	st, err := state.Load(filepath.Join(t.TempDir(), "state.yaml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	earlier := time.Date(2026, 12, 9, 14, 0, 0, 0, time.UTC)
+	started := time.Date(2026, 12, 9, 15, 0, 0, 0, time.UTC)
+	st.Workspaces = map[string]*state.WorkspaceState{"app": {Name: "app", Replicas: []state.ReplicaState{
+		{Agent: "agent-1", Runs: []state.RunState{
+			{Profile: "codex", PID: 77, Started: earlier, Ended: earlier.Add(time.Minute)},
+			{Profile: "claude", PID: 77, Started: started},
+		}},
+	}}}
+	if err := st.Save(); err != nil {
+		t.Fatal(err)
+	}
+	lease, err := agents.AcquireShared(agents.LeasePath(st.Dir(), "app", "agent-1"), agents.Holder{PID: 77, Profile: "claude", Started: started})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(lease.Release)
+	cfg := &config.Config{LockTimeout: time.Second}
+
+	if err := noteWaiting(cfg, st, "app", "agent-1", 77, "Claude needs your permission to use Bash", false); err != nil {
+		t.Fatal(err)
+	}
+	r := st.Workspaces["app"].Replica("agent-1")
+	if claude := r.RunOf("claude"); claude.WaitingFor != "Claude needs your permission to use Bash" {
+		t.Errorf("the running claude run's wait: %q", claude.WaitingFor)
+	}
+	if codex := r.RunOf("codex"); !codex.Waiting.IsZero() {
+		t.Error("the ended codex run was marked waiting")
+	}
+	if err := noteWaiting(cfg, st, "app", "agent-1", 78, "no such run", false); err != nil {
+		t.Fatal(err)
+	}
+	if r := st.Workspaces["app"].Replica("agent-1"); r.RunOf("claude").WaitingFor != "Claude needs your permission to use Bash" {
+		t.Error("a pid holding no lease changed a run")
 	}
 }

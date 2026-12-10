@@ -101,7 +101,7 @@ func Collect(ctx context.Context, cfg *config.Config, st *state.State, opts Opti
 	}
 	var jobs []copyJob
 	var holders []agents.Holder
-	held := map[string]agents.Holder{} // workspace/agent -> its run
+	held := map[string][]agents.Holder{} // workspace/agent -> its runs
 	for _, name := range slices.Sorted(maps.Keys(st.Workspaces)) {
 		ws := st.Workspaces[name]
 		spec := workspace.FromState(cfg, st, ws)
@@ -116,12 +116,12 @@ func Collect(ctx context.Context, cfg *config.Config, st *state.State, opts Opti
 				jobs = append(jobs, copyJob{spec, t})
 			}
 		}
-		for _, r := range ws.Replicas {
+		for i := range ws.Replicas {
+			r := &ws.Replicas[i]
 			// A subagent's claim has no terminal of its own to read.
-			h, ok := agents.Read(agents.LeasePath(st.Dir(), name, r.Agent))
-			if ok && !h.Claim() {
-				held[name+"/"+r.Agent] = h
-				holders = append(holders, h)
+			for _, run := range workspace.RunningRuns(st.Dir(), name, r) {
+				held[name+"/"+r.Agent] = append(held[name+"/"+r.Agent], run.Holder)
+				holders = append(holders, run.Holder)
 			}
 		}
 	}
@@ -159,27 +159,63 @@ func Collect(ctx context.Context, cfg *config.Config, st *state.State, opts Opti
 	return snap
 }
 
-func copyRow(ctx context.Context, st *state.State, spec *workspace.Spec, l workspace.Located, held map[string]agents.Holder, acts map[string]activity.Activity) CopyRow {
+func copyRow(ctx context.Context, st *state.State, spec *workspace.Spec, l workspace.Located, held map[string][]agents.Holder, acts map[string]activity.Activity) CopyRow {
 	h := workspace.Health(ctx, spec, []workspace.Located{l})[0]
 	row := CopyRow{
 		Workspace: spec.Name, Agent: l.Agent, Label: l.Label(spec), Path: l.Path, Repo: l.Repo,
 		Branch: h.Branch, State: h.State(), Ahead: h.Ahead, Behind: h.Behind, Issues: h.Issues,
 	}
+	runs := held[spec.Name+"/"+l.Agent]
 	ws := st.Workspaces[spec.Name]
 	if r := ws.Replica(l.Agent); r != nil {
 		row.AgentState = workspace.AgentState(st.Dir(), spec.Name, r)
 		if row.AgentState == workspace.AgentRunning {
-			row.Waiting, row.WaitingFor, _ = workspace.WaitingFor(r)
+			row.Waiting, row.WaitingFor = earliestWait(r, runs)
 		}
 		if c := r.CopyAt(l.Path); c != nil {
 			row.LastBackup, row.PR = c.LastBackup, c.PR
 		}
 	}
-	if hd, ok := held[spec.Name+"/"+l.Agent]; ok {
-		a := acts[activity.Key(hd)]
-		row.Activity, row.Idle = a.Text, a.Idle
-	}
+	row.Activity, row.Idle = runsActivity(runs, acts)
 	return row
+}
+
+// earliestWait is when the first of runs, recorded in r, began waiting for
+// you and what for, naming its profile when several runs share r.
+func earliestWait(r *state.ReplicaState, runs []agents.Holder) (time.Time, string) {
+	var since time.Time
+	var what string
+	for _, h := range runs {
+		at, said, ok := workspace.WaitingFor(r.RunAt(h.PID, h.Started))
+		if !ok || !since.IsZero() && !at.Before(since) {
+			continue
+		}
+		since, what = at, said
+		if len(runs) > 1 && h.Profile != "" && said != "" {
+			what = h.Profile + ": " + said
+		}
+	}
+	return since, what
+}
+
+// runsActivity is what the terminals of runs show, each named by its
+// profile when there are several, and the longest any has been idle: the
+// one likeliest to be waiting for you.
+func runsActivity(runs []agents.Holder, acts map[string]activity.Activity) (string, time.Duration) {
+	var texts []string
+	var idle time.Duration
+	for _, h := range runs {
+		a := acts[activity.Key(h)]
+		idle = max(idle, a.Idle)
+		text := a.Text
+		if len(runs) > 1 && h.Profile != "" && text != "" {
+			text = h.Profile + ": " + text
+		}
+		if text != "" {
+			texts = append(texts, text)
+		}
+	}
+	return strings.Join(texts, " · "), idle
 }
 
 func repoRow(ctx context.Context, key string, r *state.RepoState) RepoRow {

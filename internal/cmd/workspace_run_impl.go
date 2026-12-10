@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"os"
+	"slices"
 	"strconv"
 	"strings"
 	"syscall"
@@ -16,9 +17,11 @@ import (
 )
 
 // WSRunCmd runs an agent in its replica, in this terminal: what each pane a
-// launcher opens runs. It holds the agent's lease while the agent runs,
-// records the run, and then leaves a shell in the replica. Without an agent
-// it claims one: a free replica, else a new one up to max_agents.
+// launcher opens runs. It holds the agent's lease while the agent runs --
+// the replica's, or under runs_per_replica: one_per_profile its profile's
+// beside other profiles' -- records the run, and then leaves a shell in the
+// replica. Without an agent it claims one: a free replica, else a new one up
+// to max_agents, held whole.
 type WSRunCmd struct {
 	Name    string `arg:"" optional:"" help:"Workspace name (default the workspace whose folder this is)." predictor:"workspace"`
 	Agent   string `arg:"" optional:"" help:"The agent whose replica to run in (default the replica this is in; in the workspace's own folder, a free one, made if every one is busy and max_agents allows)."`
@@ -109,7 +112,8 @@ func (c *WSRunCmd) run(ctx *Context) error {
 		}
 	}
 
-	command := agents.CommandFor(profile, r.Run != nil, c.Fresh)
+	// Resumed only from this profile's own last session here.
+	command := agents.CommandFor(profile, r.RunOf(profile.Name) != nil, c.Fresh)
 	vars, err := agentEnv(cfg, st, c.Name, c.Agent)
 	if err != nil {
 		return err
@@ -125,24 +129,24 @@ func (c *WSRunCmd) run(ctx *Context) error {
 	}
 	if lease == nil {
 		holder.Command = command
-		lease, err = agents.Acquire(agents.LeasePath(st.Dir(), c.Name, c.Agent), holder)
+		lease, err = workspace.TakeRun(st.Dir(), workspace.FromState(cfg, st, ws), c.Agent, holder)
 		if err != nil {
 			return fmt.Errorf("%s/%s: %w", c.Name, c.Agent, err)
 		}
 		defer lease.Release()
 	}
-	if err := c.record(cfg, st, func(rs *state.ReplicaState) { rs.Run = &run }); err != nil {
+	if err := c.record(cfg, st, func(rs *state.ReplicaState) { rs.RecordRun(run) }); err != nil {
 		return err
 	}
 
 	// Not ctx.GoCtx(): a Ctrl-C is the agent's, and mustn't end the watch.
 	watchCtx, stopWatch := context.WithCancel(context.Background())
-	go watchPane(watchCtx, cfg, ctx.StatePath(), c.Name, c.Agent, agents.Holder{Launcher: launcher, Session: session, Socket: socket})
+	go watchPane(watchCtx, cfg, ctx.StatePath(), c.Name, c.Agent, agents.Holder{PID: holder.PID, Launcher: launcher, Session: session, Socket: socket})
 	code, runErr := agents.Run(agents.RunOptions{Dir: r.Path, Command: command, Env: env})
 	stopWatch()
 	err = c.record(cfg, st, func(rs *state.ReplicaState) {
-		if rs.Run != nil && rs.Run.PID == run.PID && rs.Run.Started.Equal(run.Started) {
-			rs.Run.Ended, rs.Run.ExitCode = time.Now(), code
+		if ended := rs.RunAt(run.PID, run.Started); ended != nil {
+			ended.Ended, ended.ExitCode = time.Now(), code
 		}
 	})
 	// Its subagents' claims end with it. The replica stays, even one made
@@ -272,6 +276,7 @@ func envList(m map[string]string) []string {
 type WSStopCmd struct {
 	Name    string        `arg:"" help:"Workspace name." predictor:"workspace"`
 	Agent   string        `arg:"" optional:"" help:"The agent to stop; every running one if omitted."`
+	Profile string        `help:"Stop only this profile's runs: in a replica profiles share, the others go on."`
 	Timeout time.Duration `help:"How long to wait for each run to end." default:"30s"`
 	Kill    bool          `help:"Kill a run, and everything it started, that hasn't ended by the timeout."`
 }
@@ -285,14 +290,15 @@ func (c *WSStopCmd) Run(ctx *Context) error {
 	if err != nil {
 		return err
 	}
-	doc, err := stopAgents(ctx, cfg, st, c.Name, c.Agent, c.Timeout, c.Kill)
+	doc, err := stopAgents(ctx, cfg, st, c.Name, c.Agent, c.Profile, c.Timeout, c.Kill)
 	return ctx.finish(doc, err)
 }
 
 // stopAgents ends workspace name's running agents -- only agent's, when it
-// isn't "" -- waiting up to timeout for each, and with kill killing what is
-// left.
-func stopAgents(ctx *Context, cfg *config.Config, st *state.State, name, agent string, timeout time.Duration, kill bool) ([]stopJSON, error) {
+// isn't "", and only profile's runs, when it isn't "" -- waiting up to
+// timeout for each, and with kill killing what is left. Each run of a
+// replica profiles share is stopped on its own.
+func stopAgents(ctx *Context, cfg *config.Config, st *state.State, name, agent, profile string, timeout time.Duration, kill bool) ([]stopJSON, error) {
 	ws := st.Workspaces[name]
 	if ws == nil {
 		return nil, fmt.Errorf("workspace %q is not created", name)
@@ -307,50 +313,67 @@ func stopAgents(ctx *Context, cfg *config.Config, st *state.State, name, agent s
 		return nil, fmt.Errorf("no agent %q in workspace %q", agent, name)
 	}
 
+	notRunning := "not running"
+	if profile != "" {
+		notRunning = "no " + profile + " run"
+	}
 	failed, tried := 0, 0
 	doc := []stopJSON{}
 	for _, a := range names {
 		path := agents.LeasePath(st.Dir(), name, a)
-		h, held := agents.Read(path)
-		if !held {
-			if agent != "" && !ctx.Quiet {
-				fmt.Printf("  %s: not running\n", a)
+		held := slices.DeleteFunc(agents.Holders(path), func(h agents.Holder) bool {
+			if h.Claim() {
+				// A subagent's claim ends with its parent's run.
+				return agent == ""
 			}
-			continue
-		}
-		// A subagent's claim ends with its parent's run.
-		if h.Claim() && agent == "" {
-			continue
-		}
-		tried++
-		err := st.Update(cfg.LockTimeout, func(st *state.State) error {
-			if r := st.Workspaces[name].Replica(a); r != nil && r.Run != nil {
-				r.Run.StopRequested = time.Now()
-			}
-			return nil
+			return profile != "" && h.Profile != profile
 		})
-		if err != nil {
-			return doc, err
-		}
-		ended, err := agents.Stop(path, timeout, kill)
-		res := stopJSON{Workspace: name, Agent: a, Stopped: err == nil && ended, Error: errString(err)}
-		switch {
-		case err != nil:
-			failed++
-			fmt.Fprintf(os.Stderr, "  %s: %v\n", a, err)
-		case !ended:
-			failed++
-			res.Error = "still running after " + timeout.String()
-			fmt.Fprintf(os.Stderr, "  %s: still running after %s; --kill ends it and everything it started\n", a, timeout)
-		default:
-			if !ctx.Quiet {
-				fmt.Printf("  %s: stopped\n", a)
+		if len(held) == 0 {
+			if agent != "" && !ctx.Quiet {
+				fmt.Printf("  %s: %s\n", a, notRunning)
 			}
+			continue
 		}
-		doc = append(doc, res)
+		for _, h := range held {
+			label := a
+			if h.ProfileLease != "" {
+				label = a + " (" + dashIfEmpty(h.Profile) + ")"
+			}
+			tried++
+			err := st.Update(cfg.LockTimeout, func(st *state.State) error {
+				if r := st.Workspaces[name].Replica(a); r != nil {
+					if run := r.RunAt(h.PID, h.Started); run != nil {
+						run.StopRequested = time.Now()
+					}
+				}
+				return nil
+			})
+			if err != nil {
+				return doc, err
+			}
+			ended, err := agents.Stop(agents.LeaseOf(path, h), timeout, kill)
+			res := stopJSON{Workspace: name, Agent: a, Profile: h.Profile, Stopped: err == nil && ended, Error: errString(err)}
+			switch {
+			case err != nil:
+				failed++
+				fmt.Fprintf(os.Stderr, "  %s: %v\n", label, err)
+			case !ended:
+				failed++
+				res.Error = "still running after " + timeout.String()
+				fmt.Fprintf(os.Stderr, "  %s: still running after %s; --kill ends it and everything it started\n", label, timeout)
+			default:
+				if !ctx.Quiet {
+					fmt.Printf("  %s: stopped\n", label)
+				}
+			}
+			doc = append(doc, res)
+		}
 	}
-	if tried == 0 && !ctx.Quiet {
+	if tried == 0 && !ctx.Quiet && profile == "" {
 		fmt.Printf("No agent of %q is running.\n", name)
+	}
+	if tried == 0 && !ctx.Quiet && profile != "" {
+		fmt.Printf("No %s run in %q.\n", profile, name)
 	}
 	return doc, outcome(failed, tried, "agents of %q are still running", name)
 }
@@ -359,6 +382,7 @@ func stopAgents(ctx *Context, cfg *config.Config, st *state.State, name, agent s
 type stopJSON struct {
 	Workspace string `json:"workspace"`
 	Agent     string `json:"agent"`
+	Profile   string `json:"profile,omitempty"`
 	Stopped   bool   `json:"stopped"`
 	Error     string `json:"error,omitempty"`
 }

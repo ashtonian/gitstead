@@ -44,6 +44,9 @@ type Spec struct {
 	Claimable []string
 	// Settings are what config says of its agents' commands.
 	Settings AgentSettings
+	// ProfilesShare makes a replica hold a run of each profile at once
+	// (runs_per_replica: one_per_profile) rather than one run.
+	ProfilesShare bool
 }
 
 // Replica is one agent's folder.
@@ -51,7 +54,8 @@ type Replica struct {
 	Agent string
 	Path  string
 	// OnDemand marks a replica past the agents the workspace always has:
-	// made when every other one was busy, and removed once idle.
+	// made when every other one was busy, and removed by ws release or ws
+	// prune once vacant.
 	OnDemand bool
 	Copies   []Copy
 }
@@ -222,6 +226,7 @@ func FromState(cfg *config.Config, st *state.State, ws *state.WorkspaceState) *S
 			decl = *d
 		}
 		decl = cfg.WithDefaults(decl)
+		spec.ProfilesShare = decl.RunsPerReplica == config.RunsOnePerProfile
 		if d != nil && ws.Declared && !spec.Shared() {
 			always, _ = decl.AgentNames()
 			spec.Claimable, _ = decl.ClaimNames()

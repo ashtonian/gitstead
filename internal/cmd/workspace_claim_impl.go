@@ -90,7 +90,9 @@ func (c *WSClaimCmd) Run(ctx *Context) error {
 // agent 'ws run' started this under, else the one whose replica at is in.
 // A claim made from a subagent's replica is its parent run's: every claim
 // lasts as long as a run does. Started under a run (GITSTEAD_RUN) that has
-// since ended, it claims for no later run of the same agent.
+// since ended, it claims for no later run of the same agent. In a replica
+// several profiles' runs share, the run is the one it was started under;
+// without one, it must be the only run there.
 func (c *WSClaimCmd) parent(st *state.State, at string) (string, agents.RunRef, error) {
 	name, agent, found := strings.Cut(c.For, "/")
 	if c.For != "" && !found {
@@ -106,19 +108,29 @@ func (c *WSClaimCmd) parent(st *state.State, at string) (string, agents.RunRef, 
 	if name == "" || agent == "" {
 		return "", agents.RunRef{}, fmt.Errorf("%s is in no agent's replica, and no agent is named: claim from inside a run 'gitstead ws run' started, or pass --for workspace/agent", at)
 	}
-	h, held := agents.Read(agents.LeasePath(st.Dir(), name, agent))
+	held := agents.Holders(agents.LeasePath(st.Dir(), name, agent))
 	switch {
-	case !held:
+	case len(held) == 0:
 		err := fmt.Errorf("%s/%s isn't running: a claim lasts as long as the run that takes it, so only a running agent can take one", name, agent)
 		return "", agents.RunRef{}, err
-	case h.Claim():
-		return name, *h.Parent, nil
+	case held[0].Claim():
+		return name, *held[0].Parent, nil
 	}
-	run := agents.RunRef{Agent: agent, PID: h.PID, Started: h.Started}
-	if caller != nil && caller.Agent == agent && !run.Is(*caller) {
-		err := fmt.Errorf("the run of %s/%s this was started under (pid %d) has ended; another run holds it now", name, agent, caller.PID)
+	if caller != nil && caller.Agent == agent {
+		for _, h := range held {
+			run := h.Ref(agent)
+			if run.Is(*caller) {
+				return name, run, nil
+			}
+		}
+		err := fmt.Errorf("the run of %s/%s this was started under (pid %d) has ended", name, agent, caller.PID)
 		return "", agents.RunRef{}, err
 	}
+	if len(held) > 1 {
+		err := fmt.Errorf("%d runs share %s/%s; claim from inside the one the claim is for", len(held), name, agent)
+		return "", agents.RunRef{}, err
+	}
+	run := held[0].Ref(agent)
 	return name, run, nil
 }
 

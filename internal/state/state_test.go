@@ -286,3 +286,68 @@ func TestUpdate_AppliesToTheLatestState(t *testing.T) {
 		t.Fatalf("an update must not lose another's change: %v", final.Repos)
 	}
 }
+
+// Version 3 kept a replica's latest run; version 4 keeps one per profile.
+func TestLoad_MigratesRunToRuns(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "state.yaml")
+	v3 := `version: 3
+workspaces:
+  app:
+    name: app
+    dir: /w/app
+    replicas:
+      - agent: agent-1
+        path: /w/app/agent-1
+        run:
+          profile: claude
+          command: claude
+          pid: 42
+          started: 2026-12-01T10:00:00Z
+          exit_code: 0
+      - agent: agent-2
+        path: /w/app/agent-2
+`
+	if err := os.WriteFile(path, []byte(v3), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	st, err := state.Load(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ws := st.Workspaces["app"]
+	run := ws.Replica("agent-1").RunOf("claude")
+	if run == nil || run.PID != 42 || ws.Replica("agent-1").LastRun() != run {
+		t.Fatalf("agent-1's runs = %+v, want its version 3 run", ws.Replica("agent-1").Runs)
+	}
+	if runs := ws.Replica("agent-2").Runs; len(runs) != 0 {
+		t.Errorf("agent-2, which never ran, has runs %+v", runs)
+	}
+	if err := st.Save(); err != nil {
+		t.Fatal(err)
+	}
+	saved, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(saved), "\n        run:") || !strings.Contains(string(saved), "runs:") {
+		t.Errorf("saved state keeps the version 3 key:\n%s", saved)
+	}
+}
+
+// A replica keeps its latest run of each profile, the latest last.
+func TestRecordRun(t *testing.T) {
+	r := &state.ReplicaState{Agent: "agent-1"}
+	t0 := time.Date(2026, 12, 1, 10, 0, 0, 0, time.UTC)
+	r.RecordRun(state.RunState{Profile: "claude", PID: 1, Started: t0})
+	r.RecordRun(state.RunState{Profile: "codex", PID: 2, Started: t0.Add(time.Minute)})
+	r.RecordRun(state.RunState{Profile: "claude", PID: 3, Started: t0.Add(2 * time.Minute)})
+	if len(r.Runs) != 2 || r.LastRun().PID != 3 || r.RunOf("codex").PID != 2 {
+		t.Errorf("Runs = %+v, want codex's then claude's latest", r.Runs)
+	}
+	if r.RunAt(1, t0) != nil {
+		t.Error("RunAt found a run its profile's later run replaced")
+	}
+	if run := r.RunAt(2, time.Time{}); run == nil || run.Profile != "codex" {
+		t.Errorf("RunAt(2) = %+v", run)
+	}
+}

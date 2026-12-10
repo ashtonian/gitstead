@@ -21,6 +21,12 @@ const (
 	IsolationShared         = "shared"          // every agent works in the one folder
 )
 
+// How many runs a replica holds at once (runs_per_replica).
+const (
+	RunsOne           = "one"             // one run, whatever its profile
+	RunsOnePerProfile = "one_per_profile" // one run of each profile, side by side
+)
+
 // AgentProfile is a command workspaces launch agents with.
 type AgentProfile struct {
 	Name string `koanf:"name" yaml:"name" validate:"required"`
@@ -49,6 +55,11 @@ type WorkspaceDefaults struct {
 	// claim): past Agents, a replica is made when every other one is busy.
 	// 0, or a number below Agents, is Agents.
 	MaxAgents int `koanf:"max_agents" yaml:"max_agents,omitempty" validate:"min=0,max=64"`
+	// RunsPerReplica is how many runs a replica holds at once: one, of any
+	// profile; or one_per_profile, so different profiles' agents work in
+	// the same replica side by side. A replica claimed for a run or a
+	// subagent is held whole either way.
+	RunsPerReplica string `koanf:"runs_per_replica" yaml:"runs_per_replica" default:"one" validate:"oneof=one one_per_profile"`
 	// AgentName names agent N ({{.N}}, {{.Workspace}}).
 	AgentName string `koanf:"agent_name" yaml:"agent_name" default:"agent-{{.N}}"`
 	// Branch names a new copy's branch ({{.Workspace}}, {{.Agent}}, {{.N}},
@@ -85,18 +96,20 @@ type Workspace struct {
 	Set  string `koanf:"set"  yaml:"set,omitempty"`
 	Path string `koanf:"path" yaml:"path,omitempty"`
 	// Root holds the workspace's directory; default workspace_defaults.root.
-	Root       string              `koanf:"root"        yaml:"root,omitempty"`
-	Isolation  string              `koanf:"isolation"   yaml:"isolation,omitempty" validate:"omitempty,oneof=worktree clone reference-clone shared"`
-	Agents     int                 `koanf:"agents"      yaml:"agents,omitempty"    validate:"min=0,max=64"`
-	MaxAgents  int                 `koanf:"max_agents"  yaml:"max_agents,omitempty" validate:"min=0,max=64"`
-	AgentName  string              `koanf:"agent_name"  yaml:"agent_name,omitempty"`
-	Branch     string              `koanf:"branch"      yaml:"branch,omitempty"`
-	BaseRef    string              `koanf:"base_ref"    yaml:"base_ref,omitempty"`
-	Agent      string              `koanf:"agent"       yaml:"agent,omitempty"`
-	RemoteSync *RemoteSyncOverride `koanf:"remote_sync" yaml:"remote_sync,omitempty"`
-	Hooks      WorkspaceHooks      `koanf:"hooks"       yaml:"hooks,omitempty"`
-	Env        map[string]string   `koanf:"env"         yaml:"env,omitempty"`
-	Ports      PortsOverride       `koanf:"ports"       yaml:"ports,omitempty"`
+	Root      string `koanf:"root"        yaml:"root,omitempty"`
+	Isolation string `koanf:"isolation"   yaml:"isolation,omitempty" validate:"omitempty,oneof=worktree clone reference-clone shared"`
+	Agents    int    `koanf:"agents"      yaml:"agents,omitempty"    validate:"min=0,max=64"`
+	MaxAgents int    `koanf:"max_agents"  yaml:"max_agents,omitempty" validate:"min=0,max=64"`
+	// RunsPerReplica: see WorkspaceDefaults.RunsPerReplica.
+	RunsPerReplica string              `koanf:"runs_per_replica" yaml:"runs_per_replica,omitempty" validate:"omitempty,oneof=one one_per_profile"`
+	AgentName      string              `koanf:"agent_name"  yaml:"agent_name,omitempty"`
+	Branch         string              `koanf:"branch"      yaml:"branch,omitempty"`
+	BaseRef        string              `koanf:"base_ref"    yaml:"base_ref,omitempty"`
+	Agent          string              `koanf:"agent"       yaml:"agent,omitempty"`
+	RemoteSync     *RemoteSyncOverride `koanf:"remote_sync" yaml:"remote_sync,omitempty"`
+	Hooks          WorkspaceHooks      `koanf:"hooks"       yaml:"hooks,omitempty"`
+	Env            map[string]string   `koanf:"env"         yaml:"env,omitempty"`
+	Ports          PortsOverride       `koanf:"ports"       yaml:"ports,omitempty"`
 }
 
 // FindWorkspace returns the declared workspace with name, or nil.
@@ -140,6 +153,9 @@ func (c *Config) WithDefaults(w Workspace) Workspace {
 	}
 	if w.MaxAgents < w.Agents {
 		w.MaxAgents = w.Agents
+	}
+	if w.RunsPerReplica == "" {
+		w.RunsPerReplica = d.RunsPerReplica
 	}
 	if w.AgentName == "" {
 		w.AgentName = d.AgentName

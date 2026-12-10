@@ -38,9 +38,10 @@ type ReplicaState struct {
 	// several, the shared folder with shared isolation.
 	Path   string      `yaml:"path" json:"path"`
 	Copies []CopyState `yaml:"copies,omitempty" json:"copies,omitempty"`
-	// Run is the agent's latest run here; nil before its first. Whether it
-	// is running now is its lease's to say, not this record's.
-	Run *RunState `yaml:"run,omitempty" json:"run,omitempty"`
+	// Runs are the agent's latest run here of each profile, the latest
+	// last; none before its first. Whether one is running now is its
+	// lease's to say, not this record's.
+	Runs []RunState `yaml:"runs,omitempty" json:"runs,omitempty"`
 	// Retiring is when retiring the agent began; it stays set when retiring
 	// was interrupted, until a retire finishes.
 	Retiring time.Time `yaml:"retiring,omitempty" json:"retiring,omitzero"`
@@ -50,8 +51,9 @@ type ReplicaState struct {
 	Ports int `yaml:"ports,omitempty" json:"ports,omitempty"`
 }
 
-// RunState is an agent's latest run in its replica.
+// RunState is an agent's latest run of a profile in its replica.
 type RunState struct {
+	// Profile is the profile it ran; "" for a command run in its place.
 	Profile  string `yaml:"profile,omitempty"  json:"profile,omitempty"`
 	Command  string `yaml:"command"            json:"command"`
 	PID      int    `yaml:"pid"                json:"pid"`
@@ -126,6 +128,50 @@ func (ws *WorkspaceState) DropReplica(agent string) {
 		match := r.Agent == agent
 		return match
 	})
+}
+
+// LastRun returns the latest of the agent's runs here, or nil before its
+// first.
+func (r *ReplicaState) LastRun() *RunState {
+	if len(r.Runs) == 0 {
+		return nil
+	}
+	run := &r.Runs[len(r.Runs)-1]
+	return run
+}
+
+// RunOf returns the agent's latest run here of profile ("" for a
+// command's), or nil.
+func (r *ReplicaState) RunOf(profile string) *RunState {
+	for i := range r.Runs {
+		if r.Runs[i].Profile == profile {
+			run := &r.Runs[i]
+			return run
+		}
+	}
+	return nil
+}
+
+// RunAt returns the run that process pid started at started, or nil once
+// a later run of its profile replaced it. A zero started matches any.
+func (r *ReplicaState) RunAt(pid int, started time.Time) *RunState {
+	for i := range r.Runs {
+		run := &r.Runs[i]
+		if run.PID == pid && (started.IsZero() || run.Started.Equal(started)) {
+			return run
+		}
+	}
+	return nil
+}
+
+// RecordRun records run as the agent's latest of its profile, and its
+// latest here: one run is kept per profile.
+func (r *ReplicaState) RecordRun(run RunState) {
+	r.Runs = slices.DeleteFunc(r.Runs, func(old RunState) bool {
+		same := old.Profile == run.Profile
+		return same
+	})
+	r.Runs = append(r.Runs, run)
 }
 
 // CopyAt returns the replica's copy at path, or nil.

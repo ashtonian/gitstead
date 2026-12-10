@@ -97,7 +97,11 @@ $XDG_DATA_HOME/gitstead/                (~/.local/share/gitstead)
   state.yaml.muxy-projects.lock        held while Muxy projects are synced after a command
   events.jsonl (+ .lock)               operation log: one JSON line per change (report, log)
   runs/<workspace>/<agent>.lease       held while an agent runs, or naming the run that
-                                       claimed the replica for a subagent
+                                       claimed the replica for a subagent; held shared
+                                       while profiles share the replica
+  runs/<workspace>/<agent>/<profile>.lease
+                                       held while that profile runs in a replica
+                                       profiles share
   hooks/                               output of post_clone and post_create hooks
   patches/<copy-id>/<backup-id>/       patch backups: staged.patch, unstaged.patch,
                                        untracked.tar.gz, metadata.json
@@ -270,7 +274,13 @@ deleted or moved meanwhile
 ```
 
 An agent's **lease** (`runs/<workspace>/<agent>.lease`, an flock) is held
-while it runs; nothing removes its copies while it is held. A replica
+while it runs; nothing removes its copies while it is held. Where profiles
+share replicas (`runs_per_replica: one_per_profile`), each profile's run holds
+its own lease (`runs/<workspace>/<agent>/<profile>.lease`) and a *shared*
+flock on the replica's, so runs of different profiles go side by side, the
+same profile is refused, and whatever needs the replica whole -- a run of one
+per replica, a retire, a claim, which take the replica's lease exclusively --
+waits for them all, with no lock of its own to coordinate them. A replica
 **claimed** for a subagent has no process of its own to hold an flock: its
 lease file records the run that claimed it (agent, pid, start time), and
 reads as held while that run holds its own lease with that pid and start
@@ -322,7 +332,8 @@ its holder dies.
 | Sync run | `state.yaml.sync.lock` | a whole `sync` | one sync at a time; another just skips |
 | Muxy projects | `state.yaml.muxy-projects.lock` | while a command's Muxy projects are synced; up to `lock_timeout` to get it | one sync of Muxy projects at a time, each from the state the last left |
 | Repo | `.git/gitstead.lock` | shared while a copy is made from the repo, until recorded; exclusive while it is deleted, archived or moved | a repo is never deleted or moved from under a copy being made of it |
-| Agent lease | `runs/<ws>/<agent>.lease` | while the agent runs; for a subagent's claim, no lock, only the claiming run's identity, held while that run's own lease is | its copies aren't removed, and no other run or claim takes the replica, while it works |
+| Agent lease | `runs/<ws>/<agent>.lease` | while the agent runs; shared while profiles' runs share the replica; for a subagent's claim, no lock, only the claiming run's identity, held while that run's own lease is | its copies aren't removed, and no other run or claim takes the replica, while it works |
+| Profile lease | `runs/<ws>/<agent>/<profile>.lease` | while that profile runs in a replica profiles share | the same profile never runs twice in one replica |
 | Manifest | `locks/manifest-<digest>.lock` | one manifest write | the shared manifest, written by several machines' runs |
 | Operation log | `events.jsonl.lock` | one append or trim | no line lost to a concurrent trim |
 | Plain-text log | `<log>.lock` (`gitstead.log`, `log.file`) | one rotation | a rotation that sized the log before another rotated it can't move the new, small log over the older generation |

@@ -28,6 +28,10 @@ type Muxy struct {
 	// open, for PruneProjects; Projects is the same after Open, to record.
 	Recorded map[string]string
 	Projects map[string]string
+	// InUse holds the projects other fleets' last opens recorded, which
+	// PruneProjects leaves: project add --reuse gives fleets, and groups of
+	// one fleet, sharing a workspace the same project.
+	InUse map[string]bool
 	// cli runs the muxy CLI and returns its output; nil runs it for real.
 	cli func(ctx context.Context, args ...string) ([]byte, error)
 	// app controls the desktop app, for open: state; nil uses the real one.
@@ -69,7 +73,7 @@ func (m *Muxy) Open(ctx context.Context, p Plan) error {
 		for _, ws := range slices.Sorted(maps.Keys(m.Recorded)) {
 			id := m.Recorded[ws]
 			_, kept := m.Projects[ws]
-			if kept {
+			if kept || m.InUse[id] {
 				continue
 			}
 			_, err := muxy("project", "delete", id, "--yes")

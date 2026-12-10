@@ -605,42 +605,57 @@ type copyStatusJSON struct {
 	Workspace string `json:"workspace"`
 	Agent     string `json:"agent,omitempty"`
 	// AgentState is the agent's lifecycle state: ready, running, claimed,
-	// stopping, stopped, missing or retiring; Run its latest run.
-	AgentState string          `json:"agent_state,omitempty"`
-	Run        *state.RunState `json:"run,omitempty"`
+	// stopping, stopped, missing or retiring; Runs its latest run of each
+	// profile, the latest last.
+	AgentState string    `json:"agent_state,omitempty"`
+	Runs       []runView `json:"runs,omitempty"`
 	// ClaimedFor is, for a replica claimed for a subagent, the agent that
 	// claimed it, and ClaimLabel what for.
-	ClaimedFor string `json:"claimed_for,omitempty"`
-	ClaimLabel string `json:"claim_label,omitempty"`
-	// AgentStatus is what its profile's status probe printed, while it runs.
-	AgentStatus string   `json:"agent_status,omitempty"`
-	Repo        string   `json:"repo,omitempty"`
-	Path        string   `json:"path"`
-	Branch      string   `json:"branch,omitempty"`
-	State       string   `json:"state"` // missing|clean|dirty|untracked|rebase|merge|cherry-pick
-	Present     bool     `json:"present"`
-	Dirty       bool     `json:"dirty"`
-	Untracked   bool     `json:"untracked"`
-	Locked      bool     `json:"locked"`
-	Stuck       string   `json:"stuck,omitempty"`
-	Upstream    string   `json:"upstream,omitempty"`
-	Ahead       int      `json:"ahead"`
-	Behind      int      `json:"behind"`
-	Issues      []string `json:"issues,omitempty"`
+	ClaimedFor string   `json:"claimed_for,omitempty"`
+	ClaimLabel string   `json:"claim_label,omitempty"`
+	Repo       string   `json:"repo,omitempty"`
+	Path       string   `json:"path"`
+	Branch     string   `json:"branch,omitempty"`
+	State      string   `json:"state"` // missing|clean|dirty|untracked|rebase|merge|cherry-pick
+	Present    bool     `json:"present"`
+	Dirty      bool     `json:"dirty"`
+	Untracked  bool     `json:"untracked"`
+	Locked     bool     `json:"locked"`
+	Stuck      string   `json:"stuck,omitempty"`
+	Upstream   string   `json:"upstream,omitempty"`
+	Ahead      int      `json:"ahead"`
+	Behind     int      `json:"behind"`
+	Issues     []string `json:"issues,omitempty"`
 }
 
-// agentRun is an agent's lifecycle state and latest run, and what its
-// profile's status probe says while it runs.
+// agentRun is an agent's lifecycle state and its runs.
 type agentRun struct {
-	state  string
-	run    *state.RunState
-	status string
+	state string
+	// runs are its latest run of each profile, the latest last.
+	runs []runView
 	// claim is the subagent's claim holding the replica, when one does.
 	claim *agents.Holder
 }
 
-// probeStatuses runs, for each running agent of workspace name whose profile
-// has a status probe, the probe in its replica, each within
+// runView is an agent's latest run of a profile, whether it is running,
+// and what the profile's status probe says while it runs.
+type runView struct {
+	state.RunState
+	Running bool   `json:"running"`
+	Status  string `json:"agent_status,omitempty"`
+}
+
+// shown are the runs ws status lists: each running one, else the latest.
+func (ar agentRun) shown() []runView {
+	running := slices.DeleteFunc(slices.Clone(ar.runs), func(v runView) bool { return !v.Running })
+	if len(running) > 0 || len(ar.runs) == 0 {
+		return running
+	}
+	return ar.runs[len(ar.runs)-1:]
+}
+
+// probeStatuses runs, for each running run of workspace name's agents whose
+// profile has a status probe, the probe in its replica, each within
 // sync.inspect_timeout, and keeps what it says in runs.
 func probeStatuses(ctx context.Context, cfg *config.Config, st *state.State, name string, runs map[string]agentRun) {
 	ws := st.Workspaces[name]
@@ -649,22 +664,21 @@ func probeStatuses(ctx context.Context, cfg *config.Config, st *state.State, nam
 	}
 	for _, r := range ws.Replicas {
 		ar := runs[r.Agent]
-		if ar.state != workspace.AgentRunning || ar.run == nil {
-			continue
-		}
-		profile := cfg.FindAgent(ar.run.Profile)
-		if profile == nil || profile.Status == "" {
-			continue
-		}
-		env, err := agentEnv(cfg, st, name, r.Agent)
-		if err != nil {
-			ar.status = "status probe not run: " + err.Error()
-		} else {
+		for i := range ar.runs {
+			v := &ar.runs[i]
+			profile := cfg.FindAgent(v.Profile)
+			if !v.Running || profile == nil || profile.Status == "" {
+				continue
+			}
+			env, err := agentEnv(cfg, st, name, r.Agent)
+			if err != nil {
+				v.Status = "status probe not run: " + err.Error()
+				continue
+			}
 			pctx, cancel := ctxutil.WithTimeout(ctx, cfg.Sync.InspectTimeout)
-			ar.status = agents.Probe(pctx, r.Path, profile.Status, append(envList(profile.Env), env...))
+			v.Status = agents.Probe(pctx, r.Path, profile.Status, append(envList(profile.Env), env...))
 			cancel()
 		}
-		runs[r.Agent] = ar
 	}
 }
 
@@ -677,12 +691,20 @@ func agentRuns(st *state.State, name string) map[string]agentRun {
 	}
 	for i := range ws.Replicas {
 		r := &ws.Replicas[i]
-		ar := agentRun{state: workspace.AgentState(st.Dir(), name, r), run: r.Run}
+		ar := agentRun{state: workspace.AgentState(st.Dir(), name, r)}
 		if ar.state == workspace.AgentClaimed {
 			h, held := agents.Read(agents.LeasePath(st.Dir(), name, r.Agent))
 			if held && h.Claim() {
 				ar.claim = &h
 			}
+		}
+		running := workspace.RunningRuns(st.Dir(), name, r)
+		for _, run := range r.Runs {
+			v := runView{RunState: run}
+			v.Running = slices.ContainsFunc(running, func(rr workspace.Running) bool {
+				return rr.Run != nil && rr.Run.PID == run.PID && rr.Run.Started.Equal(run.Started)
+			})
+			ar.runs = append(ar.runs, v)
 		}
 		out[r.Agent] = ar
 	}
@@ -691,11 +713,43 @@ func agentRuns(st *state.State, name string) map[string]agentRun {
 
 func (v *copyStatusJSON) addRun(runs map[string]agentRun) {
 	if ar, ok := runs[v.Agent]; ok {
-		v.AgentState, v.Run, v.AgentStatus = ar.state, ar.run, ar.status
+		v.AgentState, v.Runs = ar.state, ar.runs
 		if ar.claim != nil {
 			v.ClaimedFor, v.ClaimLabel = ar.claim.Parent.Agent, ar.claim.Label
 		}
 	}
+}
+
+// runState is the state ws status shows for run v of an agent in state:
+// a stop asked of one run of several shows on that run's row.
+func runState(agentState string, v runView) string {
+	if v.Running && v.StopRequested.After(v.Started) {
+		return workspace.AgentStopping
+	}
+	if v.Running && agentState == workspace.AgentStopping {
+		return workspace.AgentRunning
+	}
+	return agentState
+}
+
+// runText is what ws status says of run v.
+func runText(v runView) string {
+	if v.Running {
+		text := fmt.Sprintf("since %s (pid %d)", v.Started.Local().Format(time.DateTime), v.PID)
+		if since, what, ok := workspace.WaitingFor(&v.RunState); ok {
+			text += fmt.Sprintf("; waiting since %s: %s", since.Local().Format(time.TimeOnly), what)
+		}
+		if v.Status != "" {
+			text += "; " + v.Status
+		}
+		return text
+	}
+	if !v.Ended.IsZero() {
+		text := fmt.Sprintf("exit %d at %s", v.ExitCode, v.Ended.Local().Format(time.DateTime))
+		return text
+	}
+	text := fmt.Sprintf("started %s, end not recorded", v.Started.Local().Format(time.DateTime))
+	return text
 }
 
 // printAgents lists a workspace's agents and their runs.
@@ -717,26 +771,15 @@ func printAgents(st *state.State, name string, runs map[string]agentRun) {
 			fmt.Fprintf(tw, "%s\t%s\t%s\t%s\n", r.Agent, ar.state, profile, last)
 			continue
 		}
-		if run := ar.run; run != nil {
-			profile = dashIfEmpty(run.Profile)
-			switch ar.state {
-			case workspace.AgentRunning, workspace.AgentStopping:
-				last = fmt.Sprintf("since %s (pid %d)", run.Started.Local().Format(time.DateTime), run.PID)
-				if since, what, ok := workspace.WaitingFor(&r); ok {
-					last += fmt.Sprintf("; waiting since %s: %s", since.Local().Format(time.TimeOnly), what)
-				}
-				if ar.status != "" {
-					last += "; " + ar.status
-				}
-			default:
-				if !run.Ended.IsZero() {
-					last = fmt.Sprintf("exit %d at %s", run.ExitCode, run.Ended.Local().Format(time.DateTime))
-				} else {
-					last = fmt.Sprintf("started %s, end not recorded", run.Started.Local().Format(time.DateTime))
-				}
-			}
+		shown := ar.shown()
+		if len(shown) == 0 {
+			fmt.Fprintf(tw, "%s\t%s\t%s\t%s\n", r.Agent, ar.state, profile, last)
+			continue
 		}
-		fmt.Fprintf(tw, "%s\t%s\t%s\t%s\n", r.Agent, ar.state, profile, last)
+		// A row per running run: profiles sharing the replica each have one.
+		for _, v := range shown {
+			fmt.Fprintf(tw, "%s\t%s\t%s\t%s\n", r.Agent, runState(ar.state, v), dashIfEmpty(v.Profile), runText(v))
+		}
 	}
 	tw.Flush()
 	for _, r := range ws.Replicas {
