@@ -16,7 +16,7 @@ import (
 )
 
 // CurrentVersion is the state schema this build reads and writes.
-const CurrentVersion = 3
+const CurrentVersion = 4
 
 // ErrLocked reports that another gitstead run holds the state lock.
 var ErrLocked = errors.New("another gitstead instance is running")
@@ -248,7 +248,41 @@ func (s *State) migrate(data []byte) error {
 			s.Workspaces[name] = s.workspaceFromV2(name, wg)
 		}
 	}
+	if s.Version < 4 {
+		if err := s.runsFromV3(data); err != nil {
+			return err
+		}
+	}
 	s.Version = CurrentVersion
+	return nil
+}
+
+// runsFromV3 moves each replica's run from version 3, which kept only the
+// latest of any profile, to its runs.
+func (s *State) runsFromV3(data []byte) error {
+	var old struct {
+		Workspaces map[string]struct {
+			Replicas []struct {
+				Agent string    `yaml:"agent"`
+				Run   *RunState `yaml:"run"`
+			} `yaml:"replicas"`
+		} `yaml:"workspaces"`
+	}
+	if err := yaml.Unmarshal(data, &old); err != nil {
+		return err
+	}
+	for name, ows := range old.Workspaces {
+		ws := s.Workspaces[name]
+		if ws == nil {
+			continue
+		}
+		for _, or := range ows.Replicas {
+			r := ws.Replica(or.Agent)
+			if r != nil && or.Run != nil && len(r.Runs) == 0 {
+				r.Runs = []RunState{*or.Run}
+			}
+		}
+	}
 	return nil
 }
 

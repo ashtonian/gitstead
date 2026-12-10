@@ -464,11 +464,13 @@ func checkLaunchers(cfg *config.Config, d *doctorReport) {
 		used["muxy"] = true
 	}
 	for _, f := range cfg.Fleets {
-		if f.Launcher != "" && f.Launcher != "auto" {
-			used[f.Launcher] = true
+		for _, part := range f.Parts() {
+			if part.Launcher != "" && part.Launcher != "auto" {
+				used[part.Launcher] = true
+			}
 		}
 		if f.Host != "" {
-			d.info(fmt.Sprintf("fleet %q opens on %s: gitstead there plans it, so it needs this version and the same workspaces", f.Name, f.Host))
+			d.info(fmt.Sprintf("fleet %q opens on %s: gitstead there plans it, so it needs this version, the same fleet (its groups too) and the same workspaces", f.Name, f.Host))
 		}
 	}
 	for _, name := range slices.Sorted(maps.Keys(used)) {

@@ -715,6 +715,7 @@ workspace_defaults:
   isolation: worktree        # worktree | clone | reference-clone | shared
   agents: 1
   max_agents: 0              # replicas a declared workspace may grow to as runs and subagents claim them; 0 = agents
+  runs_per_replica: one      # one | one_per_profile: each profile's run beside the others'
   agent_name: "agent-{{.N}}"
   branch: "agents/{{.Workspace}}/{{.Agent}}"
   hooks:
@@ -1131,7 +1132,7 @@ The merge, per key of a section:
 | `backup` | `MachineBackup`, a pointer field per `BackupCfg` key (`archive_dir` and `archive_retention` included, which overrides can't set), each validated as `BackupCfg`'s is when set: each set one replaces, then `normalize` expands `~`. `ResolveForRepo` applies overrides' `backup` over it. |
 | `overrides`, `repos`, `discovery` | Appended; `ResolveForRepo` applies overrides in order, so the section's win. |
 | `workspaces` | By name: `Workspace.over` replaces each non-zero key -- `repos`/`set`/`path` as one -- and merges `env`; a new name is appended. |
-| `fleets` | By name: `Fleet.over` replaces each non-empty key; a new name is appended. |
+| `fleets` | By name: `Fleet.over` replaces each non-empty key, and `groups` or `workspaces` replace the fleet's parts (setting one clears the other); a new name is appended. |
 
 A reflection test fills every field of `Workspace`, `Fleet`,
 `MachineWorkspaceDefaults` and `MachineBackup` and checks the merge carries
@@ -1249,7 +1250,7 @@ small (see [Reconciliation](#reconciliation)).
 ```yaml
 # State schema version. Older files are migrated on load; a file newer than the
 # running gitstead is refused rather than rewritten.
-version: 3
+version: 4
 
 # Last time any sync operation completed.
 last_sync: "2026-04-17T10:30:00Z"
@@ -1307,7 +1308,8 @@ repos:
 # Workspaces. declared: true means config declares it, so removing the
 # declaration removes the workspace; workspaces created from flags or adopted
 # are kept as recorded. Version 2's workgroups are migrated to workspaces: each
-# member becomes an agent's replica with one copy.
+# member becomes an agent's replica with one copy. Version 3's run, a
+# replica's latest of any profile, becomes the one entry of its runs.
 workspaces:
   app:
     name: app
@@ -1333,18 +1335,18 @@ workspaces:
         retiring: ""             # when a retire began; set until it finishes
         port: 41000              # the agent's block of ports, given on first need, kept for the replica's life
         ports: 10
-        run:                     # the agent's latest run; whether it runs now is its lease's to say
-          profile: claude
-          command: "claude --continue"
-          pid: 61060
-          launcher: tmux
-          session: "%3"
-          started: 2026-10-12T15:00:00Z
-          stop_requested: ""     # when `ws stop` asked it to end
-          waiting: ""            # when it was last seen waiting for you; zero once it works again
-          waiting_for: ""        # what it said it waits for
-          ended: 2026-10-12T17:30:00Z
-          exit_code: 0
+        runs:                    # the agent's latest run of each profile, the latest last; whether one runs now is its lease's to say
+          - profile: claude
+            command: "claude --continue"
+            pid: 61060
+            launcher: tmux
+            session: "%3"
+            started: 2026-10-12T15:00:00Z
+            stop_requested: ""   # when `ws stop` asked it to end
+            waiting: ""          # when it was last seen waiting for you; zero once it works again
+            waiting_for: ""      # what it said it waits for
+            ended: 2026-10-12T17:30:00Z
+            exit_code: 0
 
 # What each fleet's last open left: the launcher, and the Muxy projects made.
 fleets:
@@ -2350,14 +2352,29 @@ the profile's `command`.
    non-blocking flock, holding a JSON record of the run (pid, profile, command,
    launcher, terminal session). Held by another run, refuse. The kernel drops
    the lock when the holder exits, so a held lease always means a live run.
-3. Record the run in the replica's `run:` (profile, command, pid, start time,
+   Under `runs_per_replica: one_per_profile` (`Spec.ProfilesShare`,
+   `workspace.TakeRun`) a named agent's run takes instead a shared flock on
+   that lease and an exclusive one on its profile's,
+   `runs/<workspace>/<agent>/<profile>.lease` (`_command` for a `--command`
+   run: no profile's name starts with `_`), which holds the record, with
+   `profile_lease` naming it (`agents.AcquireShared`). A run or claim
+   holding the replica whole (exclusive) and runs sharing it (shared) exclude
+   each other; the same profile twice is refused by its own lease; a live
+   claim recorded in the replica's lease refuses a shared run too.
+   `agents.Holders` reads a replica's holders: the whole one, else each
+   profile's, by profile. A shared run holds nothing of the replica's lease
+   file's content, so reading it (a shared flock) shows no run; status,
+   stop, retire and claims go through `Holders`.
+3. Record the run in the replica's `runs:`, replacing the profile's previous
+   one (one per profile, the latest last: profile, command, pid, start time,
    and the terminal: launcher from `GITSTEAD_LAUNCHER`, else tmux, Muxy or iTerm
    as their variables show; session from `GITSTEAD_SESSION`, else `TMUX_PANE`,
    `MUXY_SESSION_ID`, `ITERM_SESSION_ID` or `TERM_SESSION_ID`; for tmux the
    server's socket, from `$TMUX`), so `gitstead top` can read its activity.
 4. Run `$SHELL -i -c <command>` in the replica, with the profile's `env` and
    then the agent's environment (below). The command is the
-   profile's `resume` when the replica has a run on record (unless `--fresh`).
+   profile's `resume` when the replica has a run of that profile on record
+   (unless `--fresh`).
    The interactive shell takes the terminal's foreground process group, so
    Ctrl-C and Ctrl-\ reach the agent; the run catches (never ignores, which
    the agent would inherit) SIGINT and SIGQUIT so they don't end it first, and
@@ -2378,7 +2395,8 @@ and agent from `--workspace`/`--agent` or `GITSTEAD_WORKSPACE`/`GITSTEAD_AGENT`
 (none: exit 0, silently), the message from `--message`, a JSON argument
 (Codex: `type: agent-turn-complete`, `last-assistant-message`) or JSON on
 stdin, read for at most 2s (Claude Code: `message`, or `hook_event_name:
-Stop` with `last_assistant_message`), records it on the running run under a lock wait of at most 5s, and
+Stop` with `last_assistant_message`), records it on the running run -- the one
+whose pid is `GITSTEAD_RUN`, else the agent's latest -- under a lock wait of at most 5s, and
 notifies under `notify.enabled` and `notify.on_waiting` unless the same run
 reported a wait within 10s. `--clear` zeroes it. It always exits 0 and
 prints nothing on stdout: a hook must never fail its agent, and Claude Code
@@ -2412,7 +2430,8 @@ and deleted by `ws rm --delete` and by `remove-workspace` on apply.
 
 ### Claims
 
-A replica is free for a claim when its lease is not held, it isn't being
+A replica is free for a claim when no run or claim holds it (`Holders`: whole,
+or any profile's run sharing it), it isn't being
 retired, and it is vacant (`workspace.Vacant`): every copy is on disk, a full
 inspection finds nothing removing it would lose (`UniqueWorkOf`), and no
 commit only its agent branch reaches (`gitops.CommitsOnlyOn`: what no other
@@ -2498,8 +2517,15 @@ keep scrollback.
 
 ### Fleets and launchers
 
-A fleet (`fleets:`) is workspaces opened side by side with one launcher;
-`ws open` is a fleet of one. `fleet open`:
+A fleet (`fleets:`) is workspaces opened side by side with one launcher, or
+`groups` of them, each with its own launcher and profile (`agent`); `ws open`
+is a fleet of one. `Fleet.Parts` is the fleet as one part named `""`, or its
+groups, each named by `name`, else `agent`, else `launcher`, else
+`group-<n>`; a part's plan, tmux session, Muxy projects and state record go
+by `Fleet.PlanName`: the fleet's name, or `<fleet>-<group>`. Validation
+refuses `workspaces`, `agent` or `launcher` beside `groups`, a fleet with
+neither, and two parts of any fleets with one plan name. `fleet open
+[--group g]` does, for each part:
 
 1. Without `host:`, makes what is missing of the declared workspaces, as
    `ws ensure` does (`--no-ensure` skips it).
@@ -2519,8 +2545,20 @@ A fleet (`fleets:`) is workspaces opened side by side with one launcher;
    (`$TMUX`, first, since tmux runs inside the others), Muxy inside Muxy
    (`$MUXY_SESSION_ID`, or `TERM_PROGRAM=muxy`), iTerm inside iTerm
    (`TERM_PROGRAM=iTerm.app` or `LC_TERMINAL=iTerm2`), else tmux on PATH.
-5. Records the fleet's last open (launcher, time, Muxy projects) under
-   `fleets:` in state.
+   Parts tmux opens go after the rest, and all but the last of them are
+   built without attaching: an attach replaces gitstead. The last attaches
+   only when every part before it opened, so no error is lost behind it.
+5. Records the part's last open (launcher, time, Muxy projects) under
+   `fleets:` in state, by plan name.
+
+An agent's state in a plan is `workspace.AgentState`, or where profiles
+share replicas `workspace.ProfileState` for the plan's profile: another
+profile's run leaves it `ready` or `stopped`, so a launcher starts it beside
+that run. `fleet plan --json` prints one part's plan, the plugin protocol and
+what a host's gitstead answers; a fleet of several groups needs `--group`.
+Under `--json`, `fleet open` prints `{fleet, launcher, agents}`, and for a
+fleet of groups `{fleet, agents, groups: [{fleet, group, launcher,
+agents}]}`; `--print --json` prints the plan, or a list of plans.
 
 The plan is the plugin protocol: `gitstead-launch-<name>` on PATH gets it as
 JSON on stdin, with `options` from `launchers.plugins.<name>`.
@@ -2529,7 +2567,7 @@ JSON on stdin, with `options` from `launchers.plugins.<name>`.
 | --- | --- | --- |
 | tmux | A session per fleet, a window per workspace (or agent), a pane per agent, spilling past `max_panes` into `<ws>-2`… | `new-session`/`new-window`/`split-window -e GITSTEAD_LAUNCHER=tmux -c <replica> <command>`; each pane gets the option `@gitstead-agent=<ws>/<agent>`, its title (`select-pane -T`, `allow-set-title off`) and `remain-on-exit`. An existing session is attached, filled with the agents it lacks (found by that option), or rebuilt (`on_exists`). Attach replaces gitstead (`tmux attach`, `-CC` in iTerm under `control_mode: auto`), or switches the client inside tmux; with `host:`, both run through `ssh -t`. |
 | iTerm | A window, a tab per workspace (or agent), a split per agent | One AppleScript through `osascript`: create the window (or a tab in the current one), split each tab in √n columns read left to right (or `columns`/`rows`), name each session, wait `type_delay`, write the badge escape (`OSC 1337 SetBadgeFormat`) and the command, through `ssh -t <host>` for a remote fleet. |
-| Muxy | A project per workspace, a tab per agent | `muxy [--host h] project add <dir> --name <n> --reuse --json`, `project set-color`, then by `open`: `layout` writes `.muxy/layouts/<name>.json` (`{"tabs": [{"name", "command"}]}`) through `muxy exec`; `sessions` runs `session create <project> --directory <replica> -- <command>` for each agent not running; `state` waits for the app to list the projects, quits it (asking under `restart: ask`), adds tabs to projects with none in `~/Library/Application Support/Muxy 2/desktop-state.json` (format 3 only; each pane's command in `startup_commands`), saves the old file beside it, relaunches the app and waits for the sessions. `prune_projects` deletes the projects recorded for workspaces no longer in the fleet; with `sync_projects`, only on another host. `sync_projects` keeps a project on this machine for every workspace here after every command (`muxy server status --json`, `project list --json`, `session list --json`, `project add --reuse`, `project delete <id> --yes`); see below. |
+| Muxy | A project per workspace, a tab per agent | `muxy [--host h] project add <dir> --name <n> --reuse --json`, `project set-color`, then by `open`: `layout` writes `.muxy/layouts/<name>.json` (`{"tabs": [{"name", "command"}]}`) through `muxy exec`; `sessions` runs `session create <project> --directory <replica> -- <command>` for each agent not running; `state` waits for the app to list the projects, quits it (asking under `restart: ask`), adds tabs to projects with none in `~/Library/Application Support/Muxy 2/desktop-state.json` (format 3 only; each pane's command in `startup_commands`), saves the old file beside it, relaunches the app and waits for the sessions. `prune_projects` deletes the projects recorded for workspaces no longer in the fleet, but not one another fleet's or group's last open recorded (`--reuse` gives them one project per workspace); with `sync_projects`, only on another host. `sync_projects` keeps a project on this machine for every workspace here after every command (`muxy server status --json`, `project list --json`, `session list --json`, `project add --reuse`, `project delete <id> --yes`); see below. |
 | plugin | Whatever it does | The plan on stdin; its exit status is the launch's. |
 
 **Muxy projects for every workspace** (`launchers.muxy.sync_projects`).

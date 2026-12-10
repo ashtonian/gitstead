@@ -1,5 +1,7 @@
 package cmd
 
+import "github.com/ashtonian/gitstead/internal/launch"
+
 // WSOpenCmd opens a workspace's agents with a launcher, as a fleet of one:
 // each agent's terminal runs `ws run`, which checks its copies, runs it under
 // its lease and leaves a shell in its replica.
@@ -28,5 +30,13 @@ func (c *WSOpenCmd) Run(ctx *Context) error {
 	if err != nil {
 		return err
 	}
-	return openPlan(ctx, cfg, st, plan, c.Launcher, c.launchFlags)
+	l, err := launch.New(c.Launcher, cfg.Launchers, launch.ProcessEnv(confirm))
+	if err != nil {
+		return err
+	}
+	if c.Print {
+		return printOpenings(ctx, []opening{{plan: plan, launcher: l}})
+	}
+	opened, err := openPlan(ctx, cfg, st, plan, l, c.launchFlags)
+	return ctx.finish(opened, err)
 }

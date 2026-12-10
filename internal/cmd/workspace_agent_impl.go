@@ -21,6 +21,7 @@ import (
 	"github.com/ashtonian/gitstead/internal/notify"
 	"github.com/ashtonian/gitstead/internal/shellutil"
 	"github.com/ashtonian/gitstead/internal/state"
+	"github.com/ashtonian/gitstead/internal/workspace"
 )
 
 // WSEnvCmd prints an agent's environment -- its GITSTEAD_* variables, ports
@@ -132,8 +133,13 @@ func (c *WSWaitingCmd) note(ctx *Context, ws, agent string) error {
 	if err != nil {
 		return err
 	}
+	// The run this hook's agent is: ws run gives its command GITSTEAD_RUN.
+	pid := 0
+	if run := callerRun(); run != nil && run.Agent == agent {
+		pid = run.PID
+	}
 	if c.Clear {
-		return clearWaiting(cfg, st, ws, agent)
+		return clearWaiting(cfg, st, ws, agent, pid)
 	}
 	what := c.Message
 	if what == "" {
@@ -143,7 +149,7 @@ func (c *WSWaitingCmd) note(ctx *Context, ws, agent string) error {
 		}
 		what = waitingMessage(payload)
 	}
-	return noteWaiting(cfg, st, ws, agent, orDefault(what, "waiting for you"), false)
+	return noteWaiting(cfg, st, ws, agent, pid, orDefault(what, "waiting for you"), false)
 }
 
 // readStdin reads up to limit bytes of r, giving up after wait: a hook's
@@ -198,14 +204,15 @@ func waitingMessage(payload []byte) string {
 // the same wait: Claude Code can report one through two hooks.
 const waitingBurst = 10 * time.Second
 
-// noteWaiting records that agent's running run in workspace ws is waiting
-// for you, for what, and notifies under notify.on_waiting. A watched pane's
-// report is dropped while an earlier one stands; an agent's own replaces it,
-// unless it repeats one within waitingBurst.
-func noteWaiting(cfg *config.Config, st *state.State, ws, agent, what string, watched bool) error {
+// noteWaiting records that agent's running run in workspace ws -- the one
+// process pid runs, or with 0 its latest -- is waiting for you, for what,
+// and notifies under notify.on_waiting. A watched pane's report is dropped
+// while an earlier one stands; an agent's own replaces it, unless it
+// repeats one within waitingBurst.
+func noteWaiting(cfg *config.Config, st *state.State, ws, agent string, pid int, what string, watched bool) error {
 	notifyNow := false
 	err := st.Update(hookLockTimeout(cfg), func(st *state.State) error {
-		run := runningRun(st, ws, agent)
+		run := runningRun(st, ws, agent, pid)
 		if run == nil {
 			return nil
 		}
@@ -222,28 +229,43 @@ func noteWaiting(cfg *config.Config, st *state.State, ws, agent, what string, wa
 	return err
 }
 
-// clearWaiting records that agent's run is working again.
-func clearWaiting(cfg *config.Config, st *state.State, ws, agent string) error {
+// clearWaiting records that agent's run, as noteWaiting finds it, is
+// working again.
+func clearWaiting(cfg *config.Config, st *state.State, ws, agent string, pid int) error {
 	return st.Update(hookLockTimeout(cfg), func(st *state.State) error {
-		if run := runningRun(st, ws, agent); run != nil {
+		if run := runningRun(st, ws, agent, pid); run != nil {
 			run.Waiting, run.WaitingFor = time.Time{}, ""
 		}
 		return nil
 	})
 }
 
-// runningRun is the record of agent's run in workspace ws, if it hasn't
-// ended.
-func runningRun(st *state.State, ws, agent string) *state.RunState {
+// runningRun is the record of agent's run in workspace ws that process pid
+// runs, or with pid 0 its latest run, if it hasn't ended.
+func runningRun(st *state.State, ws, agent string, pid int) *state.RunState {
 	w := st.Workspaces[ws]
 	if w == nil {
 		return nil
 	}
 	r := w.Replica(agent)
-	if r == nil || r.Run == nil || !r.Run.Ended.IsZero() {
+	if r == nil {
 		return nil
 	}
-	return r.Run
+	if pid != 0 {
+		// The run holding the replica with that pid; its start time tells
+		// its record from an ended one whose pid was reused.
+		for _, running := range workspace.RunningRuns(st.Dir(), ws, r) {
+			if running.Holder.PID == pid {
+				return running.Run
+			}
+		}
+		return nil
+	}
+	run := r.LastRun()
+	if run == nil || !run.Ended.IsZero() {
+		return nil
+	}
+	return run
 }
 
 // hookLockTimeout bounds how long recording a wait waits for the state lock:
@@ -268,9 +290,9 @@ func watchPane(ctx context.Context, cfg *config.Config, statePath, ws, agent str
 		Tracker: activity.NewTracker(), Holder: h,
 		Every: 2 * time.Second, Quiet: cfg.Notify.WaitingAfter, Busy: 5 * time.Second,
 		Waiting: func(quiet time.Duration) {
-			_ = noteWaiting(cfg, st, ws, agent, "its pane has been quiet for "+strings.TrimSuffix(activity.Ago(quiet), " ago"), true)
+			_ = noteWaiting(cfg, st, ws, agent, h.PID, "its pane has been quiet for "+strings.TrimSuffix(activity.Ago(quiet), " ago"), true)
 		},
-		Working: func() { _ = clearWaiting(cfg, st, ws, agent) },
+		Working: func() { _ = clearWaiting(cfg, st, ws, agent, h.PID) },
 	}
 	w.Run(ctx)
 }

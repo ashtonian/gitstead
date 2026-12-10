@@ -3209,3 +3209,230 @@ workspaces:
 		}
 	}
 }
+
+// TestE2E_ProfilesShareReplicas: a fleet of two groups, each with its own
+// launcher and profile, opens both profiles in the same replicas of a
+// workspace whose profiles share them (runs_per_replica: one_per_profile).
+// The same profile twice is refused there; a workspace of one run per
+// replica refuses a second profile; ws stop --profile ends one profile's
+// run and leaves the other's.
+func TestE2E_ProfilesShareReplicas(t *testing.T) {
+	env := newLocalEnv(t)
+	tmp := t.TempDir()
+	t.Setenv("SHELL", "/bin/sh")
+	remote := filepath.Join(tmp, "remotes", "app.git")
+	gitCmd(t, tmp, "init", "-q", "--bare", "-b", "main", remote)
+	seed := filepath.Join(tmp, "seed")
+	gitCmd(t, tmp, "clone", "-q", remote, seed)
+	if err := os.WriteFile(filepath.Join(seed, "README.md"), []byte("app"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	gitCmd(t, seed, "add", ".")
+	gitCmd(t, seed, "-c", "user.name=e2e", "-c", "user.email=e2e@test.local", "commit", "-qm", "init")
+	gitCmd(t, seed, "push", "-q", "origin", "HEAD:main")
+
+	// Launcher plugins that keep the plan they are given; the test runs
+	// each terminal's command itself.
+	bin := filepath.Join(tmp, "bin")
+	if err := os.MkdirAll(bin, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"one", "two"} {
+		plugin := fmt.Sprintf("#!/bin/sh\ncat > %q\n", filepath.Join(tmp, "plan-"+name+".json"))
+		if err := os.WriteFile(filepath.Join(bin, "gitstead-launch-"+name), []byte(plugin), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+
+	root := filepath.Join(tmp, "workspaces")
+	cfg := fmt.Sprintf(`base_dir: %s
+agents:
+  - {name: claude, command: "sleep 120"}
+  - {name: codex, command: "sleep 120"}
+workspace_defaults:
+  root: %s
+launchers: {check: false, keep_shell: false}
+repos:
+  - url: %s
+workspaces:
+  - {name: app, repos: [local/remotes/app], agents: 2, runs_per_replica: one_per_profile}
+  - {name: solo, repos: [local/remotes/app], agents: 1}
+fleets:
+  - name: everything
+    groups:
+      - {workspaces: [app], agent: claude, launcher: one}
+      - {workspaces: [app, solo], agent: codex, launcher: two}
+`, env.baseDir, root, remote)
+	if err := os.WriteFile(env.configFile, []byte(cfg), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if out, code := env.run(t, "sync"); code != 0 {
+		t.Fatalf("sync exit %d:\n%s", code, out)
+	}
+	var opened struct {
+		Fleet  string
+		Agents int
+		Groups []struct{ Fleet, Group, Launcher string }
+	}
+	if stderr, code := env.runJSON(t, &opened, "fleet", "open", "everything"); code != 0 {
+		t.Fatalf("fleet open exit %d:\n%s", code, stderr)
+	}
+	if opened.Agents != 5 || len(opened.Groups) != 2 || opened.Groups[0].Fleet != "everything-claude" || opened.Groups[1].Launcher != "two" {
+		t.Errorf("fleet open = %+v; want everything-claude with one and everything-codex with two, 5 agents", opened)
+	}
+
+	type planAgent struct{ Name, Profile, State, Command string }
+	type plan struct {
+		Fleet      string
+		Workspaces []struct {
+			Name   string
+			Agents []planAgent
+		}
+	}
+	readPlan := func(name string) plan {
+		t.Helper()
+		var p plan
+		data, err := os.ReadFile(filepath.Join(tmp, "plan-"+name+".json"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := json.Unmarshal(data, &p); err != nil {
+			t.Fatal(err)
+		}
+		return p
+	}
+	// Each terminal, as a launcher would open it; stopped with the test.
+	var terminals []*exec.Cmd
+	t.Cleanup(func() {
+		for _, cmd := range terminals {
+			_ = syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
+			_ = cmd.Wait()
+		}
+	})
+	start := func(command string) {
+		t.Helper()
+		cmd := exec.Command("/bin/sh", "-c", command)
+		cmd.Env = binEnv("GITSTEAD_CONFIG="+env.configFile, "GITSTEAD_STATE="+env.stateFile)
+		cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+		if err := cmd.Start(); err != nil {
+			t.Fatal(err)
+		}
+		terminals = append(terminals, cmd)
+	}
+	for _, name := range []string{"one", "two"} {
+		for _, ws := range readPlan(name).Workspaces {
+			for _, a := range ws.Agents {
+				start(a.Command)
+			}
+		}
+	}
+
+	// Both profiles run in each of app's replicas; solo's one runs codex.
+	type statusRow struct {
+		Agent      string `json:"agent"`
+		AgentState string `json:"agent_state"`
+		Runs       []struct {
+			Profile string `json:"profile"`
+			Running bool   `json:"running"`
+		} `json:"runs"`
+	}
+	running := func(name, agent string) []string {
+		t.Helper()
+		var rows []statusRow
+		if stderr, code := env.runJSON(t, &rows, "ws", "status", name); code != 0 {
+			t.Fatalf("ws status %s exit %d:\n%s", name, code, stderr)
+		}
+		var profiles []string
+		for _, row := range rows {
+			if row.Agent != agent {
+				continue
+			}
+			for _, r := range row.Runs {
+				if r.Running {
+					profiles = append(profiles, r.Profile)
+				}
+			}
+			break
+		}
+		slices.Sort(profiles)
+		return profiles
+	}
+	waitRunning := func(name, agent string, want ...string) {
+		t.Helper()
+		deadline := time.Now().Add(20 * time.Second)
+		for {
+			got := running(name, agent)
+			if slices.Equal(got, want) {
+				return
+			}
+			if time.Now().After(deadline) {
+				t.Fatalf("%s/%s runs %v, want %v", name, agent, got, want)
+			}
+			time.Sleep(100 * time.Millisecond)
+		}
+	}
+	waitRunning("app", "agent-1", "claude", "codex")
+	waitRunning("app", "agent-2", "claude", "codex")
+	waitRunning("solo", "agent-1", "codex")
+
+	refused := func(want string, args ...string) {
+		t.Helper()
+		out, code := env.run(t, args...)
+		if code == 0 || !strings.Contains(out, want) {
+			t.Errorf("%v: exit %d, want a refusal saying %q:\n%s", args, code, want, out)
+		}
+	}
+	refused("already running", "ws", "run", "app", "agent-1", "--profile", "claude", "--no-check", "--no-shell")
+	refused("codex: pid", "ws", "run", "solo", "agent-1", "--profile", "claude", "--no-check", "--no-shell")
+	refused("2 runs share app/agent-1", "ws", "claim", "--for", "app/agent-1")
+
+	// Each group's plan says what runs of its own profile, not the other's.
+	var claudePlan plan
+	if stderr, code := env.runJSON(t, &claudePlan, "fleet", "plan", "everything", "--group", "claude"); code != 0 {
+		t.Fatalf("fleet plan --group claude exit %d:\n%s", code, stderr)
+	}
+	if a := claudePlan.Workspaces[0].Agents[0]; claudePlan.Fleet != "everything-claude" || a.State != "running" || a.Profile != "claude" {
+		t.Errorf("claude's plan while claude runs: %+v", claudePlan)
+	}
+	if stderr, code := env.runJSON(t, nil, "fleet", "plan", "everything"); code == 0 || !strings.Contains(stderr, "--group") {
+		t.Errorf("fleet plan --json of a fleet of two groups: exit %d:\n%s", code, stderr)
+	}
+
+	if out, code := env.run(t, "ws", "stop", "app", "agent-1", "--profile", "codex"); code != 0 {
+		t.Fatalf("ws stop --profile codex exit %d:\n%s", code, out)
+	}
+	waitRunning("app", "agent-1", "claude")
+	waitRunning("app", "agent-2", "claude", "codex")
+	// claude still runs in app/agent-1, but codex's plan has it stopped, so
+	// its launcher would start codex there again.
+	var codexPlan plan
+	if stderr, code := env.runJSON(t, &codexPlan, "fleet", "plan", "everything", "--group", "codex"); code != 0 {
+		t.Fatalf("fleet plan --group codex exit %d:\n%s", code, stderr)
+	}
+	if a := codexPlan.Workspaces[0].Agents[0]; codexPlan.Workspaces[0].Name != "app" || a.Name != "agent-1" || a.State != "stopped" {
+		t.Errorf("codex's plan once codex stopped beside claude: %+v", codexPlan.Workspaces[0])
+	}
+
+	type listedGroup struct{ Name, Launcher string }
+	var fleets []struct {
+		Name     string
+		Launcher string
+		Groups   []listedGroup
+		Running  int
+	}
+	if stderr, code := env.runJSON(t, &fleets, "fleet", "ls"); code != 0 {
+		t.Fatalf("fleet ls exit %d:\n%s", code, stderr)
+	}
+	wantGroups := []listedGroup{{"claude", "one"}, {"codex", "two"}}
+	if len(fleets) != 1 || fleets[0].Launcher != "" || !slices.Equal(fleets[0].Groups, wantGroups) || fleets[0].Running != 3 {
+		t.Errorf("fleet ls = %+v", fleets)
+	}
+
+	if out, code := env.run(t, "fleet", "stop", "everything"); code != 0 {
+		t.Fatalf("fleet stop exit %d:\n%s", code, out)
+	}
+	waitRunning("app", "agent-1")
+	waitRunning("app", "agent-2")
+	waitRunning("solo", "agent-1")
+}

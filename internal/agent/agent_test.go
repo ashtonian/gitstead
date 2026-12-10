@@ -3,11 +3,13 @@ package agent
 import (
 	"context"
 	"errors"
+	"fmt"
 	"io/fs"
 	"os"
 	"os/exec"
 	"os/signal"
 	"path/filepath"
+	"slices"
 	"strings"
 	"syscall"
 	"testing"
@@ -311,5 +313,103 @@ func TestForget(t *testing.T) {
 	defer l.Release()
 	if h, held := Read(parentPath); !held || h.PID != 46 {
 		t.Errorf("Read = %+v, %v; want the run that acquired the new file", h, held)
+	}
+}
+
+// Profiles sharing a replica each run once; nothing takes the replica
+// whole while any runs, and a claim keeps them all out.
+func TestAcquireShared(t *testing.T) {
+	dir := t.TempDir()
+	path := LeasePath(dir, "app", "agent-1")
+	now := time.Now()
+	claude, err := AcquireShared(path, Holder{PID: 41, Profile: "claude", Started: now})
+	if err != nil {
+		t.Fatal(err)
+	}
+	codex, err := AcquireShared(path, Holder{PID: 42, Profile: "codex", Started: now})
+	if err != nil {
+		t.Fatalf("a second profile beside the first: %v", err)
+	}
+	command, err := AcquireShared(path, Holder{PID: 43, Started: now})
+	if err != nil {
+		t.Fatalf("a command beside the profiles: %v", err)
+	}
+	if _, err := AcquireShared(path, Holder{PID: 44, Profile: "claude", Started: now}); !errors.Is(err, ErrRunning) || !strings.Contains(err.Error(), "pid 41") {
+		t.Errorf("the same profile twice = %v, want ErrRunning naming pid 41", err)
+	}
+	_, err = Acquire(path, Holder{PID: 45, Started: now})
+	if !errors.Is(err, ErrRunning) || !strings.Contains(err.Error(), "claude: pid 41") || !strings.Contains(err.Error(), "codex: pid 42") {
+		t.Errorf("the whole replica while profiles share it = %v, want ErrRunning naming both", err)
+	}
+	parent := RunRef{Agent: "agent-2", PID: 46, Started: now}
+	if err := Claim(path, Holder{Parent: &parent}); !errors.Is(err, ErrRunning) {
+		t.Errorf("a claim on a shared replica = %v, want ErrRunning", err)
+	}
+	if _, held := Read(path); held {
+		t.Error("the replica's own lease reads as held while only profiles share it")
+	}
+	held := Holders(path)
+	var got []string
+	for _, h := range held {
+		got = append(got, fmt.Sprintf("%s/%s/%d", h.Profile, h.ProfileLease, h.PID))
+	}
+	if want := []string{"/_command/43", "claude/claude/41", "codex/codex/42"}; !slices.Equal(got, want) {
+		t.Errorf("Holders = %v, want %v", got, want)
+	}
+	if lease := LeaseOf(path, held[1]); lease != ProfileLeasePath(path, "claude") {
+		t.Errorf("LeaseOf claude's run = %s", lease)
+	}
+
+	// A claim taken by a run sharing a replica ends with that run.
+	other := LeasePath(dir, "app", "agent-2")
+	ref := held[1].Ref("agent-1")
+	if err := Claim(other, Holder{Parent: &ref, Label: "review"}); err != nil {
+		t.Fatalf("a claim for claude's run: %v", err)
+	}
+	if h, ok := Read(other); !ok || h.Parent.ProfileLease != "claude" {
+		t.Errorf("Read the claim = %+v, %v", h, ok)
+	}
+	claude.Release()
+	if _, ok := Read(other); ok {
+		t.Error("a claim outlived the shared run that took it")
+	}
+
+	codex.Release()
+	command.Release()
+	if held := Holders(path); len(held) != 0 {
+		t.Errorf("Holders after every run ended = %v", held)
+	}
+	whole, err := Acquire(path, Holder{PID: 47, Profile: "claude", Started: now})
+	if err != nil {
+		t.Fatalf("the whole replica once its profiles ended: %v", err)
+	}
+	if _, err := AcquireShared(path, Holder{PID: 48, Profile: "codex", Started: now}); !errors.Is(err, ErrRunning) || !strings.Contains(err.Error(), "pid 47") {
+		t.Errorf("a profile beside a run holding the replica whole = %v, want ErrRunning naming pid 47", err)
+	}
+	whole.Release()
+
+	// A live claim on the replica keeps every profile out.
+	runPath := LeasePath(dir, "app", "agent-3")
+	run, err := Acquire(runPath, Holder{PID: 49, Started: now})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer run.Release()
+	claimer := RunRef{Agent: "agent-3", PID: 49, Started: now}
+	if err := Claim(path, Holder{Parent: &claimer}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := AcquireShared(path, Holder{PID: 50, Profile: "codex", Started: now}); !errors.Is(err, ErrClaimed) {
+		t.Errorf("a profile on a claimed replica = %v, want ErrClaimed", err)
+	}
+	if err := Unclaim(path, &claimer); err != nil {
+		t.Fatal(err)
+	}
+
+	Forget(path)
+	for _, p := range []string{path, ProfileLeasePath(path, "claude"), profilesDir(path)} {
+		if _, err := os.Stat(p); !errors.Is(err, fs.ErrNotExist) {
+			t.Errorf("Forget left %s: %v", p, err)
+		}
 	}
 }

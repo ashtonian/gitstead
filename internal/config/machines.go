@@ -43,16 +43,17 @@ type Machine struct {
 // MachineWorkspaceDefaults sets workspace_defaults keys for one machine. A
 // nil pointer leaves the top-level value; env adds to it, name by name.
 type MachineWorkspaceDefaults struct {
-	Root      *string           `koanf:"root"       yaml:"root,omitempty"`
-	Isolation *string           `koanf:"isolation"  yaml:"isolation,omitempty"  validate:"omitempty,oneof=worktree clone reference-clone shared"`
-	Agents    *int              `koanf:"agents"     yaml:"agents,omitempty"     validate:"omitempty,min=1,max=64"`
-	MaxAgents *int              `koanf:"max_agents" yaml:"max_agents,omitempty" validate:"omitempty,min=0,max=64"`
-	AgentName *string           `koanf:"agent_name" yaml:"agent_name,omitempty"`
-	Branch    *string           `koanf:"branch"     yaml:"branch,omitempty"`
-	BaseRef   *string           `koanf:"base_ref"   yaml:"base_ref,omitempty"`
-	Agent     *string           `koanf:"agent"      yaml:"agent,omitempty"`
-	CacheRoot *string           `koanf:"cache_root" yaml:"cache_root,omitempty"`
-	Env       map[string]string `koanf:"env"        yaml:"env,omitempty"`
+	Root           *string           `koanf:"root"       yaml:"root,omitempty"`
+	Isolation      *string           `koanf:"isolation"  yaml:"isolation,omitempty"  validate:"omitempty,oneof=worktree clone reference-clone shared"`
+	Agents         *int              `koanf:"agents"     yaml:"agents,omitempty"     validate:"omitempty,min=1,max=64"`
+	MaxAgents      *int              `koanf:"max_agents" yaml:"max_agents,omitempty" validate:"omitempty,min=0,max=64"`
+	RunsPerReplica *string           `koanf:"runs_per_replica" yaml:"runs_per_replica,omitempty" validate:"omitempty,oneof=one one_per_profile"`
+	AgentName      *string           `koanf:"agent_name" yaml:"agent_name,omitempty"`
+	Branch         *string           `koanf:"branch"     yaml:"branch,omitempty"`
+	BaseRef        *string           `koanf:"base_ref"   yaml:"base_ref,omitempty"`
+	Agent          *string           `koanf:"agent"      yaml:"agent,omitempty"`
+	CacheRoot      *string           `koanf:"cache_root" yaml:"cache_root,omitempty"`
+	Env            map[string]string `koanf:"env"        yaml:"env,omitempty"`
 }
 
 // MachineBackup sets backup keys for one machine, any of BackupCfg's. A nil
@@ -216,6 +217,7 @@ func (d *MachineWorkspaceDefaults) over(base WorkspaceDefaults) WorkspaceDefault
 	}{
 		{d.Root, &base.Root}, {d.Isolation, &base.Isolation}, {d.AgentName, &base.AgentName},
 		{d.Branch, &base.Branch}, {d.BaseRef, &base.BaseRef}, {d.Agent, &base.Agent}, {d.CacheRoot, &base.CacheRoot},
+		{d.RunsPerReplica, &base.RunsPerReplica},
 	} {
 		if f.set != nil {
 			*f.to = *f.set
@@ -270,6 +272,7 @@ func (w Workspace) over(base Workspace) Workspace {
 	}{
 		{w.Root, &base.Root}, {w.Isolation, &base.Isolation}, {w.AgentName, &base.AgentName},
 		{w.Branch, &base.Branch}, {w.BaseRef, &base.BaseRef}, {w.Agent, &base.Agent},
+		{w.RunsPerReplica, &base.RunsPerReplica},
 	} {
 		if f.set != "" {
 			*f.to = f.set
@@ -299,6 +302,17 @@ func (w Workspace) over(base Workspace) Workspace {
 
 // over returns base with every key f sets replaced.
 func (f Fleet) over(base Fleet) Fleet {
+	// Groups, or workspaces, are the fleet's parts: a machine giving one
+	// drops the other the fleet had. Giving both is validation's to refuse.
+	switch {
+	case len(f.Groups) > 0 && len(f.Workspaces) == 0:
+		base.Workspaces, base.Agent, base.Launcher = nil, "", ""
+	case len(f.Workspaces) > 0 && len(f.Groups) == 0:
+		base.Groups = nil
+	}
+	if len(f.Groups) > 0 {
+		base.Groups = f.Groups
+	}
 	if len(f.Workspaces) > 0 {
 		base.Workspaces = f.Workspaces
 	}

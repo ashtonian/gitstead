@@ -40,11 +40,20 @@ type launchFlags struct {
 	Print    bool   `help:"Print what the launcher would do (tmux commands, iTerm's AppleScript, else the plan) instead of doing it."`
 }
 
-// FleetOpenCmd opens a fleet.
+// FleetOpenCmd opens a fleet: each of its groups with its own launcher.
 type FleetOpenCmd struct {
 	Name     string `arg:"" help:"Fleet name." predictor:"fleet"`
+	Group    string `help:"Open only this group of the fleet."`
 	NoEnsure bool   `name:"no-ensure" help:"Don't make the fleet's missing workspaces and copies first."`
 	launchFlags
+}
+
+// opening is one part of a fleet being opened: its plan, and the launcher
+// that opens it.
+type opening struct {
+	group    string
+	plan     launch.Plan
+	launcher launch.Launcher
 }
 
 func (c *FleetOpenCmd) Run(ctx *Context) error {
@@ -60,40 +69,52 @@ func (c *FleetOpenCmd) Run(ctx *Context) error {
 	if f == nil {
 		return fmt.Errorf("no fleet %q in config", c.Name)
 	}
-	var plan launch.Plan
-	if f.Host != "" {
-		if plan, err = launch.RemotePlan(ctx.GoCtx(), f.Host, f.RemoteCommand, c.Name, c.planArgs(f)...); err != nil {
+	parts, err := fleetParts(f, c.Group)
+	if err != nil {
+		return err
+	}
+	if f.Host == "" && !c.NoEnsure && !c.Print {
+		var names []string
+		for _, part := range parts {
+			names = append(names, part.Workspaces...)
+		}
+		if err := ensureFleet(ctx, cfg, st, names); err != nil {
 			return err
 		}
-	} else {
-		if !c.NoEnsure && !c.Print {
-			if err := ensureFleet(ctx, cfg, st, f.Workspaces); err != nil {
-				return err
-			}
-		}
-		if plan, err = fleetPlan(ctx, cfg, st, c.Name, f.Workspaces, c.agent(f), c.Cmd, c.Fresh); err != nil {
+	}
+	var openings []opening
+	for _, part := range parts {
+		plan, err := c.plan(ctx, cfg, st, f, part)
+		if err != nil {
 			return err
 		}
+		l, err := launch.New(orDefault(c.Launcher, part.Launcher), cfg.Launchers, launch.ProcessEnv(confirm))
+		if err != nil {
+			return err
+		}
+		openings = append(openings, opening{group: part.Name, plan: plan, launcher: l})
 	}
-	launcher := c.Launcher
-	if launcher == "" {
-		launcher = f.Launcher
+	if c.Print {
+		return printOpenings(ctx, openings)
 	}
-	return openPlan(ctx, cfg, st, plan, launcher, c.launchFlags)
+	return c.open(ctx, cfg, st, f, openings)
 }
 
-func (c *FleetOpenCmd) agent(f *config.Fleet) string {
-	if c.Agent != "" {
-		return c.Agent
+// plan is the launch plan of part of fleet f: made here, or by gitstead on
+// the fleet's host.
+func (c *FleetOpenCmd) plan(ctx *Context, cfg *config.Config, st *state.State, f *config.Fleet, part config.FleetGroup) (launch.Plan, error) {
+	agent := orDefault(c.Agent, part.Agent)
+	if f.Host == "" {
+		plan, err := fleetPlan(ctx, cfg, st, f.PlanName(part), part.Workspaces, agent, c.Cmd, c.Fresh)
+		return plan, err
 	}
-	return f.Agent
-}
-
-// planArgs pass the flags that shape the plan to the host's gitstead.
-func (c *FleetOpenCmd) planArgs(f *config.Fleet) []string {
+	// The flags that shape the plan, for the host's gitstead.
 	var args []string
-	if a := c.agent(f); a != "" {
-		args = append(args, "--agent", a)
+	if part.Name != "" {
+		args = append(args, "--group", part.Name)
+	}
+	if agent != "" {
+		args = append(args, "--agent", agent)
 	}
 	if c.Cmd != "" {
 		args = append(args, "--cmd", c.Cmd)
@@ -101,7 +122,102 @@ func (c *FleetOpenCmd) planArgs(f *config.Fleet) []string {
 	if c.Fresh {
 		args = append(args, "--fresh")
 	}
-	return args
+	plan, err := launch.RemotePlan(ctx.GoCtx(), f.Host, f.RemoteCommand, f.Name, args...)
+	return plan, err
+}
+
+// open opens each part. A tmux launcher attaching takes over this terminal,
+// so the parts tmux opens go last, and only the last of them attaches.
+func (c *FleetOpenCmd) open(ctx *Context, cfg *config.Config, st *state.State, f *config.Fleet, openings []opening) error {
+	isTmux := func(o opening) bool {
+		_, ok := o.launcher.(*launch.Tmux)
+		return ok
+	}
+	ordered := slices.Concat(
+		slices.DeleteFunc(slices.Clone(openings), isTmux),
+		slices.DeleteFunc(slices.Clone(openings), func(o opening) bool { return !isTmux(o) }),
+	)
+	lastTmux := -1
+	for i, o := range ordered {
+		if isTmux(o) {
+			lastTmux = i
+		}
+	}
+	doc := openedJSON{Fleet: f.Name}
+	var errs []error
+	for i, o := range ordered {
+		// An attach replaces gitstead, so only the last tmux part attaches,
+		// and only when every part before it opened: an error is never
+		// lost behind it.
+		attach := i == lastTmux && len(errs) == 0
+		flags := c.launchFlags
+		if isTmux(o) && !attach {
+			flags.NoAttach = true
+		}
+		opened, err := openPlan(ctx, cfg, st, o.plan, o.launcher, flags)
+		if err != nil {
+			err = fmt.Errorf("opening %s with %s: %w", o.plan.Fleet, o.launcher.Name(), err)
+			errs = append(errs, err)
+			continue
+		}
+		opened.Group = o.group
+		doc.Agents += opened.Agents
+		doc.Groups = append(doc.Groups, opened)
+	}
+	if len(f.Groups) == 0 && len(doc.Groups) == 1 {
+		doc.Launcher, doc.Groups = doc.Groups[0].Launcher, nil
+	}
+	return ctx.finish(doc, errors.Join(errs...))
+}
+
+// fleetParts are the parts of f to open or plan: every one, or the group
+// named group.
+func fleetParts(f *config.Fleet, group string) ([]config.FleetGroup, error) {
+	parts := f.Parts()
+	if group == "" {
+		return parts, nil
+	}
+	i := slices.IndexFunc(parts, func(p config.FleetGroup) bool { return p.Name == group })
+	if i < 0 {
+		var names []string
+		for _, p := range parts {
+			if p.Name != "" {
+				names = append(names, p.Name)
+			}
+		}
+		if len(names) == 0 {
+			return nil, fmt.Errorf("fleet %q has no groups", f.Name)
+		}
+		return nil, fmt.Errorf("fleet %q has no group %q; its groups are %s", f.Name, group, strings.Join(names, ", "))
+	}
+	return parts[i : i+1], nil
+}
+
+// printOpenings prints what each part's launcher would do, or under --json
+// the plans: the one plan of a fleet of one group, else a list.
+func printOpenings(ctx *Context, openings []opening) error {
+	if ctx.JSON {
+		if len(openings) == 1 {
+			return ctx.Emit(openings[0].plan)
+		}
+		plans := make([]launch.Plan, len(openings))
+		for i, o := range openings {
+			plans[i] = o.plan
+		}
+		return ctx.Emit(plans)
+	}
+	for i, o := range openings {
+		if len(openings) > 1 {
+			if i > 0 {
+				fmt.Println()
+			}
+			fmt.Printf("# %s, with %s\n", o.plan.Fleet, o.launcher.Name())
+		}
+		if err := printLaunch(o.launcher, o.plan); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // ensureFleet makes what is missing of the fleet's workspaces declared in
@@ -188,20 +304,37 @@ func selfInvocation(ctx *Context) (launch.Invocation, error) {
 	return launch.Invocation{Bin: bin, Config: abs(ctx.Config), State: abs(ctx.State)}, nil
 }
 
-// openPlan opens plan with the named launcher and records what it left.
-func openPlan(ctx *Context, cfg *config.Config, st *state.State, plan launch.Plan, name string, flags launchFlags) error {
-	if plan.Agents() == 0 {
-		return errors.New("nothing to open: the workspaces have no agents")
-	}
-	l, err := launch.New(name, cfg.Launchers, launch.ProcessEnv(confirm))
-	if err != nil {
-		return err
-	}
-	if flags.Print {
-		if ctx.JSON {
-			return ctx.Emit(plan)
+// openedJSON is what opening a fleet, or a part of one, did.
+type openedJSON struct {
+	Fleet    string `json:"fleet"`
+	Group    string `json:"group,omitempty"`
+	Launcher string `json:"launcher,omitempty"`
+	Agents   int    `json:"agents"`
+	// Groups are what opening each group of a fleet of several did.
+	Groups []openedJSON `json:"groups,omitempty"`
+}
+
+// projectsInUse are the Muxy projects the last open of every fleet but
+// fleet recorded -- another fleet's, or another group's of the same one.
+func projectsInUse(st *state.State, fleet string) map[string]bool {
+	inUse := map[string]bool{}
+	for name, fs := range st.Fleets {
+		if name == fleet {
+			continue
 		}
-		return printLaunch(l, plan)
+		for _, id := range fs.MuxyProjects {
+			inUse[id] = true
+		}
+	}
+	return inUse
+}
+
+// openPlan opens plan with launcher l and records what it left. A tmux
+// launcher that attaches replaces this process, so nothing after it runs.
+func openPlan(ctx *Context, cfg *config.Config, st *state.State, plan launch.Plan, l launch.Launcher, flags launchFlags) (openedJSON, error) {
+	opened := openedJSON{Fleet: plan.Fleet, Launcher: l.Name(), Agents: plan.Agents()}
+	if plan.Agents() == 0 {
+		return opened, errors.New("nothing to open: the workspaces have no agents")
 	}
 	var muxy *launch.Muxy
 	switch l := l.(type) {
@@ -212,6 +345,7 @@ func openPlan(ctx *Context, cfg *config.Config, st *state.State, plan launch.Pla
 		if fs := st.Fleets[plan.Fleet]; fs != nil {
 			l.Recorded = fs.MuxyProjects
 		}
+		l.InUse = projectsInUse(st, plan.Fleet)
 		muxy = l
 	}
 	// A tmux attach replaces this process, so record before opening.
@@ -228,22 +362,21 @@ func openPlan(ctx *Context, cfg *config.Config, st *state.State, plan launch.Pla
 		})
 	}
 	logEvent(ctx, "fleet_open", plan.Fleet, l.Name())
-	opened := func(err error) error {
-		return ctx.finish(map[string]any{"fleet": plan.Fleet, "launcher": l.Name(), "agents": plan.Agents()}, err)
-	}
 	if muxy == nil {
 		if err := record(); err != nil {
-			return err
+			return opened, err
 		}
-		return opened(l.Open(ctx.GoCtx(), plan))
+		err := l.Open(ctx.GoCtx(), plan)
+		return opened, err
 	}
 	if err := l.Open(ctx.GoCtx(), plan); err != nil {
 		if len(muxy.Projects) > 0 {
 			_ = record()
 		}
-		return err
+		return opened, err
 	}
-	return opened(record())
+	err := record()
+	return opened, err
 }
 
 // printLaunch prints what the launcher would do.
@@ -261,10 +394,13 @@ func printLaunch(l launch.Launcher, plan launch.Plan) error {
 	return printIndentedJSON(plan)
 }
 
-// FleetPlanCmd prints a fleet's launch plan.
+// FleetPlanCmd prints a fleet's launch plans: one per group. Under --json
+// it prints one plan, what a launcher plugin or a fleet on another host
+// reads: a fleet of several groups names one with --group.
 type FleetPlanCmd struct {
 	Name  string `arg:"" help:"Fleet name." predictor:"fleet"`
-	Agent string `help:"Agent profile every agent runs (default: each workspace's)."`
+	Group string `help:"Plan only this group of the fleet; under --json, required for a fleet of several."`
+	Agent string `help:"Agent profile every agent runs (default: each group's, else each workspace's)."`
 	Cmd   string `help:"A command every agent's terminal runs instead of an agent profile."`
 	Fresh bool   `help:"Start every agent afresh."`
 }
@@ -282,22 +418,34 @@ func (c *FleetPlanCmd) Run(ctx *Context) error {
 	if f == nil {
 		return fmt.Errorf("no fleet %q in config", c.Name)
 	}
-	agent := c.Agent
-	if agent == "" {
-		agent = f.Agent
-	}
-	plan, err := fleetPlan(ctx, cfg, st, c.Name, f.Workspaces, agent, c.Cmd, c.Fresh)
+	parts, err := fleetParts(f, c.Group)
 	if err != nil {
 		return err
 	}
-	if ctx.JSON {
-		return ctx.Emit(plan)
+	if ctx.JSON && len(parts) > 1 {
+		return fmt.Errorf("fleet %q has %d groups: --json plans one, named with --group", c.Name, len(parts))
 	}
 	tw := tabwriter.NewWriter(os.Stdout, 0, 0, 2, ' ', 0)
+	grouped := len(f.Groups) > 0
+	if grouped {
+		fmt.Fprint(tw, "GROUP\t")
+	}
 	fmt.Fprintln(tw, "WORKSPACE\tAGENT\tSTATE\tPROFILE\tDIR")
-	for _, ws := range plan.Workspaces {
-		for _, a := range ws.Agents {
-			fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\n", ws.Name, a.Name, a.State, dashIfEmpty(a.Profile), tildify(a.Dir))
+	for _, part := range parts {
+		plan, err := fleetPlan(ctx, cfg, st, f.PlanName(part), part.Workspaces, orDefault(c.Agent, part.Agent), c.Cmd, c.Fresh)
+		if err != nil {
+			return err
+		}
+		if ctx.JSON {
+			return ctx.Emit(plan)
+		}
+		for _, ws := range plan.Workspaces {
+			for _, a := range ws.Agents {
+				if grouped {
+					fmt.Fprintf(tw, "%s\t", part.Name)
+				}
+				fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\n", ws.Name, a.Name, a.State, dashIfEmpty(a.Profile), tildify(a.Dir))
+			}
 		}
 	}
 	return tw.Flush()
@@ -315,67 +463,98 @@ func (c *FleetListCmd) Run(ctx *Context) error {
 	if err != nil {
 		return err
 	}
-	// A fleet, as fleet ls --json lists it.
-	type listed struct {
-		Name       string    `json:"name"`
-		Workspaces []string  `json:"workspaces"`
-		Launcher   string    `json:"launcher"`
-		Host       string    `json:"host,omitempty"`
-		Running    int       `json:"running"`
-		Agents     int       `json:"agents"`
-		Opened     time.Time `json:"opened,omitzero"`
-		OpenedWith string    `json:"opened_with,omitempty"`
+	doc := []fleetListJSON{}
+	for i := range cfg.Fleets {
+		doc = append(doc, listFleet(cfg, st, &cfg.Fleets[i]))
 	}
 	if ctx.JSON {
-		doc := []listed{}
-		for _, f := range cfg.Fleets {
-			l := listed{Name: f.Name, Workspaces: f.Workspaces, Launcher: orDefault(f.Launcher, cfg.Launchers.Default), Host: f.Host}
-			for _, name := range f.Workspaces {
-				for _, ar := range agentRuns(st, name) {
-					l.Agents++
-					if ar.state == workspace.AgentRunning || ar.state == workspace.AgentStopping {
-						l.Running++
-					}
-				}
-			}
-			if fs := st.Fleets[f.Name]; fs != nil {
-				l.Opened, l.OpenedWith = fs.Opened, fs.Launcher
-			}
-			doc = append(doc, l)
-		}
 		return ctx.Emit(doc)
 	}
-	if len(cfg.Fleets) == 0 {
+	if len(doc) == 0 {
 		fmt.Println("No fleets. Declare one under fleets: in config.")
 		return nil
 	}
 	tw := tabwriter.NewWriter(os.Stdout, 0, 0, 2, ' ', 0)
 	fmt.Fprintln(tw, "FLEET\tWORKSPACES\tLAUNCHER\tHOST\tRUNNING\tLAST OPENED")
-	for _, f := range cfg.Fleets {
-		launcher := f.Launcher
-		if launcher == "" {
-			launcher = cfg.Launchers.Default
-		}
+	for _, l := range doc {
 		running := "-"
-		if f.Host == "" {
-			n, total := 0, 0
-			for _, name := range f.Workspaces {
-				for _, ar := range agentRuns(st, name) {
-					total++
-					if ar.state == workspace.AgentRunning || ar.state == workspace.AgentStopping {
-						n++
-					}
-				}
-			}
-			running = fmt.Sprintf("%d/%d", n, total)
+		if l.Host == "" {
+			running = fmt.Sprintf("%d/%d", l.Running, l.Agents)
 		}
 		opened := "-"
-		if fs := st.Fleets[f.Name]; fs != nil {
-			opened = fs.Opened.Local().Format(time.DateTime) + " (" + fs.Launcher + ")"
+		if !l.Opened.IsZero() {
+			opened = l.Opened.Local().Format(time.DateTime) + " (" + l.OpenedWith + ")"
 		}
-		fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\t%s\n", f.Name, strings.Join(f.Workspaces, ","), launcher, dashIfEmpty(f.Host), running, opened)
+		launchers := l.Launcher
+		if len(l.Groups) > 0 {
+			var each []string
+			for _, g := range l.Groups {
+				each = append(each, g.Name+":"+g.Launcher)
+			}
+			launchers = strings.Join(each, ",")
+		}
+		fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\t%s\n", l.Name, strings.Join(l.Workspaces, ","), launchers, dashIfEmpty(l.Host), running, opened)
 	}
 	return tw.Flush()
+}
+
+// fleetListJSON is a fleet as fleet ls lists it.
+type fleetListJSON struct {
+	Name string `json:"name"`
+	// Workspaces are every group's, each once.
+	Workspaces []string `json:"workspaces"`
+	// Launcher is a fleet of one group's; a fleet of groups has one in each.
+	Launcher string           `json:"launcher,omitempty"`
+	Groups   []fleetGroupJSON `json:"groups,omitempty"`
+	Host     string           `json:"host,omitempty"`
+	Running  int              `json:"running"`
+	Agents   int              `json:"agents"`
+	// Opened is when a part of it was last opened, and OpenedWith with
+	// what launcher.
+	Opened     time.Time `json:"opened,omitzero"`
+	OpenedWith string    `json:"opened_with,omitempty"`
+}
+
+// fleetGroupJSON is a group of a fleet, as fleet ls lists it.
+type fleetGroupJSON struct {
+	Name       string    `json:"name"`
+	Workspaces []string  `json:"workspaces"`
+	Agent      string    `json:"agent,omitempty"`
+	Launcher   string    `json:"launcher"`
+	Opened     time.Time `json:"opened,omitzero"`
+}
+
+// listFleet is what fleet ls says of f.
+func listFleet(cfg *config.Config, st *state.State, f *config.Fleet) fleetListJSON {
+	l := fleetListJSON{Name: f.Name, Workspaces: f.AllWorkspaces(), Host: f.Host}
+	for _, part := range f.Parts() {
+		launcher := orDefault(part.Launcher, cfg.Launchers.Default)
+		fs := st.Fleets[f.PlanName(part)]
+		if fs != nil && fs.Opened.After(l.Opened) {
+			l.Opened, l.OpenedWith = fs.Opened, fs.Launcher
+		}
+		if part.Name == "" {
+			l.Launcher = launcher
+			continue
+		}
+		g := fleetGroupJSON{Name: part.Name, Workspaces: part.Workspaces, Agent: part.Agent, Launcher: launcher}
+		if fs != nil {
+			g.Opened = fs.Opened
+		}
+		l.Groups = append(l.Groups, g)
+	}
+	if f.Host != "" {
+		return l
+	}
+	for _, name := range l.Workspaces {
+		for _, ar := range agentRuns(st, name) {
+			l.Agents++
+			if ar.state == workspace.AgentRunning || ar.state == workspace.AgentStopping {
+				l.Running++
+			}
+		}
+	}
+	return l
 }
 
 // FleetStatusCmd shows a fleet's agents and copies.
@@ -399,7 +578,7 @@ func (c *FleetStatusCmd) Run(ctx *Context) error {
 		// Each workspace's copies, by workspace.
 		doc := map[string][]copyStatusJSON{}
 		var errs []error
-		for _, name := range f.Workspaces {
+		for _, name := range f.AllWorkspaces() {
 			spec, st, err := operationalSpec(ctx, name)
 			if err != nil {
 				errs = append(errs, err)
@@ -411,7 +590,7 @@ func (c *FleetStatusCmd) Run(ctx *Context) error {
 		}
 		return ctx.finish(doc, errors.Join(errs...))
 	}
-	for i, name := range f.Workspaces {
+	for i, name := range f.AllWorkspaces() {
 		if i > 0 {
 			fmt.Println()
 		}
@@ -452,8 +631,8 @@ func (c *FleetStopCmd) Run(ctx *Context) error {
 	}
 	doc := []stopJSON{}
 	var errs []error
-	for _, name := range f.Workspaces {
-		stopped, err := stopAgents(ctx, cfg, st, name, "", c.Timeout, c.Kill)
+	for _, name := range f.AllWorkspaces() {
+		stopped, err := stopAgents(ctx, cfg, st, name, "", "", c.Timeout, c.Kill)
 		doc = append(doc, stopped...)
 		if err != nil {
 			errs = append(errs, fmt.Errorf("%s: %w", name, err))

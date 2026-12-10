@@ -113,8 +113,8 @@ func Retire(ctx context.Context, spec *Spec, ws *state.WorkspaceState, agent str
 	return out
 }
 
-// takeLease claims the agent's lease for a retirement, stopping its run
-// first when opts allow.
+// takeLease takes the agent's replica whole for a retirement, stopping its
+// runs first when opts allow.
 func takeLease(opts RetireOptions, workspace, agent string) (*agents.Lease, error) {
 	if opts.StateDir == "" {
 		return nil, nil
@@ -128,7 +128,7 @@ func takeLease(opts RetireOptions, workspace, agent string) (*agents.Lease, erro
 	if !opts.Stop {
 		return nil, fmt.Errorf("%s/%s is running; stop it first (gitstead ws stop %s %s), or retire with --stop", workspace, agent, workspace, agent)
 	}
-	ended, err := agents.Stop(path, opts.StopTimeout, false)
+	ended, err := agents.StopAll(path, opts.StopTimeout, false)
 	if err != nil {
 		return nil, err
 	}

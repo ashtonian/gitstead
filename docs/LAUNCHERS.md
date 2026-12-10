@@ -2,7 +2,8 @@
 
 [Documentation](README.md) · [Quick start](../README.md#quick-start)
 
-A *fleet* opens several workspaces' agents side by side with one launcher:
+A *fleet* opens several workspaces' agents side by side, with one launcher
+or, in groups, with several:
 
 ```yaml
 fleets:
@@ -31,12 +32,47 @@ test signature is made first, and nothing opens if it fails: an agent that
 can't sign headless would stall on its first commit. `ws run` makes the same
 check for its agent's copies (`--no-check` skips it, with the copy checks).
 
+**Several launchers in one fleet.** A fleet of `groups` opens each group with
+its own launcher and profile. The same workspace can be in several groups;
+where its profiles share replicas (`runs_per_replica: one_per_profile`, see
+[Several profiles in one replica](WORKSPACES.md#several-profiles-in-one-replica)),
+each group's agents run beside the others' in the same replicas:
+
+```yaml
+fleets:
+  - name: everything
+    groups:
+      - {workspaces: [home, app, platform], agent: claude, launcher: tmux}
+      - {workspaces: [notes, app, platform], agent: codex, launcher: muxy}
+```
+
+`fleet open everything` opens every group; `--group codex` opens one, and
+`--agent` and `--launcher` apply to each group opened. A group goes by its
+`name`, else its `agent`, else its `launcher`; its tmux session, Muxy
+projects and record go by `<fleet>-<group>` (`everything-claude`), so the
+groups' names must differ. The groups tmux opens go last, and only the last
+of them attaches, since attaching takes over the terminal; when a group before
+it failed, none attaches, so the failure is reported (`tmux attach -t
+<session>` then attaches). `fleet plan` lists
+every group's agents, and under `--json` plans the one `--group` names, which
+a fleet of several groups needs. `fleet status`, `fleet stop` and `fleet ls`
+cover every group's workspaces; `fleet ls --json` lists the groups (`name`,
+`workspaces`, `agent`, `launcher`, `opened`) under `groups` in place of the
+fleet's `launcher`. Two groups that open one workspace in Muxy share its
+project, and `prune_projects` keeps a project any fleet or group still
+records; under `open: state` only the first fills its tabs, since that mode
+adds tabs only to a project with none, so such a fleet wants
+`launchers.muxy.open: sessions` or `layout`. `workspaces`, `agent` and `launcher` beside
+`groups` are an error: the fleet is one group or several.
+
 **Workspaces on another machine.** With `host:` set, `fleet open` asks gitstead
 on that machine for the launch plan (`ssh <host> gitstead fleet plan <name>
---json`; `remote_command:` if gitstead needs another path or flags there), and
+--json`, with `--group` for each group; `remote_command:` if gitstead needs
+another path or flags there), and
 opens it here: tmux runs on the host through ssh, iTerm types `ssh -t <host>
 …` into each split, and Muxy talks to the Muxy server on the host. The host
-needs this gitstead and the same workspaces. `fleet status` and `fleet stop` run
+needs this gitstead, the same fleet -- its groups too -- and the same
+workspaces. `fleet status` and `fleet stop` run
 there too.
 
 ## Launchers

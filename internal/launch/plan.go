@@ -45,8 +45,9 @@ type Agent struct {
 	// Command is the shell command line the terminal runs: `gitstead ws run`
 	// for the agent, which checks its copies, runs it and leaves a shell.
 	Command string `json:"command"`
-	// State is the agent's lifecycle state when the plan was made; a
-	// running agent's terminal shows that it is already running elsewhere.
+	// State is the agent's lifecycle state when the plan was made -- for
+	// the plan's profile, where profiles share replicas; a running agent's
+	// terminal shows that it is already running elsewhere.
 	State string `json:"state"`
 }
 
@@ -121,10 +122,16 @@ func Build(cfg *config.Config, st *state.State, req Request) (Plan, error) {
 			if err != nil {
 				return Plan{}, err
 			}
+			// Where profiles share replicas, another profile's run leaves
+			// room for this one's.
+			agentState := workspace.AgentState(st.Dir(), name, r)
+			if spec.ProfilesShare {
+				agentState = workspace.ProfileState(st.Dir(), name, r, profile)
+			}
 			pw.Agents = append(pw.Agents, Agent{
 				Name: r.Agent, Dir: r.Path, Title: title, Profile: profile,
 				Command: req.Self.Command(runArgs(cfg, name, r.Agent, req, profile)...),
-				State:   workspace.AgentState(st.Dir(), name, r),
+				State:   agentState,
 			})
 		}
 		p.Workspaces = append(p.Workspaces, pw)

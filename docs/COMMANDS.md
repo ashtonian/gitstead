@@ -30,7 +30,7 @@
 | `gitstead config` | Print resolved config: the config file and its [fragments](CONFIGURATION.md#config-fragments) merged, this machine's `machines:` section laid over the rest, headed by the files read, in merge order, and which section applied, with its aliases (`--json`: `files`). `--validate`, `--edit` (the config file, never a fragment), `--path`, `--for-repo <key>`, `--redact`; `--machine <name>` previews another machine's. |
 | `gitstead report` / `log` | Summarize / list recent activity (clones, backups, syncs…) from the operation log. `--since`, `-n`. |
 | `gitstead workspace` (`ws`, `wg`) | Manage workspaces: repos × agents, each agent in a copy of its own. See [Workspaces](WORKSPACES.md#workspaces). |
-| `gitstead fleet` | Open several workspaces' agents side by side with tmux, iTerm, Muxy or a plugin; `open`, `plan`, `ls`, `status`, `stop`. See [Fleets](LAUNCHERS.md#fleets-and-launchers). |
+| `gitstead fleet` | Open several workspaces' agents side by side with tmux, iTerm, Muxy or a plugin, or in groups, each with its own launcher and profile; `open`, `plan`, `ls`, `status`, `stop`. See [Fleets](LAUNCHERS.md#fleets-and-launchers). |
 | `gitstead mirror` | Make or update full mirrors of repos' upstreams now; `sync` does it every `mirror.interval`. `--repos`/`--tag`/`--set`, `--force`. See [Mirrors](BACKUPS.md#mirrors-surviving-the-host). |
 | `gitstead hooks post-clone\|post-create` | Run repos' `post_clone` or a workspace's `post_create` hooks again, output on the terminal. See [Hooks](CONFIGURATION.md#hooks). |
 | `gitstead accounts ls\|gitconfig` | List accounts and their folders; make each account's identity your git's own under its folders with `includeIf` (`--write`, `--install`). See [Accounts](AUTHENTICATION.md#accounts). |
@@ -70,7 +70,8 @@ one object of its steps' documents. Commands that would ask first (`remove`,
 or only change your shell -- `ws run`, `open`, `shell-init`, `config --edit`,
 `ws create --open`, interactive `setup` -- refuse `--json`; `ws open` and
 `fleet open` under `--json` open without attaching tmux and print what they
-opened (`--print --json` prints the launch plan). A fleet on another host
+opened, each group's for a fleet of groups (`--print --json` prints the
+launch plan, or a list of them). A fleet on another host
 passes `--json` there and its document through. `setup` includes the schedule
 it installed as `schedule`.
 

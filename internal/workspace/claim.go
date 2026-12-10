@@ -63,8 +63,9 @@ func (p *Picked) Release() {
 }
 
 // Pick takes a replica of spec for holder, a run or a subagent's claim:
-// the first, in name order, that no run or claim holds, that isn't being
-// retired and that is vacant (see Vacant), else the first name spec can
+// the first, in name order, that no run or claim holds -- whole, or any
+// profile's run sharing it -- that isn't being retired and that is vacant
+// (see Vacant), else the first name spec can
 // claim that has no replica yet. It returns a *NoneFreeError when there is
 // neither. ws is the workspace as recorded, stateDir where leases are.
 //
@@ -73,17 +74,19 @@ func (p *Picked) Release() {
 // is taken before the replica is checked again, so two claims never take
 // the same one and work begun without a lease still counts. A new name's
 // copies may come with its last agent's branch (a worktree's stays in its
-// repo); the claimer checks the replica it makes with Vacant too.
+// repo); the claimer checks the replica it makes with Vacant too. What Pick
+// takes it holds whole, whatever runs_per_replica says: it starts the
+// replica afresh.
 func Pick(ctx context.Context, spec *Spec, ws *state.WorkspaceState, stateDir string, holder agents.Holder) (*Picked, error) {
 	none := &NoneFreeError{Workspace: spec.Name, Max: len(spec.Claimable)}
 	for _, r := range spec.Replicas {
 		path := agents.LeasePath(stateDir, spec.Name, r.Agent)
-		h, held := agents.Read(path)
+		held := agents.Holders(path)
 		switch {
-		case held && h.Claim():
+		case len(held) > 0 && held[0].Claim():
 			none.Claimed = append(none.Claimed, r.Agent)
 			continue
-		case held:
+		case len(held) > 0:
 			none.Running = append(none.Running, r.Agent)
 			continue
 		case retiring(ws, r.Agent):

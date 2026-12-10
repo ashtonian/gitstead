@@ -408,7 +408,8 @@ func (f *fakeMuxy) find(words ...string) [][]string {
 func TestMuxy_LayoutsSessionsAndPruning(t *testing.T) {
 	fake := &fakeMuxy{projects: map[string]string{}}
 	var out bytes.Buffer
-	m := &Muxy{Opts: launchers().Muxy, cli: fake.cli, Env: Env{Stdout: &out}, Recorded: map[string]string{"gone": "p9"}}
+	m := &Muxy{Opts: launchers().Muxy, cli: fake.cli, Env: Env{Stdout: &out},
+		Recorded: map[string]string{"gone": "p9", "elsewhere": "p8"}, InUse: map[string]bool{"p8": true}}
 	m.Opts.Host, m.Opts.PruneProjects = "me@buildbox", true
 
 	err := m.Open(context.Background(), testPlan())
@@ -429,6 +430,10 @@ func TestMuxy_LayoutsSessionsAndPruning(t *testing.T) {
 	got = fake.find("project delete p9 --yes")
 	if len(got) != 1 {
 		t.Error("a project for a workspace no longer in the fleet wasn't pruned")
+	}
+	got = fake.find("project delete p8")
+	if len(got) != 0 {
+		t.Error("a project another fleet uses was pruned")
 	}
 	writes := fake.find("exec p1 -- /bin/sh -c")
 	if len(writes) != 1 {

@@ -8,8 +8,10 @@ import (
 	"os"
 	"os/exec"
 	"os/signal"
+	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"syscall"
 	"time"
 
@@ -137,6 +139,26 @@ func Stop(path string, timeout time.Duration, kill bool) (bool, error) {
 		_ = syscall.Kill(pid, syscall.SIGKILL)
 	}
 	return Wait(path, 5*time.Second, poll), nil
+}
+
+// StopAll ends every run holding the replica whose lease is at path -- the
+// one holding it whole, or each profile's run sharing it -- at once, as
+// Stop ends one. It reports whether they all ended.
+func StopAll(path string, timeout time.Duration, kill bool) (bool, error) {
+	held := Holders(path)
+	ended := make([]bool, len(held))
+	errs := make([]error, len(held))
+	var wg sync.WaitGroup
+	for i, h := range held {
+		wg.Go(func() {
+			ended[i], errs[i] = Stop(LeaseOf(path, h), timeout, kill)
+		})
+	}
+	wg.Wait()
+	if err := errors.Join(errs...); err != nil {
+		return false, err
+	}
+	return !slices.Contains(ended, false), nil
 }
 
 // Descendants lists the processes descended from pid, deepest first, from

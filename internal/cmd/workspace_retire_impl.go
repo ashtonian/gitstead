@@ -435,9 +435,9 @@ func lastURL(text string) string {
 	return ""
 }
 
-// agentsStop ends the agent's run, if it is running.
+// agentsStop ends the agent's runs, if it is running.
 func agentsStop(stateDir, workspace, agent string, timeout time.Duration) (bool, error) {
-	ended, err := agents.Stop(agents.LeasePath(stateDir, workspace, agent), timeout, false)
+	ended, err := agents.StopAll(agents.LeasePath(stateDir, workspace, agent), timeout, false)
 	if err == nil && !ended {
 		err = fmt.Errorf("%s/%s is still running after %s; gitstead ws stop --kill ends it", workspace, agent, timeout)
 	}

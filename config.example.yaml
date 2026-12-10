@@ -643,6 +643,10 @@ workspace_defaults:
   # `ws claim` (a subagent's) take a free one, else make the next up to this;
   # ws release and ws prune remove those with nothing in them. 0 = agents.
   max_agents: 0
+  # Runs a replica holds at once: one, of any profile; or one_per_profile,
+  # each profile's run beside the others' (claude and codex on one branch).
+  # A replica claimed for a run or a subagent is held whole either way.
+  runs_per_replica: one
   agent_name: "agent-{{.N}}"        # {{.N}}, {{.Workspace}}
   # A new copy's branch ({{.Workspace}}, {{.Agent}}, {{.N}}, {{.Repo}});
   # existing copies keep theirs.
@@ -702,6 +706,10 @@ fleets: []
   #   launcher: tmux                # tmux | iterm | muxy | auto | a plugin's name
   #   host: ""                      # SSH destination the workspaces live on;
   #   remote_command: gitstead       # gitstead there makes the plan
+  # - name: everything              # several launchers: a group each, instead
+  #   groups:                       # of workspaces, agent and launcher above
+  #     - {workspaces: [app, notes], agent: claude, launcher: tmux}
+  #     - {workspaces: [app], agent: codex, launcher: muxy}   # name: default agent, else launcher
 
 launchers:
   default: auto       # auto: tmux inside tmux, Muxy inside Muxy, iTerm inside iTerm, else tmux
