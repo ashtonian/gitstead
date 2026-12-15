@@ -182,7 +182,7 @@ jobs:
       # The e2e suite spins up a real Forgejo instance via testcontainers; the
       # runner has Docker available.
       - name: E2E (testcontainers/Forgejo)
-        run: cd e2e && go test -count=1 -timeout 15m ./...
+        run: cd e2e && go test -v -shuffle=on -count=1 -timeout 15m ./...
   vuln:
     needs: scope
     if: contains(needs.scope.outputs.jobs, '"vuln"')

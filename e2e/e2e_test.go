@@ -11,6 +11,7 @@ package e2e
 import (
 	"bytes"
 	"context"
+	"crypto/rand"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -32,10 +33,11 @@ import (
 
 // --- isolation ---
 
-// binHome is the home directory gitstead runs with in these tests, so its
-// caches and lock files never land in the real one. The test process keeps
-// its own HOME, where the Docker client finds its context.
-var binHome string
+// The suite keeps the compiled binary until all cases have finished.
+var binDir string
+
+// The first provider case starts the server. Local-only selections need no Docker.
+var forgejoServer func() (*forgejo.Container, error)
 
 // TestMain keeps git -- the tests' and gitstead's -- from the developer's git
 // config and from any repository the temporary directory sits inside.
@@ -45,7 +47,7 @@ func TestMain(m *testing.M) {
 		fmt.Fprintln(os.Stderr, err)
 		os.Exit(1)
 	}
-	binHome = home
+	binDir = home
 	ceilings := []string{os.TempDir()}
 	real, err := filepath.EvalSymlinks(os.TempDir())
 	matched := err == nil && real != os.TempDir()
@@ -55,21 +57,38 @@ func TestMain(m *testing.M) {
 	os.Setenv("GIT_CONFIG_GLOBAL", os.DevNull)
 	os.Setenv("GIT_CONFIG_NOSYSTEM", "1")
 	os.Setenv("GIT_CEILING_DIRECTORIES", strings.Join(ceilings, string(os.PathListSeparator)))
+	var server *forgejo.Container
+	forgejoServer = sync.OnceValues(func() (*forgejo.Container, error) {
+		ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
+		defer cancel()
+		var startErr error
+		server, startErr = forgejo.Run(ctx, "codeberg.org/forgejo/forgejo:11")
+		return server, startErr
+	})
 	code := m.Run()
+	if server != nil {
+		ctx, cancel := context.WithTimeout(context.Background(), 45*time.Second)
+		stopErr := server.Terminate(ctx)
+		cancel()
+		if stopErr != nil {
+			fmt.Fprintln(os.Stderr, "stopping Forgejo:", stopErr)
+			code = 1
+		}
+	}
 	os.RemoveAll(home)
 	os.Exit(code)
 }
 
-// binEnv is the environment gitstead runs with: this process's, with
-// binHome as its home, then extra.
-func binEnv(extra ...string) []string {
+// Keep each case's caches and locks under its own temporary directory.
+func (e *testEnv) binEnv(extra ...string) []string {
+	home := e.home
 	env := slices.DeleteFunc(os.Environ(), func(kv string) bool {
 		name, _, _ := strings.Cut(kv, "=")
 		del := name == "HOME" || strings.HasPrefix(name, "XDG_")
 		return del
 	})
-	env = append(env, "HOME="+binHome, "XDG_CACHE_HOME="+filepath.Join(binHome, ".cache"),
-		"XDG_CONFIG_HOME="+filepath.Join(binHome, ".config"), "XDG_DATA_HOME="+filepath.Join(binHome, ".local", "share"))
+	env = append(env, "HOME="+home, "XDG_CACHE_HOME="+filepath.Join(home, ".cache"),
+		"XDG_CONFIG_HOME="+filepath.Join(home, ".config"), "XDG_DATA_HOME="+filepath.Join(home, ".local", "share"))
 	env = append(env, extra...)
 	return env
 }
@@ -87,12 +106,7 @@ var (
 func gitsteadBin(t *testing.T) string {
 	t.Helper()
 	binOnce.Do(func() {
-		dir, err := os.MkdirTemp("", "gitstead-bin")
-		if err != nil {
-			binErr = err
-			return
-		}
-		binPath = filepath.Join(dir, "gitstead")
+		binPath = filepath.Join(binDir, "gitstead")
 		// -C .. builds the root module; the e2e module has no code dependency on it.
 		cmd := exec.Command("go", "build", "-C", "..", "-o", binPath, ".")
 		out, err := cmd.CombinedOutput()
@@ -108,11 +122,12 @@ func gitsteadBin(t *testing.T) string {
 
 // --- test environment ---
 
-// testEnv holds a running Forgejo instance and the paths gitstead writes to.
+// testEnv holds per-case paths and, for provider tests, a dedicated Forgejo account.
 type testEnv struct {
+	home       string
 	httpURL    string
-	adminUser  string
-	adminPass  string
+	username   string
+	password   string
 	bin        string
 	baseDir    string
 	stateFile  string
@@ -123,28 +138,29 @@ type testEnv struct {
 
 func setupTestEnv(t *testing.T) *testEnv {
 	t.Helper()
-	ctx := context.Background()
-
-	ctr, err := forgejo.Run(ctx, "codeberg.org/forgejo/forgejo:11")
+	ctr, err := forgejoServer()
 	if err != nil {
-		t.Fatalf("starting forgejo: %v", err)
+		t.Fatalf("starting Forgejo: %v", err)
 	}
-	t.Cleanup(func() { _ = ctr.Terminate(ctx) })
-
-	httpURL, err := ctr.ConnectionString(ctx)
+	url, err := ctr.ConnectionString(t.Context())
 	if err != nil {
 		t.Fatalf("getting connection string: %v", err)
 	}
-
-	tmp := t.TempDir()
-	env := &testEnv{
-		httpURL:    httpURL,
-		adminUser:  ctr.AdminUsername(),
-		adminPass:  ctr.AdminPassword(),
-		bin:        gitsteadBin(t),
-		baseDir:    filepath.Join(tmp, "repos"),
-		stateFile:  filepath.Join(tmp, "state.yaml"),
-		configFile: filepath.Join(tmp, "config.yaml"),
+	admin := testEnv{httpURL: url, username: ctr.AdminUsername(), password: ctr.AdminPassword()}
+	env := newLocalEnv(t)
+	env.httpURL = url
+	env.username = "case-" + strings.ToLower(rand.Text())
+	env.password = rand.Text()
+	user := map[string]any{
+		"username":             env.username,
+		"email":                env.username + "@example.com",
+		"password":             env.password,
+		"must_change_password": false,
+	}
+	resp := admin.api(t, "POST", "/api/v1/admin/users", user, "")
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusCreated {
+		t.Fatalf("creating test user: status %d", resp.StatusCode)
 	}
 	return env
 }
@@ -154,7 +170,7 @@ func setupTestEnv(t *testing.T) *testEnv {
 func (e *testEnv) run(t *testing.T, args ...string) (string, int) {
 	t.Helper()
 	cmd := exec.Command(e.bin, args...)
-	cmd.Env = binEnv(append([]string{"GITSTEAD_CONFIG=" + e.configFile, "GITSTEAD_STATE=" + e.stateFile}, e.extraEnv...)...)
+	cmd.Env = e.binEnv(append([]string{"GITSTEAD_CONFIG=" + e.configFile, "GITSTEAD_STATE=" + e.stateFile}, e.extraEnv...)...)
 	var buf bytes.Buffer
 	cmd.Stdout = &buf
 	cmd.Stderr = &buf
@@ -178,7 +194,7 @@ func (e *testEnv) run(t *testing.T, args ...string) (string, int) {
 func (e *testEnv) runJSON(t *testing.T, v any, args ...string) (stderr string, code int) {
 	t.Helper()
 	cmd := exec.Command(e.bin, append([]string{"--json"}, args...)...)
-	cmd.Env = binEnv(append([]string{"GITSTEAD_CONFIG=" + e.configFile, "GITSTEAD_STATE=" + e.stateFile}, e.extraEnv...)...)
+	cmd.Env = e.binEnv(append([]string{"GITSTEAD_CONFIG=" + e.configFile, "GITSTEAD_STATE=" + e.stateFile}, e.extraEnv...)...)
 	var out, errOut bytes.Buffer
 	cmd.Stdout, cmd.Stderr = &out, &errOut
 	err := cmd.Run()
@@ -224,16 +240,19 @@ func (e *testEnv) statusJSON(t *testing.T) map[string]map[string]any {
 func (e *testEnv) createToken(t *testing.T) string {
 	t.Helper()
 	body := map[string]any{
-		"name":   fmt.Sprintf("test-token-%d", time.Now().UnixNano()),
+		"name":   "test-token",
 		"scopes": []string{"all"},
 	}
-	resp := e.api(t, "POST", "/api/v1/users/"+e.adminUser+"/tokens", body, "")
+	resp := e.api(t, "POST", "/api/v1/users/"+e.username+"/tokens", body, "")
 	defer resp.Body.Close()
 	var result map[string]any
-	_ = json.NewDecoder(resp.Body).Decode(&result)
+	err := json.NewDecoder(resp.Body).Decode(&result)
+	if err != nil {
+		t.Fatalf("reading token response: %v", err)
+	}
 	token, ok := result["sha1"].(string)
 	if !ok {
-		t.Fatalf("no sha1 in token response: %v", result)
+		t.Fatalf("missing token in response with status %d", resp.StatusCode)
 	}
 	return token
 }
@@ -277,22 +296,29 @@ func (e *testEnv) setTopics(t *testing.T, token, owner, repo string, topics []st
 }
 
 // api issues a Forgejo API call. A non-empty token uses token auth; otherwise
-// admin basic auth.
+// the fixture account’s basic auth.
 func (e *testEnv) api(t *testing.T, method, path string, body any, token string) *http.Response {
 	t.Helper()
 	var r io.Reader
 	if body != nil {
-		b, _ := json.Marshal(body)
+		b, err := json.Marshal(body)
+		if err != nil {
+			t.Fatalf("encoding %s %s: %v", method, path, err)
+		}
 		r = bytes.NewReader(b)
 	}
-	req, _ := http.NewRequest(method, e.httpURL+path, r)
+	req, err := http.NewRequestWithContext(t.Context(), method, e.httpURL+path, r)
+	if err != nil {
+		t.Fatalf("creating %s %s request: %v", method, path, err)
+	}
 	req.Header.Set("Content-Type", "application/json")
 	if token != "" {
 		req.Header.Set("Authorization", "token "+token)
 	} else {
-		req.SetBasicAuth(e.adminUser, e.adminPass)
+		req.SetBasicAuth(e.username, e.password)
 	}
-	resp, err := http.DefaultClient.Do(req)
+	client := http.Client{Timeout: 30 * time.Second}
+	resp, err := client.Do(req)
 	if err != nil {
 		t.Fatalf("API %s %s: %v", method, path, err)
 	}
@@ -349,9 +375,9 @@ discovery:
 // TestE2E_ConfigValidate checks config loads + validates through the real
 // binary (exercises the config loader end to end).
 func TestE2E_ConfigValidate(t *testing.T) {
-	env := setupTestEnv(t)
-	token := env.createToken(t)
-	env.writeConfig(t, token, "  - name: me\n    provider: forgejo\n    user: "+env.adminUser)
+	env := newLocalEnv(t)
+	env.httpURL = "https://example.com"
+	env.writeConfig(t, "fixture", "  - name: me\n    provider: forgejo\n    user: example")
 
 	out, code := env.run(t, "config", "--validate")
 	if code != 0 {
@@ -362,7 +388,7 @@ func TestE2E_ConfigValidate(t *testing.T) {
 	}
 }
 
-// TestE2E_DiscoverByUser seeds repos for the admin user and asserts discover
+// TestE2E_DiscoverByUser seeds repos for one user and asserts discover
 // (dry-run) finds them via the native gitea provider.
 func TestE2E_DiscoverByUser(t *testing.T) {
 	env := setupTestEnv(t)
@@ -371,11 +397,23 @@ func TestE2E_DiscoverByUser(t *testing.T) {
 	env.createRepo(t, token, "repo-beta", false)
 	env.createRepo(t, token, "repo-private", true)
 
-	env.writeConfig(t, token, "  - name: me\n    provider: forgejo\n    user: "+env.adminUser+"\n    tags: [test]")
+	other := setupTestEnv(t)
+	otherToken := other.createToken(t)
+	other.createRepo(t, otherToken, "other-private", true)
+	resp := env.api(t, "GET", "/api/v1/repos/"+other.username+"/other-private", nil, token)
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusNotFound {
+		t.Fatalf("another user's private repository returned %d", resp.StatusCode)
+	}
+
+	env.writeConfig(t, token, "  - name: me\n    provider: forgejo\n    user: "+env.username+"\n    tags: [test]")
 
 	out, code := env.run(t, "discover")
 	if code != 0 {
 		t.Fatalf("discover exit %d:\n%s", code, out)
+	}
+	if strings.Contains(out, "other-private") {
+		t.Error("discovered another user's private repository")
 	}
 	for _, name := range []string{"repo-alpha", "repo-beta", "repo-private"} {
 		if !strings.Contains(out, name) {
@@ -393,6 +431,12 @@ func TestE2E_DiscoverByUser(t *testing.T) {
 	repos := env.statusJSON(t)
 	if len(repos) != 0 {
 		t.Errorf("a preview tracked %v", repos)
+	}
+
+	env.writeConfig(t, "invalid-token", "  - name: me\n    provider: forgejo\n    user: "+env.username)
+	_, code = env.run(t, "discover")
+	if code == 0 {
+		t.Error("discovery accepted an invalid token")
 	}
 }
 
@@ -427,7 +471,7 @@ discovery:
   - name: me
     provider: forgejo
     user: %s
-`, env.baseDir, env.httpURL, token, env.adminUser)
+`, env.baseDir, env.httpURL, token, env.username)
 	err := os.WriteFile(env.configFile, []byte(cfg), 0o600)
 	if err != nil {
 		t.Fatal(err)
@@ -440,14 +484,14 @@ discovery:
 		"GIT_CONFIG_KEY_0=url." + strings.TrimSuffix(env.httpURL, "/") + "/.insteadOf",
 		"GIT_CONFIG_VALUE_0=http://localhost:3000/",
 		"GIT_CONFIG_KEY_1=credential.helper",
-		fmt.Sprintf("GIT_CONFIG_VALUE_1=!f() { test \"$1\" = get && echo username=%s && echo password=%s; }; f", env.adminUser, token),
+		fmt.Sprintf("GIT_CONFIG_VALUE_1=!f() { test \"$1\" = get && echo username=%s && echo password=%s; }; f", env.username, token),
 	}
 
 	out, code := env.run(t, "discover", "--apply")
 	if code != 0 {
 		t.Fatalf("discover --apply exit %d:\n%s", code, out)
 	}
-	clone := filepath.Join(env.baseDir, "localhost", env.adminUser, "http-repo")
+	clone := filepath.Join(env.baseDir, "localhost", env.username, "http-repo")
 	origin := gitCmd(t, clone, "remote", "get-url", "origin")
 	if !strings.HasPrefix(origin, "http://") {
 		t.Errorf("origin = %s, want the HTTP URL under clone_protocol: https", origin)
@@ -456,12 +500,12 @@ discovery:
 	if got != "me@forgejo.example" {
 		t.Errorf("user.email = %q, want the account's", got)
 	}
-	st := env.statusJSON(t)["localhost/"+env.adminUser+"/http-repo"]
+	st := env.statusJSON(t)["localhost/"+env.username+"/http-repo"]
 	if st == nil || st["cloned"] != true {
 		t.Errorf("status: %v", st)
 	}
 
-	private := filepath.Join(env.baseDir, "localhost", env.adminUser, "private-repo")
+	private := filepath.Join(env.baseDir, "localhost", env.username, "private-repo")
 	_, err = os.Stat(filepath.Join(private, "README.md"))
 	if err != nil {
 		t.Errorf("the private repo wasn't cloned with the credential helper's token: %v", err)
@@ -479,9 +523,10 @@ discovery:
 func TestE2E_CloneSelection(t *testing.T) {
 	env := setupTestEnv(t)
 	token := env.createToken(t)
-	env.createOrg(t, token, "test-org")
+	org := env.username + "-org"
+	env.createOrg(t, token, org)
 	for _, name := range []string{"svc-a", "svc-b", "lib-c"} {
-		env.createOrgRepo(t, token, "test-org", name)
+		env.createOrgRepo(t, token, org, name)
 	}
 	cfg := fmt.Sprintf("base_dir: %s\nclone_protocol: https\nproviders:\n  - name: forgejo\n    type: gitea\n    url: %s\n    token: %s\n",
 		env.baseDir, env.httpURL, token)
@@ -497,7 +542,7 @@ func TestE2E_CloneSelection(t *testing.T) {
 		"GIT_CONFIG_VALUE_0=http://localhost:3000/",
 	}
 	key := func(name string) string {
-		key := "localhost/test-org/" + name
+		key := "localhost/" + org + "/" + name
 		return key
 	}
 
@@ -505,9 +550,9 @@ func TestE2E_CloneSelection(t *testing.T) {
 		Rule string   `json:"rule"`
 		New  []string `json:"new"`
 	}
-	stderr, code := env.runJSON(t, &preview, "clone", "--org", "test-org", "--name", "SVC-*", "--dry-run")
+	stderr, code := env.runJSON(t, &preview, "clone", "--org", org, "--name", "SVC-*", "--dry-run")
 	unexpected := code != 0 ||
-		preview.Rule != "test-org-svc" || strings.Join(preview.New, " ") != key("svc-a")+" "+key("svc-b")
+		preview.Rule != org+"-svc" || strings.Join(preview.New, " ") != key("svc-a")+" "+key("svc-b")
 	if unexpected {
 		t.Fatalf("clone --dry-run: exit %d, %+v\n%s", code, preview, stderr)
 	}
@@ -516,12 +561,12 @@ func TestE2E_CloneSelection(t *testing.T) {
 		t.Fatalf("a dry run tracked %v", repos)
 	}
 
-	out, code := env.run(t, "clone", "--org", "test-org", "--name", "svc-*", "--save", "services")
+	out, code := env.run(t, "clone", "--org", org, "--name", "svc-*", "--save", "services")
 	if code != 0 {
 		t.Fatalf("clone --save exit %d:\n%s", code, out)
 	}
 	for _, name := range []string{"svc-a", "svc-b"} {
-		s := filepath.Join(env.baseDir, "localhost", "test-org", name, ".git")
+		s := filepath.Join(env.baseDir, "localhost", org, name, ".git")
 		if !gitOK(s) {
 			t.Errorf("%s wasn't cloned", name)
 		}
@@ -532,19 +577,19 @@ func TestE2E_CloneSelection(t *testing.T) {
 	}
 
 	// The saved rule keeps working: a repo that newly matches is cloned.
-	env.createOrgRepo(t, token, "test-org", "svc-d")
+	env.createOrgRepo(t, token, org, "svc-d")
 	out, code = env.run(t, "sync", "--no-backup")
 	if code != 0 {
 		t.Fatalf("sync exit %d:\n%s", code, out)
 	}
-	s := filepath.Join(env.baseDir, "localhost", "test-org", "svc-d", ".git")
+	s := filepath.Join(env.baseDir, "localhost", org, "svc-d", ".git")
 	if !gitOK(s) {
 		t.Error("sync didn't clone svc-d, which the saved rule matches")
 	}
 
 	// Unsaved, the repos are tracked as cloned by hand, and config is left be.
 	before := mustRead(t, env.configFile)
-	out, code = env.run(t, "clone", "--org", "test-org", "--name-pattern", "^lib-", "--no-save")
+	out, code = env.run(t, "clone", "--org", org, "--name-pattern", "^lib-", "--no-save")
 	if code != 0 {
 		t.Fatalf("clone --no-save exit %d:\n%s", code, out)
 	}
@@ -562,12 +607,13 @@ func TestE2E_CloneSelection(t *testing.T) {
 func TestE2E_DiscoverByOrg(t *testing.T) {
 	env := setupTestEnv(t)
 	token := env.createToken(t)
-	env.createOrg(t, token, "test-org")
-	env.createOrgRepo(t, token, "test-org", "service-a")
-	env.createOrgRepo(t, token, "test-org", "service-b")
-	env.createOrgRepo(t, token, "test-org", "lib-shared")
+	org := env.username + "-org"
+	env.createOrg(t, token, org)
+	env.createOrgRepo(t, token, org, "service-a")
+	env.createOrgRepo(t, token, org, "service-b")
+	env.createOrgRepo(t, token, org, "lib-shared")
 
-	env.writeConfig(t, token, "  - name: org\n    provider: forgejo\n    org: test-org")
+	env.writeConfig(t, token, "  - name: org\n    provider: forgejo\n    org: "+org)
 
 	out, code := env.run(t, "discover")
 	if code != 0 {
@@ -588,7 +634,7 @@ func TestE2E_DiscoverNamePattern(t *testing.T) {
 	env.createRepo(t, token, "api-users", false)
 	env.createRepo(t, token, "frontend-app", false)
 
-	env.writeConfig(t, token, "  - name: api-only\n    provider: forgejo\n    user: "+env.adminUser+"\n    name_pattern: \"^api-\"")
+	env.writeConfig(t, token, "  - name: api-only\n    provider: forgejo\n    user: "+env.username+"\n    name_pattern: \"^api-\"")
 
 	out, code := env.run(t, "discover")
 	if code != 0 {
@@ -609,9 +655,9 @@ func TestE2E_DiscoverTopicFilter(t *testing.T) {
 	token := env.createToken(t)
 	env.createRepo(t, token, "topic-match", false)
 	env.createRepo(t, token, "topic-nomatch", false)
-	env.setTopics(t, token, env.adminUser, "topic-match", []string{"backend"})
+	env.setTopics(t, token, env.username, "topic-match", []string{"backend"})
 
-	env.writeConfig(t, token, "  - name: by-topic\n    provider: forgejo\n    user: "+env.adminUser+"\n    topics: [backend]")
+	env.writeConfig(t, token, "  - name: by-topic\n    provider: forgejo\n    user: "+env.username+"\n    topics: [backend]")
 
 	out, code := env.run(t, "discover")
 	if code != 0 {
@@ -631,10 +677,10 @@ func TestE2E_AdoptAndStatus(t *testing.T) {
 	env := setupTestEnv(t)
 	token := env.createToken(t)
 	env.createRepo(t, token, "adopt-me", false)
-	env.writeConfig(t, token, "  - name: me\n    provider: forgejo\n    user: "+env.adminUser)
+	env.writeConfig(t, token, "  - name: me\n    provider: forgejo\n    user: "+env.username)
 
 	dest := filepath.Join(env.baseDir, "adopt-me")
-	env.httpClone(t, env.adminUser, "adopt-me", dest)
+	env.httpClone(t, env.username, "adopt-me", dest)
 
 	out, code := env.run(t, "adopt", dest, "--tag", "adopted")
 	if code != 0 {
@@ -665,10 +711,10 @@ func TestE2E_BackupTransparency(t *testing.T) {
 	env := setupTestEnv(t)
 	token := env.createToken(t)
 	env.createRepo(t, token, "backup-test", false)
-	env.writeConfig(t, token, "  - name: me\n    provider: forgejo\n    user: "+env.adminUser)
+	env.writeConfig(t, token, "  - name: me\n    provider: forgejo\n    user: "+env.username)
 
 	dest := filepath.Join(env.baseDir, "backup-test")
-	env.httpClone(t, env.adminUser, "backup-test", dest)
+	env.httpClone(t, env.username, "backup-test", dest)
 	out, code := env.run(t, "adopt", dest)
 	if code != 0 {
 		t.Fatalf("adopt exit %d:\n%s", code, out)
@@ -712,10 +758,10 @@ func TestE2E_SyncFetch(t *testing.T) {
 	env := setupTestEnv(t)
 	token := env.createToken(t)
 	env.createRepo(t, token, "fetch-test", false)
-	env.writeConfig(t, token, "  - name: me\n    provider: forgejo\n    user: "+env.adminUser)
+	env.writeConfig(t, token, "  - name: me\n    provider: forgejo\n    user: "+env.username)
 
 	dest := filepath.Join(env.baseDir, "fetch-test")
-	env.httpClone(t, env.adminUser, "fetch-test", dest)
+	env.httpClone(t, env.username, "fetch-test", dest)
 	out, code := env.run(t, "adopt", dest)
 	if code != 0 {
 		t.Fatalf("adopt exit %d:\n%s", code, out)
@@ -759,7 +805,7 @@ cleanup:
   protect_manual: false
 backup:
   archive_dir: %s
-`, env.baseDir, env.httpURL, token, env.adminUser, archiveDir)
+`, env.baseDir, env.httpURL, token, env.username, archiveDir)
 	err := os.WriteFile(env.configFile, []byte(cfg), 0o600)
 	if err != nil {
 		t.Fatal(err)
@@ -774,7 +820,7 @@ backup:
 		return path
 	}
 	for _, name := range []string{"keep-me", "drop-me"} {
-		env.httpClone(t, env.adminUser, name, path(name))
+		env.httpClone(t, env.username, name, path(name))
 		out, code := env.run(t, "adopt", path(name))
 		if code != 0 {
 			t.Fatalf("adopt exit %d:\n%s", code, out)
@@ -789,7 +835,7 @@ backup:
 		t.Fatalf("want both repos tracked, got %v", repos)
 	}
 
-	resp := env.api(t, "DELETE", "/api/v1/repos/"+env.adminUser+"/drop-me", nil, token)
+	resp := env.api(t, "DELETE", "/api/v1/repos/"+env.username+"/drop-me", nil, token)
 	resp.Body.Close()
 	if resp.StatusCode != http.StatusNoContent {
 		t.Fatalf("deleting drop-me: status %d", resp.StatusCode)
@@ -803,7 +849,7 @@ backup:
 	}
 
 	repos = env.statusJSON(t)
-	_, ok := repos[host+"/"+env.adminUser+"/drop-me"]
+	_, ok := repos[host+"/"+env.username+"/drop-me"]
 	if ok || len(repos) != 1 {
 		t.Errorf("only keep-me should be tracked, got %v", repos)
 	}
@@ -844,6 +890,7 @@ func newLocalEnv(t *testing.T) *testEnv {
 	t.Helper()
 	tmp := t.TempDir()
 	localEnv := &testEnv{
+		home:       t.TempDir(),
 		bin:        gitsteadBin(t),
 		baseDir:    filepath.Join(tmp, "repos"),
 		stateFile:  filepath.Join(tmp, "state.yaml"),
@@ -2185,7 +2232,7 @@ exit $rc
 func (e *testEnv) start(t *testing.T, path string, args ...string) func() (string, int) {
 	t.Helper()
 	cmd := exec.Command(e.bin, args...)
-	cmd.Env = binEnv(append([]string{"GITSTEAD_CONFIG=" + e.configFile, "GITSTEAD_STATE=" + e.stateFile, "PATH=" + path}, e.extraEnv...)...)
+	cmd.Env = e.binEnv(append([]string{"GITSTEAD_CONFIG=" + e.configFile, "GITSTEAD_STATE=" + e.stateFile, "PATH=" + path}, e.extraEnv...)...)
 	var buf bytes.Buffer
 	cmd.Stdout, cmd.Stderr = &buf, &buf
 	startErr := cmd.Start()
@@ -3706,7 +3753,7 @@ fleets:
 	start := func(command string) {
 		t.Helper()
 		cmd := exec.Command("/bin/sh", "-c", command)
-		cmd.Env = binEnv("GITSTEAD_CONFIG="+env.configFile, "GITSTEAD_STATE="+env.stateFile)
+		cmd.Env = env.binEnv("GITSTEAD_CONFIG="+env.configFile, "GITSTEAD_STATE="+env.stateFile)
 		cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 		err := cmd.Start()
 		if err != nil {

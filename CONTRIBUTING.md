@@ -37,8 +37,8 @@ go install golang.org/x/vuln/cmd/govulncheck@latest
 govulncheck ./...
 
 # E2E: a module of its own. Most tests need only git; the provider tests
-# need Docker (they start a Forgejo container via testcontainers).
-cd e2e && go test ./...
+# need Docker. One Forgejo container serves independent users and organizations.
+cd e2e && go test -shuffle=on ./...
 ```
 
 ## What CI runs
