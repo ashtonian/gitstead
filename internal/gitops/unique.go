@@ -71,7 +71,8 @@ func (u UniqueWork) String() string {
 	if len(parts) == 0 {
 		return "no unique work"
 	}
-	return strings.Join(parts, ", ")
+	work := strings.Join(parts, ", ")
+	return work
 }
 
 // InspectUniqueWork reports the unique work in the repository at repoPath and
@@ -89,7 +90,8 @@ func InspectUniqueWork(ctx context.Context, repoPath string) (UniqueWork, error)
 	for _, sub := range subs {
 		w, err := inspectRepo(ctx, filepath.Join(repoPath, sub))
 		if err != nil {
-			return u, fmt.Errorf("submodule %s: %w", sub, err)
+			err = fmt.Errorf("submodule %s: %w", sub, err)
+			return u, err
 		}
 		if w.LostWithClone() {
 			if u.Submodules == nil {
@@ -104,7 +106,8 @@ func InspectUniqueWork(ctx context.Context, repoPath string) (UniqueWork, error)
 // Submodules lists the paths of the repository's checked-out submodules,
 // nested ones included, relative to it.
 func Submodules(ctx context.Context, repoPath string) ([]string, error) {
-	return submodulePaths(ctx, repoPath, true)
+	paths, err := submodulePaths(ctx, repoPath, true)
+	return paths, err
 }
 
 // submodulePaths lists the repository's checked-out submodules, relative to
@@ -119,9 +122,11 @@ func submodulePaths(ctx context.Context, repoPath string, recursive bool) ([]str
 	}
 	// foreach visits only checked-out submodules; NUL-separated paths survive
 	// spaces and newlines.
-	out, err := GitOutput(ctx, repoPath, append(args, `printf '%s\0' "$displaypath"`)...)
+	args = append(args, `printf '%s\0' "$displaypath"`)
+	out, err := GitOutput(ctx, repoPath, args...)
 	if err != nil {
-		return nil, fmt.Errorf("listing submodules of %s: %w", repoPath, err)
+		err = fmt.Errorf("listing submodules of %s: %w", repoPath, err)
+		return nil, err
 	}
 	var paths []string
 	for _, p := range strings.Split(string(out), "\x00") {
@@ -139,16 +144,18 @@ func inspectRepo(ctx context.Context, repoPath string) (UniqueWork, error) {
 
 	status, err := GitOutput(ctx, repoPath, "status", "--porcelain=v1", "-z", "--untracked-files=all")
 	if err != nil {
-		return u, fmt.Errorf("reading status of %s: %w", repoPath, err)
+		err = fmt.Errorf("reading status of %s: %w", repoPath, err)
+		return u, err
 	}
 	u.Changed, u.Untracked = countStatus(status)
 
 	if GitExitCode(ctx, repoPath, "rev-parse", "--verify", "-q", "refs/stash") == 0 {
-		out, err := Git(ctx, repoPath, "rev-list", "--walk-reflogs", "refs/stash")
+		stashes, err := Git(ctx, repoPath, "rev-list", "--walk-reflogs", "refs/stash")
 		if err != nil {
-			return u, fmt.Errorf("listing stashes of %s: %w", repoPath, err)
+			err = fmt.Errorf("listing stashes of %s: %w", repoPath, err)
+			return u, err
 		}
-		u.Stashes = countLines(out)
+		u.Stashes = countLines(stashes)
 	}
 
 	hasHead := GitExitCode(ctx, repoPath, "rev-parse", "--verify", "-q", "HEAD") == 0
@@ -156,7 +163,9 @@ func inspectRepo(ctx context.Context, repoPath string) (UniqueWork, error) {
 	if hasHead {
 		unpushed = append(unpushed, "HEAD")
 	}
-	if u.UnpushedCommits, err = gitCount(ctx, repoPath, append(unpushed, "--not", "--remotes")...); err != nil {
+	unpushed = append(unpushed, "--not", "--remotes")
+	u.UnpushedCommits, err = gitCount(ctx, repoPath, unpushed...)
+	if err != nil {
 		return u, err
 	}
 	// gitstead's own refs hold backups of work counted here already, and
@@ -169,11 +178,13 @@ func inspectRepo(ctx context.Context, repoPath string) (UniqueWork, error) {
 	if hasHead {
 		others = append(others, "HEAD")
 	}
-	if u.OtherRefCommits, err = gitCount(ctx, repoPath, others...); err != nil {
+	u.OtherRefCommits, err = gitCount(ctx, repoPath, others...)
+	if err != nil {
 		return u, err
 	}
 	if hasHead && GitExitCode(ctx, repoPath, "symbolic-ref", "-q", "HEAD") != 0 {
-		if u.DetachedCommits, err = gitCount(ctx, repoPath, "rev-list", "--count", "HEAD", "--not", "--branches", "--remotes"); err != nil {
+		u.DetachedCommits, err = gitCount(ctx, repoPath, "rev-list", "--count", "HEAD", "--not", "--branches", "--remotes")
+		if err != nil {
 			return u, err
 		}
 	}
@@ -211,7 +222,9 @@ func gitCount(ctx context.Context, repoPath string, args ...string) (int, error)
 	}
 	n, err := strconv.Atoi(out)
 	if err != nil {
-		return 0, fmt.Errorf("git %s: unexpected output %q", strings.Join(args, " "), out)
+		command := strings.Join(args, " ")
+		err = fmt.Errorf("git %s: unexpected output %q", command, out)
+		return 0, err
 	}
 	return n, nil
 }
@@ -220,5 +233,6 @@ func countLines(s string) int {
 	if s == "" {
 		return 0
 	}
-	return strings.Count(s, "\n") + 1
+	lines := strings.Count(s, "\n") + 1
+	return lines
 }

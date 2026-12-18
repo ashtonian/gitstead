@@ -7,6 +7,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 )
 
@@ -36,7 +37,8 @@ func CloneFromSource(ctx context.Context, source, dest, upstream, branch, base s
 		return ErrPartialSource
 	}
 	if shared {
-		if err := SetLocalConfig(ctx, source, "gc.pruneExpire", "never"); err != nil {
+		err := SetLocalConfig(ctx, source, "gc.pruneExpire", "never")
+		if err != nil {
 			return err
 		}
 	}
@@ -47,13 +49,17 @@ func CloneFromSource(ctx context.Context, source, dest, upstream, branch, base s
 			mode = "--shared"
 		}
 		args := append([]string{"clone", "--quiet", mode, "--no-checkout", "--origin", SourceRemote}, opts.cloneConfig()...)
-		if err := runClone(ctx, nil, source, append(args, source, staging)...); err != nil {
+		args = append(args, source, staging)
+		err := runClone(ctx, nil, source, args...)
+		if err != nil {
 			return err
 		}
-		if err := shareLFSObjects(ctx, source, staging, opts.Shape); err != nil {
+		err = shareLFSObjects(ctx, source, staging, opts.Shape)
+		if err != nil {
 			return err
 		}
-		if err := opts.setSparse(ctx, staging, env); err != nil {
+		err = opts.setSparse(ctx, staging, env)
+		if err != nil {
 			return err
 		}
 		cloned, err := Git(ctx, staging, "for-each-ref", "--format=%(refname)", "refs/heads")
@@ -64,17 +70,21 @@ func CloneFromSource(ctx context.Context, source, dest, upstream, branch, base s
 			{"remote", "add", "origin", upstream},
 			{"fetch", "--quiet", "--no-tags", source, sourceRefspec},
 		}
-		for _, args := range steps {
-			if _, err := Git(ctx, staging, args...); err != nil {
+		for _, step := range steps {
+			_, err = Git(ctx, staging, step...)
+			if err != nil {
 				return err
 			}
 		}
-		if head, err := Git(ctx, source, "symbolic-ref", "-q", "refs/remotes/origin/HEAD"); err == nil && head != "" {
-			if _, err := Git(ctx, staging, "symbolic-ref", "refs/remotes/origin/HEAD", head); err != nil {
+		head, err := Git(ctx, source, "symbolic-ref", "-q", "refs/remotes/origin/HEAD")
+		if err == nil && head != "" {
+			_, err = Git(ctx, staging, "symbolic-ref", "refs/remotes/origin/HEAD", head)
+			if err != nil {
 				return err
 			}
 		}
-		if err := checkoutBranch(ctx, staging, source, branch, base, env); err != nil {
+		err = checkoutBranch(ctx, staging, source, branch, base, env)
+		if err != nil {
 			return err
 		}
 		// Drop the local branch the clone made of source's checkout: the copy
@@ -86,7 +96,9 @@ func CloneFromSource(ctx context.Context, source, dest, upstream, branch, base s
 			}
 		}
 		if len(drop) > 0 {
-			if _, err := gitWithStdin(ctx, staging, nil, []byte(strings.Join(drop, "\n")+"\n"), "update-ref", "--no-deref", "--stdin"); err != nil {
+			updates := strings.Join(drop, "\n") + "\n"
+			_, err = gitWithStdin(ctx, staging, nil, []byte(updates), "update-ref", "--no-deref", "--stdin")
+			if err != nil {
 				return err
 			}
 		}
@@ -96,7 +108,8 @@ func CloneFromSource(ctx context.Context, source, dest, upstream, branch, base s
 	if err != nil {
 		return err
 	}
-	return opts.checkoutSubmodules(ctx, dest, env, opts.Filter, opts.Depth)
+	err = opts.checkoutSubmodules(ctx, dest, env, opts.Filter, opts.Depth)
+	return err
 }
 
 // shareLFSObjects gives a clone made from source the Git LFS content source
@@ -109,8 +122,10 @@ func shareLFSObjects(ctx context.Context, source, clone string, s Shape) error {
 	if !hasFiles(objects) {
 		return nil
 	}
-	if err := linkTree(objects, filepath.Join(clone, ".git", "lfs", "objects")); err != nil {
-		return fmt.Errorf("sharing LFS objects: %w", err)
+	err := linkTree(objects, filepath.Join(clone, ".git", "lfs", "objects"))
+	if err != nil {
+		err = fmt.Errorf("sharing LFS objects: %w", err)
+		return err
 	}
 	return nil
 }
@@ -125,9 +140,10 @@ func checkoutBranch(ctx context.Context, path, source, branch, base string, env 
 	}
 	start, err := ResolveBase(ctx, path, base)
 	if err != nil {
-		if start, err = ResolveBase(ctx, source, base); err != nil {
-			return err
-		}
+		start, err = ResolveBase(ctx, source, base)
+	}
+	if err != nil {
+		return err
 	}
 	_, err = gitWithEnv(ctx, path, env, "checkout", "--quiet", "--no-track", "-b", branch, start)
 	return err
@@ -140,7 +156,8 @@ func checkoutBranch(ctx context.Context, path, source, branch, base string, env 
 // whose submodules can't all be checked out stays, and a *SubmoduleError
 // says so.
 func AddWorktree(ctx context.Context, source, dest, branch, base string, opts CloneOptions) error {
-	if err := os.MkdirAll(filepath.Dir(dest), 0o755); err != nil {
+	err := os.MkdirAll(filepath.Dir(dest), 0o755)
+	if err != nil {
 		return err
 	}
 	args := []string{"worktree", "add", "--quiet"}
@@ -160,10 +177,11 @@ func AddWorktree(ctx context.Context, source, dest, branch, base string, opts Cl
 		args = append(args, "--no-track", "-b", branch, dest, start)
 	}
 	env := opts.env()
-	if _, err := gitWithEnv(ctx, source, env, args...); err != nil {
+	_, err = gitWithEnv(ctx, source, env, args...)
+	if err != nil {
 		return err
 	}
-	err := opts.setSparse(ctx, dest, env)
+	err = opts.setSparse(ctx, dest, env)
 	if err == nil {
 		err = opts.fill(ctx, dest, env)
 	}
@@ -173,7 +191,8 @@ func AddWorktree(ctx context.Context, source, dest, branch, base string, opts Cl
 		_ = WorktreeRemove(ctx, source, dest, true)
 		return err
 	}
-	return opts.checkoutSubmodules(ctx, dest, env, opts.Filter, opts.Depth)
+	err = opts.checkoutSubmodules(ctx, dest, env, opts.Filter, opts.Depth)
+	return err
 }
 
 // ResolveBase returns the commit new branches in repo start from: base, or
@@ -181,14 +200,17 @@ func AddWorktree(ctx context.Context, source, dest, branch, base string, opts Cl
 // HEAD when origin has none.
 func ResolveBase(ctx context.Context, repo, base string) (string, error) {
 	for _, ref := range baseCandidates(base) {
-		if oid := commitOf(ctx, repo, ref); oid != "" {
+		oid := commitOf(ctx, repo, ref)
+		if oid != "" {
 			return oid, nil
 		}
 	}
 	if base == "" {
-		return "", fmt.Errorf("%s has no commits to start a branch from", repo)
+		err := fmt.Errorf("%s has no commits to start a branch from", repo)
+		return "", err
 	}
-	return "", fmt.Errorf("base ref %q is neither a ref nor a branch of origin in %s", base, repo)
+	err := fmt.Errorf("base ref %q is neither a ref nor a branch of origin in %s", base, repo)
+	return "", err
 }
 
 // NameBase names the ref a non-empty base resolves to in repo, as
@@ -202,7 +224,8 @@ func NameBase(ctx context.Context, repo, base string) string {
 			continue
 		}
 		if ref != base {
-			if short, err := Git(ctx, repo, "rev-parse", "--abbrev-ref", ref); err == nil && short != "" {
+			short, err := Git(ctx, repo, "rev-parse", "--abbrev-ref", ref)
+			if err == nil && short != "" {
 				return short
 			}
 		}
@@ -214,10 +237,11 @@ func NameBase(ctx context.Context, repo, base string) string {
 // baseCandidates are the refs base may name, in the order they are tried:
 // with base empty, origin's default branch, else HEAD.
 func baseCandidates(base string) []string {
+	candidates := []string{base, "refs/remotes/origin/" + base}
 	if base == "" {
-		return []string{"refs/remotes/origin/HEAD", "HEAD"}
+		candidates = []string{"refs/remotes/origin/HEAD", "HEAD"}
 	}
-	return []string{base, "refs/remotes/origin/" + base}
+	return candidates
 }
 
 // commitOf returns the commit ref resolves to in repo; "" when it resolves
@@ -246,7 +270,8 @@ func DefaultBase(ctx context.Context, source string) string {
 }
 
 func remoteBranchExists(ctx context.Context, repo, branch string) bool {
-	return GitExitCode(ctx, repo, "show-ref", "--verify", "--quiet", "refs/remotes/origin/"+branch) == 0
+	exists := GitExitCode(ctx, repo, "show-ref", "--verify", "--quiet", "refs/remotes/origin/"+branch) == 0
+	return exists
 }
 
 // RefreshFromSource updates the copy's view of origin from its source
@@ -259,18 +284,22 @@ func RefreshFromSource(ctx context.Context, copyPath, source string) error {
 // IsPartial reports whether the repo at path was made with a partial clone
 // filter: it has a promisor remote, which lends it the objects it lacks.
 func IsPartial(ctx context.Context, path string) bool {
-	if v, err := Git(ctx, path, "config", "--get", "extensions.partialclone"); err == nil && v != "" {
+	extension, err := Git(ctx, path, "config", "--get", "extensions.partialclone")
+	if err == nil && extension != "" {
 		return true
 	}
-	out, err := Git(ctx, path, "config", "--type=bool", "--get-regexp", `^remote\..*\.promisor$`)
-	return err == nil && strings.Contains(" "+strings.ReplaceAll(out, "\n", " ")+" ", " true ")
+	promisors, err := Git(ctx, path, "config", "--type=bool", "--get-regexp", `^remote\..*\.promisor$`)
+	partial := err == nil && slices.Contains(strings.Fields(promisors), "true")
+	return partial
 }
 
 // RepointSource points the copy at copyPath at its source's new path to: its
 // gitstead remote, and the alternates it borrows objects through.
 func RepointSource(ctx context.Context, copyPath, from, to string) error {
-	if url, err := Git(ctx, copyPath, "config", "--get", "remote."+SourceRemote+".url"); err == nil && url == from {
-		if _, err := Git(ctx, copyPath, "remote", "set-url", SourceRemote, to); err != nil {
+	url, err := Git(ctx, copyPath, "config", "--get", "remote."+SourceRemote+".url")
+	if err == nil && url == from {
+		_, err = Git(ctx, copyPath, "remote", "set-url", SourceRemote, to)
+		if err != nil {
 			return err
 		}
 	}
@@ -294,10 +323,13 @@ func RepointSource(ctx context.Context, copyPath, from, to string) error {
 		return nil
 	}
 	tmp := alternates + ".tmp"
-	if err := os.WriteFile(tmp, []byte(strings.Join(lines, "\n")+"\n"), 0o644); err != nil {
+	repointed := strings.Join(lines, "\n") + "\n"
+	err = os.WriteFile(tmp, []byte(repointed), 0o644)
+	if err != nil {
 		return err
 	}
-	return os.Rename(tmp, alternates)
+	err = os.Rename(tmp, alternates)
+	return err
 }
 
 // Source returns the path of the repo the copy at path was made from: the
@@ -306,7 +338,8 @@ func RepointSource(ctx context.Context, copyPath, from, to string) error {
 func Source(ctx context.Context, path string) string {
 	dirs := ResolveGitDirs(ctx, path)
 	if dirs.CommonDir != dirs.GitDir {
-		return filepath.Dir(dirs.CommonDir)
+		main := filepath.Dir(dirs.CommonDir)
+		return main
 	}
 	url, err := Git(ctx, path, "config", "--get", "remote."+SourceRemote+".url")
 	if err != nil {

@@ -35,7 +35,9 @@ func (e *NoneFreeError) Error() string {
 	add("running", e.Running)
 	add("claimed for subagents", e.Claimed)
 	add("holding unfinished work", e.Unfinished)
-	return fmt.Sprintf("%s: all %d replicas max_agents allows are in use: %s", e.Workspace, e.Max, strings.Join(parts, "; "))
+	uses := strings.Join(parts, "; ")
+	msg := fmt.Sprintf("%s: all %d replicas max_agents allows are in use: %s", e.Workspace, e.Max, uses)
+	return msg
 }
 
 func (e *NoneFreeError) Unwrap() error { return ErrNoneFree }
@@ -186,7 +188,8 @@ func Vacant(ctx context.Context, spec *Spec, agent string) bool {
 func (s *Spec) StartAfresh(ctx context.Context, agent string) error {
 	r := s.Replica(agent)
 	if r == nil {
-		return fmt.Errorf("%s has no replica %s", s.Name, agent)
+		err := fmt.Errorf("%s has no replica %s", s.Name, agent)
+		return err
 	}
 	var errs []error
 	for _, c := range r.Copies {
@@ -196,9 +199,11 @@ func (s *Spec) StartAfresh(ctx context.Context, agent string) error {
 			errs = append(errs, fmt.Errorf("%s: its repo names no default branch to start from", t.Label(s)))
 			continue
 		}
-		if err := gitops.StartAfresh(ctx, c.Path, c.Branch, base); err != nil {
+		err := gitops.StartAfresh(ctx, c.Path, c.Branch, base)
+		if err != nil {
 			errs = append(errs, fmt.Errorf("%s: %w", t.Label(s), err))
 		}
 	}
-	return errors.Join(errs...)
+	err := errors.Join(errs...)
+	return err
 }

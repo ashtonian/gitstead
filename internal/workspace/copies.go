@@ -27,7 +27,8 @@ func CreateCopy(ctx context.Context, isolation, baseRef string, c Copy) error {
 		return ErrUnknownSource
 	}
 	if !gitops.HasGitDir(c.Source) {
-		return fmt.Errorf("the repo's clone at %s is missing; gitstead sync clones it again", c.Source)
+		err := fmt.Errorf("the repo's clone at %s is missing; gitstead sync clones it again", c.Source)
+		return err
 	}
 	opts := reconcile.CloneOptions(c.SSHKey, c.Clone)
 	var made error
@@ -39,12 +40,15 @@ func CreateCopy(ctx context.Context, isolation, baseRef string, c Copy) error {
 	case config.IsolationClone, config.IsolationReferenceClone:
 		made = gitops.CloneFromSource(ctx, c.Source, c.Path, c.URL, c.Branch, baseRef, isolation == config.IsolationReferenceClone, opts)
 	default:
-		return fmt.Errorf("isolation %s makes no copies", isolation)
+		err := fmt.Errorf("isolation %s makes no copies", isolation)
+		return err
 	}
-	if submodules := (*gitops.SubmoduleError)(nil); made != nil && !errors.As(made, &submodules) {
+	var submodules *gitops.SubmoduleError
+	if made != nil && !errors.As(made, &submodules) {
 		return made
 	}
-	if _, err := gitops.CopyID(ctx, c.Path); err != nil {
+	_, err := gitops.CopyID(ctx, c.Path)
+	if err != nil {
 		return err
 	}
 	return made
@@ -56,24 +60,27 @@ func SourceOf(ctx context.Context, c Copy) string {
 	if c.Source != "" {
 		return c.Source
 	}
-	return gitops.Source(ctx, c.Path)
+	source := gitops.Source(ctx, c.Path)
+	return source
 }
 
 // UniqueWorkOf reports the work removing copy c would lose: a worktree's
 // working tree and detached commits (its branch stays in the repo), all of a
 // clone's unique work. A copy missing from disk has none.
 func UniqueWorkOf(ctx context.Context, isolation string, c Copy) (work gitops.UniqueWork, lost bool, err error) {
-	if _, statErr := os.Lstat(c.Path); errors.Is(statErr, fs.ErrNotExist) {
+	_, statErr := os.Lstat(c.Path)
+	if errors.Is(statErr, fs.ErrNotExist) {
 		return work, false, nil
 	}
 	work, err = gitops.InspectUniqueWork(ctx, c.Path)
 	if err != nil {
 		return work, false, err
 	}
+	lost = work.LostWithClone()
 	if isolation == config.IsolationWorktree {
-		return work, work.LostWithWorktree(), nil
+		lost = work.LostWithWorktree()
 	}
-	return work, work.LostWithClone(), nil
+	return work, lost, nil
 }
 
 // RemoveCopy deletes copy c from disk: a worktree from its repo, where its
@@ -82,46 +89,57 @@ func UniqueWorkOf(ctx context.Context, isolation string, c Copy) (work gitops.Un
 // failure the copy is left in place. It returns the archive path, or "" when
 // nothing needed saving.
 func RemoveCopy(ctx context.Context, isolation string, c Copy, archiveDir, name string, discard bool) (string, error) {
-	if _, err := os.Lstat(c.Path); errors.Is(err, fs.ErrNotExist) {
+	_, statErr := os.Lstat(c.Path)
+	if errors.Is(statErr, fs.ErrNotExist) {
 		if isolation == config.IsolationWorktree && c.Source != "" {
 			_ = gitops.WorktreePrune(ctx, c.Source) // forget a deleted worktree
 		}
 		return "", nil
 	}
 	if !gitops.HasGitDir(c.Path) {
-		return "", fmt.Errorf("%s is not a git working copy; left in place", c.Path)
+		err := fmt.Errorf("%s is not a git working copy; left in place", c.Path)
+		return "", err
 	}
+	opts := gitops.RemoveOptions{Discard: discard, Repo: c.Repo}
 	if isolation == config.IsolationWorktree {
 		source := SourceOf(ctx, c)
 		if source == "" {
-			return "", fmt.Errorf("%s: %w", c.Path, ErrUnknownSource)
+			err := fmt.Errorf("%s: %w", c.Path, ErrUnknownSource)
+			return "", err
 		}
-		return gitops.RemoveWorktree(ctx, source, c.Path, archiveDir, name, gitops.RemoveOptions{Discard: discard, Repo: c.Repo})
+		archived, err := gitops.RemoveWorktree(ctx, source, c.Path, archiveDir, name, opts)
+		return archived, err
 	}
 	// The repo the copy was made from keeps what the copy shares with its
 	// remotes, so its bundle needn't hold that again.
 	base := SourceOf(ctx, c)
-	if !gitops.HasGitDir(base) {
-		base = ""
+	if gitops.HasGitDir(base) {
+		opts.Base = base
 	}
-	return gitops.RemoveClone(ctx, c.Path, archiveDir, name, gitops.RemoveOptions{Discard: discard, Base: base, Repo: c.Repo})
+	archived, err := gitops.RemoveClone(ctx, c.Path, archiveDir, name, opts)
+	return archived, err
 }
 
 // MoveCopy moves copy c to dest: with `git worktree move` for a worktree, so
 // its repo follows, or a rename for a clone.
 func MoveCopy(ctx context.Context, isolation string, c Copy, dest string) error {
 	if exists(dest) {
-		return fmt.Errorf("cannot move %s: %s already exists", c.Path, dest)
+		err := fmt.Errorf("cannot move %s: %s already exists", c.Path, dest)
+		return err
 	}
-	if err := os.MkdirAll(filepath.Dir(dest), 0o755); err != nil {
+	err := os.MkdirAll(filepath.Dir(dest), 0o755)
+	if err != nil {
 		return err
 	}
 	if isolation == config.IsolationWorktree {
 		source := SourceOf(ctx, c)
 		if source == "" {
-			return fmt.Errorf("%s: %w", c.Path, ErrUnknownSource)
+			err = fmt.Errorf("%s: %w", c.Path, ErrUnknownSource)
+			return err
 		}
-		return gitops.WorktreeMove(ctx, source, c.Path, dest)
+		err = gitops.WorktreeMove(ctx, source, c.Path, dest)
+		return err
 	}
-	return os.Rename(c.Path, dest)
+	err = os.Rename(c.Path, dest)
+	return err
 }

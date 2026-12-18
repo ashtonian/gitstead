@@ -60,20 +60,23 @@ func TestFastForward(t *testing.T) {
 				if after != mustGit(t, clone, "rev-parse", "origin/main") {
 					t.Error("not at its upstream")
 				}
-				if got, _ := os.ReadFile(filepath.Join(clone, "upstream.txt")); string(got) != "new\n" {
+				got, _ := os.ReadFile(filepath.Join(clone, "upstream.txt"))
+				if string(got) != "new\n" {
 					t.Error("working tree not updated")
 				}
 			} else if after != before {
 				t.Error("HEAD moved")
 			}
-			if got, err := os.ReadFile(filepath.Join(clone, "upstream.txt")); err == nil && strings.Contains(tt.name, "in the way") && string(got) != "mine\n" {
+			got, err := os.ReadFile(filepath.Join(clone, "upstream.txt"))
+			if err == nil && strings.Contains(tt.name, "in the way") && string(got) != "mine\n" {
 				t.Errorf("the file in the way now holds %q", got)
 			}
 		})
 	}
 	t.Run("up to date has nothing to say", func(t *testing.T) {
 		_, clone := remoteAndClone(t)
-		if updated, skipped, err := gitops.FastForward(ctx, clone); updated || skipped != "" || err != nil {
+		updated, skipped, err := gitops.FastForward(ctx, clone)
+		if updated || skipped != "" || err != nil {
 			t.Errorf("FastForward = %v, %q, %v", updated, skipped, err)
 		}
 	})
@@ -142,10 +145,12 @@ func TestFastForwardTo(t *testing.T) {
 			case !updated && after != before:
 				t.Error("HEAD moved")
 			}
-			if got, _ := os.ReadFile(filepath.Join(clone, "b.txt")); string(got) != string(b) {
+			got, _ := os.ReadFile(filepath.Join(clone, "b.txt"))
+			if string(got) != string(b) {
 				t.Errorf("b.txt was %q, now %q", b, got)
 			}
-			if got, _ := os.ReadFile(filepath.Join(clone, "upstream.txt")); strings.Contains(tt.name, "untracked") && string(got) != "mine\n" {
+			got, _ = os.ReadFile(filepath.Join(clone, "upstream.txt"))
+			if strings.Contains(tt.name, "untracked") && string(got) != "mine\n" {
 				t.Errorf("the file in the way now holds %q", got)
 			}
 		})
@@ -153,12 +158,14 @@ func TestFastForwardTo(t *testing.T) {
 	t.Run("up to date has nothing to say", func(t *testing.T) {
 		clone := behindBranch(t)
 		mustGit(t, clone, "reset", "-q", "--hard", "origin/main")
-		if updated, skipped, err := gitops.FastForwardTo(ctx, clone, "origin/main"); updated || skipped != "" || err != nil {
+		updated, skipped, err := gitops.FastForwardTo(ctx, clone, "origin/main")
+		if updated || skipped != "" || err != nil {
 			t.Errorf("FastForwardTo = %v, %q, %v", updated, skipped, err)
 		}
 	})
 	t.Run("a ref that doesn't resolve is an error", func(t *testing.T) {
-		if _, _, err := gitops.FastForwardTo(ctx, behindBranch(t), "origin/nowhere"); err == nil {
+		_, _, err := gitops.FastForwardTo(ctx, behindBranch(t), "origin/nowhere")
+		if err == nil {
 			t.Error("no error")
 		}
 	})
@@ -185,7 +192,8 @@ func TestRebase(t *testing.T) {
 		}, false, "git left it as it was", 0},
 		{"a merge under way is left alone", func(t *testing.T, c string) {
 			commitFile(t, c, "a.txt", "mine\n")
-			if _, err := gitops.Git(ctx, c, "merge", "-q", "origin/main"); err == nil {
+			_, err := gitops.Git(ctx, c, "merge", "-q", "origin/main")
+			if err == nil {
 				t.Fatal("the merge didn't stop")
 			}
 		}, false, "merge is in progress", 0},
@@ -205,10 +213,12 @@ func TestRebase(t *testing.T) {
 				t.Fatalf("Rebase = %v, %q", updated, skipped)
 			}
 			if !updated {
-				if after := mustGit(t, clone, "rev-parse", "HEAD"); after != before {
+				after := mustGit(t, clone, "rev-parse", "HEAD")
+				if after != before {
 					t.Error("HEAD moved")
 				}
-				if after := mustGit(t, clone, "status", "--porcelain"); after != status {
+				after = mustGit(t, clone, "status", "--porcelain")
+				if after != status {
 					t.Errorf("status was\n%s\nnow\n%s", status, after)
 				}
 				return
@@ -217,7 +227,8 @@ func TestRebase(t *testing.T) {
 			if err != nil || ahead != tt.ahead || behind != 0 {
 				t.Errorf("after the rebase: %d ahead, %d behind (%v)", ahead, behind, err)
 			}
-			if got := mustGit(t, clone, "rev-parse", "--abbrev-ref", "HEAD"); got != "agents/x" {
+			got := mustGit(t, clone, "rev-parse", "--abbrev-ref", "HEAD")
+			if got != "agents/x" {
 				t.Errorf("on %q", got)
 			}
 		})
@@ -226,7 +237,8 @@ func TestRebase(t *testing.T) {
 		clone := behindBranch(t)
 		mustGit(t, clone, "reset", "-q", "--hard", "origin/main")
 		commitFile(t, clone, "local.txt", "local\n")
-		if updated, skipped, err := gitops.Rebase(ctx, clone, "origin/main"); updated || skipped != "" || err != nil {
+		updated, skipped, err := gitops.Rebase(ctx, clone, "origin/main")
+		if updated || skipped != "" || err != nil {
 			t.Errorf("Rebase = %v, %q, %v", updated, skipped, err)
 		}
 	})
@@ -289,17 +301,21 @@ func TestStartAfreshDropsUpstream(t *testing.T) {
 	commitFile(t, clone, "published.txt", "pr\n")
 	mustGit(t, clone, "push", "-q", "-u", "origin", "agent")
 
-	if err := gitops.StartAfresh(ctx, clone, "agent", base); err != nil {
+	err := gitops.StartAfresh(ctx, clone, "agent", base)
+	if err != nil {
 		t.Fatal(err)
 	}
-	if got := mustGit(t, clone, "rev-parse", "HEAD"); got != base {
+	got := mustGit(t, clone, "rev-parse", "HEAD")
+	if got != base {
 		t.Errorf("HEAD = %s, want the base %s", got, base)
 	}
-	if upstream := gitops.Upstream(ctx, clone); upstream != "" {
+	upstream := gitops.Upstream(ctx, clone)
+	if upstream != "" {
 		t.Errorf("the branch still follows %s", upstream)
 	}
 	// Again with no upstream to drop.
-	if err := gitops.StartAfresh(ctx, clone, "agent", base); err != nil {
+	err = gitops.StartAfresh(ctx, clone, "agent", base)
+	if err != nil {
 		t.Fatal(err)
 	}
 }

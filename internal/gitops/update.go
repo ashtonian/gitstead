@@ -25,7 +25,8 @@ func FastForward(ctx context.Context, repoPath string) (updated bool, skipped st
 	if err != nil {
 		return false, "", nil
 	}
-	return fastForward(ctx, repoPath, upstream, true)
+	updated, skipped, err = fastForward(ctx, repoPath, upstream, true)
+	return updated, skipped, err
 }
 
 // FastForwardTo brings the checked-out branch of the repo at repoPath up to
@@ -39,7 +40,8 @@ func FastForwardTo(ctx context.Context, repoPath, ref string) (updated bool, ski
 	if !onBranch(ctx, repoPath) {
 		return false, "it is not on a branch", nil
 	}
-	return fastForward(ctx, repoPath, ref, false)
+	updated, skipped, err = fastForward(ctx, repoPath, ref, false)
+	return updated, skipped, err
 }
 
 // fastForward fast-forwards the checked-out branch to ref; with
@@ -52,24 +54,30 @@ func fastForward(ctx context.Context, repoPath, ref string, requireClean bool) (
 	case behind == 0:
 		return false, "", nil
 	case ahead > 0:
-		return false, fmt.Sprintf("it has diverged from %s: %d ahead, %d behind", ref, ahead, behind), nil
+		skipped = fmt.Sprintf("it has diverged from %s: %d ahead, %d behind", ref, ahead, behind)
+		return false, skipped, nil
 	}
-	if reason, err := busy(ctx, repoPath); reason != "" || err != nil {
-		return false, reason, err
+	skipped, err = busy(ctx, repoPath)
+	if skipped != "" || err != nil {
+		return false, skipped, err
 	}
 	if requireClean {
-		changes, err := GitOutput(ctx, repoPath, "status", "--porcelain=v1", "-z", "--untracked-files=no")
+		var changes []byte
+		changes, err = GitOutput(ctx, repoPath, "status", "--porcelain=v1", "-z", "--untracked-files=no")
 		if err != nil {
-			return false, "", fmt.Errorf("reading status of %s: %w", repoPath, err)
+			err = fmt.Errorf("reading status of %s: %w", repoPath, err)
+			return false, "", err
 		}
 		if len(changes) > 0 {
 			return false, "it has uncommitted changes", nil
 		}
 	}
-	if _, err := Git(ctx, repoPath, "merge", "--ff-only", "--no-overwrite-ignore", "--quiet", ref); err != nil {
+	_, err = Git(ctx, repoPath, "merge", "--ff-only", "--no-overwrite-ignore", "--quiet", ref)
+	if err != nil {
 		// Such as a change, an untracked file or an ignored one in the way:
 		// git kept everything.
-		return false, fmt.Sprintf("git left it as it was: %v", err), nil
+		skipped = fmt.Sprintf("git left it as it was: %v", err)
+		return false, skipped, nil
 	}
 	return true, "", nil
 }
@@ -89,8 +97,9 @@ func Rebase(ctx context.Context, repoPath, ref string) (updated bool, skipped st
 	if err != nil || behind == 0 {
 		return false, "", err
 	}
-	if reason, err := busy(ctx, repoPath); reason != "" || err != nil {
-		return false, reason, err
+	skipped, err = busy(ctx, repoPath)
+	if skipped != "" || err != nil {
+		return false, skipped, err
 	}
 	_, rebaseErr := Git(ctx, repoPath, "rebase", "--quiet", ref)
 	if rebaseErr == nil {
@@ -99,12 +108,16 @@ func Rebase(ctx context.Context, repoPath, ref string) (updated bool, skipped st
 	// busy found no operation under way, so one now is the rebase just
 	// started, and aborting it can't touch anyone else's.
 	if operationInProgress(ResolveGitDirs(ctx, repoPath).GitDir) == "" {
-		return false, fmt.Sprintf("git left it as it was: %v", rebaseErr), nil
+		skipped = fmt.Sprintf("git left it as it was: %v", rebaseErr)
+		return false, skipped, nil
 	}
-	if _, err := Git(ctx, repoPath, "rebase", "--abort"); err != nil {
-		return false, "", fmt.Errorf("aborting the rebase onto %s that stopped (%v): %w", ref, rebaseErr, err)
+	_, err = Git(ctx, repoPath, "rebase", "--abort")
+	if err != nil {
+		err = fmt.Errorf("aborting the rebase onto %s that stopped (%v): %w", ref, rebaseErr, err)
+		return false, "", err
 	}
-	return false, fmt.Sprintf("rebasing onto %s stopped, so it was aborted and left as it was: %v", ref, rebaseErr), nil
+	skipped = fmt.Sprintf("rebasing onto %s stopped, so it was aborted and left as it was: %v", ref, rebaseErr)
+	return false, skipped, nil
 }
 
 // busy returns what git is doing in the repo at repoPath, as a reason to
@@ -112,7 +125,8 @@ func Rebase(ctx context.Context, repoPath, ref string) (updated bool, skipped st
 func busy(ctx context.Context, repoPath string) (reason string, err error) {
 	err = CheckIdle(ctx, repoPath, true)
 	if errors.Is(err, ErrBusy) {
-		return err.Error(), nil
+		reason = err.Error()
+		return reason, nil
 	}
 	return "", err
 }
@@ -129,14 +143,16 @@ func onBranch(ctx context.Context, repoPath string) bool {
 // branch held before must be reachable elsewhere (CommitsOnlyOn is 0); git
 // refuses, and leaves the copy as it was, when a change is in the way.
 func StartAfresh(ctx context.Context, repoPath, branch, ref string) error {
-	if _, err := Git(ctx, repoPath, "switch", "--quiet", "--no-track", "--force-create", branch, ref); err != nil {
+	_, err := Git(ctx, repoPath, "switch", "--quiet", "--no-track", "--force-create", branch, ref)
+	if err != nil {
 		err = fmt.Errorf("starting %s afresh at %s: %w", branch, ref, err)
 		return err
 	}
 	// --force-create keeps an existing branch's upstream: the last agent's
 	// published branch, which status, pull and publish would then follow.
 	if GitExitCode(ctx, repoPath, "config", "--get", "branch."+branch+".merge") == 0 {
-		if _, err := Git(ctx, repoPath, "branch", "--unset-upstream", branch); err != nil {
+		_, err = Git(ctx, repoPath, "branch", "--unset-upstream", branch)
+		if err != nil {
 			err = fmt.Errorf("dropping %s's upstream: %w", branch, err)
 			return err
 		}
@@ -144,7 +160,8 @@ func StartAfresh(ctx context.Context, repoPath, branch, ref string) error {
 	if !fileExists(filepath.Join(repoPath, ".gitmodules")) {
 		return nil
 	}
-	if _, err := Git(ctx, repoPath, "submodule", "update", "--init", "--recursive", "--quiet"); err != nil {
+	_, err = Git(ctx, repoPath, "submodule", "update", "--init", "--recursive", "--quiet")
+	if err != nil {
 		err = fmt.Errorf("checking out %s's submodules: %w", ref, err)
 		return err
 	}

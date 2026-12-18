@@ -91,15 +91,18 @@ func Retire(ctx context.Context, spec *Spec, ws *state.WorkspaceState, agent str
 		}
 		out.Removed = append(out.Removed, l)
 		tomb := state.Tombstone{Workspace: spec.Name, Agent: agent, Repo: l.Repo, Path: l.Path, Branch: l.Branch, Retired: now}
-		if r := ws.Replica(agent); r != nil {
-			if c := r.CopyAt(l.Path); c != nil {
+		r := ws.Replica(agent)
+		if r != nil {
+			c := r.CopyAt(l.Path)
+			if c != nil {
 				tomb.CopyID, tomb.PR = c.CopyID, c.PR
 			}
 		}
 		if archived != "" {
 			entry := state.ArchiveEntry{Path: archived, Repo: l.Repo, Workspace: spec.Name, Agent: agent,
 				Source: l.Path, Branch: l.Branch, CopyID: tomb.CopyID, Created: now}
-			if meta, id, err := gitops.ReadArchive(archived); err == nil {
+			meta, id, err := gitops.ReadArchive(archived)
+			if err == nil {
 				entry.ID, entry.Work, entry.Created = id, meta.Work, meta.Created
 				if meta.Branch != "" {
 					entry.Branch = meta.Branch
@@ -126,14 +129,17 @@ func takeLease(opts RetireOptions, workspace, agent string) (*agents.Lease, erro
 		return lease, err
 	}
 	if !opts.Stop {
-		return nil, fmt.Errorf("%s/%s is running; stop it first (gitstead ws stop %s %s), or retire with --stop", workspace, agent, workspace, agent)
+		err = fmt.Errorf("%s/%s is running; stop it first (gitstead ws stop %s %s), or retire with --stop", workspace, agent, workspace, agent)
+		return nil, err
 	}
 	ended, err := agents.StopAll(path, opts.StopTimeout, false)
 	if err != nil {
 		return nil, err
 	}
 	if !ended {
-		return nil, fmt.Errorf("%s/%s is still running after %s; gitstead ws stop --kill ends it", workspace, agent, opts.StopTimeout)
+		err = fmt.Errorf("%s/%s is still running after %s; gitstead ws stop --kill ends it", workspace, agent, opts.StopTimeout)
+		return nil, err
 	}
-	return agents.Acquire(path, holder)
+	lease, err = agents.Acquire(path, holder)
+	return lease, err
 }

@@ -1,6 +1,7 @@
 package cmd
 
 import (
+	"errors"
 	"fmt"
 	"maps"
 	"slices"
@@ -32,7 +33,8 @@ func reapable(h workspace.CopyHealth, onDemand bool) bool {
 
 func (c *WSPruneCmd) Run(ctx *Context) error {
 	if c.Name == "" && !c.All {
-		return fmt.Errorf("give a workspace name or --all")
+		err := errors.New("give a workspace name or --all")
+		return err
 	}
 	cfg, err := ctx.LoadConfig()
 	if err != nil {
@@ -50,7 +52,8 @@ func (c *WSPruneCmd) Run(ctx *Context) error {
 	}
 
 	if !c.Yes && !c.DryRun && ctx.JSON {
-		return errNeedsYes("ws prune")
+		err = errNeedsYes("ws prune")
+		return err
 	}
 	reaped, failedRemovals := 0, 0
 	var doc retiredJSON
@@ -74,7 +77,8 @@ func (c *WSPruneCmd) Run(ctx *Context) error {
 			}
 			// Health is a summary; deletion needs the full inspection, and
 			// anything it can't vouch for is kept.
-			if work, lost, werr := workspace.UniqueWorkOf(ctx.GoCtx(), spec.Isolation, h.Copy); werr != nil || lost {
+			work, lost, werr := workspace.UniqueWorkOf(ctx.GoCtx(), spec.Isolation, h.Copy)
+			if werr != nil || lost {
 				if werr == nil {
 					fmt.Printf("  keeping %s: %s\n", h.Label(spec), work)
 				}
@@ -104,7 +108,8 @@ func (c *WSPruneCmd) Run(ctx *Context) error {
 			reaped += len(reap)
 			continue
 		}
-		if !c.Yes && !confirm(fmt.Sprintf("Remove %d copies of %q (clean, nothing beyond upstream)?", len(reap), name)) {
+		question := fmt.Sprintf("Remove %d copies of %q (clean, nothing beyond upstream)?", len(reap), name)
+		if !c.Yes && !confirm(question) {
 			fmt.Println("Skipped.")
 			continue
 		}
@@ -123,8 +128,10 @@ func (c *WSPruneCmd) Run(ctx *Context) error {
 			reportRetired(spec, r, ctx.Quiet)
 			doc.add(spec, r)
 		}
-		if err := recordRetired(cfg, st, name, retired, true); err != nil {
-			return fmt.Errorf("recording %s's removed copies: %w", name, err)
+		err = recordRetired(cfg, st, name, retired, true)
+		if err != nil {
+			err = fmt.Errorf("recording %s's removed copies: %w", name, err)
+			return err
 		}
 	}
 
@@ -133,11 +140,15 @@ func (c *WSPruneCmd) Run(ctx *Context) error {
 		if would == nil {
 			would = []copyRefJSON{}
 		}
-		return ctx.finish(map[string][]copyRefJSON{"would_remove": would}, nil)
+		wouldRemove := map[string][]copyRefJSON{"would_remove": would}
+		err = ctx.finish(wouldRemove, nil)
+		return err
 	}
 	fmt.Printf("Removed %d copies.\n", reaped)
 	if doc.Removed == nil {
 		doc.Removed = []copyRefJSON{}
 	}
-	return ctx.finish(doc, outcome(failedRemovals, reaped+failedRemovals, "copies could not be removed"))
+	failed := outcome(failedRemovals, reaped+failedRemovals, "copies could not be removed")
+	err = ctx.finish(doc, failed)
+	return err
 }

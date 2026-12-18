@@ -74,7 +74,8 @@ func (m ArchiveMeta) LeansOn(repo, path string) bool {
 		return false
 	}
 	base, path := filepath.Clean(m.Base), filepath.Clean(path)
-	return base == path || strings.HasPrefix(base, path+string(filepath.Separator))
+	inside := base == path || strings.HasPrefix(base, path+string(filepath.Separator))
+	return inside
 }
 
 type archiveScope int
@@ -118,8 +119,10 @@ func archive(ctx context.Context, repoPath, dir, name string, opts archiveOption
 		return "", nil
 	}
 
-	if err := pathutil.MkdirAll(dir, 0o700); err != nil {
-		return "", fmt.Errorf("creating archive dir: %w", err)
+	err = pathutil.MkdirAll(dir, 0o700)
+	if err != nil {
+		err = fmt.Errorf("creating archive dir: %w", err)
+		return "", err
 	}
 	id := newArchiveID(name)
 	bundle := filepath.Join(dir, id+".bundle")
@@ -137,10 +140,13 @@ func archive(ctx context.Context, repoPath, dir, name string, opts archiveOption
 	if err != nil {
 		return "", err
 	}
+	withWork := slices.Collect(maps.Keys(work.Submodules))
 	for _, sub := range immediate {
-		if !slices.ContainsFunc(slices.Collect(maps.Keys(work.Submodules)), func(p string) bool {
-			return p == sub || strings.HasPrefix(p, sub+"/")
-		}) {
+		holdsWork := slices.ContainsFunc(withWork, func(p string) bool {
+			within := p == sub || strings.HasPrefix(p, sub+"/")
+			return within
+		})
+		if !holdsWork {
 			continue
 		}
 		subOpts := archiveOptions{scope: scopeClone}
@@ -149,7 +155,8 @@ func archive(ctx context.Context, repoPath, dir, name string, opts archiveOption
 		}
 		path, err := archive(ctx, filepath.Join(repoPath, sub), dir, name+"-"+pathutil.FileName(sub), subOpts)
 		if err != nil {
-			return "", fmt.Errorf("archiving submodule %s: %w", sub, err)
+			err = fmt.Errorf("archiving submodule %s: %w", sub, err)
+			return "", err
 		}
 		if meta.Submodules == nil {
 			meta.Submodules = map[string]string{}
@@ -166,16 +173,21 @@ func archive(ctx context.Context, repoPath, dir, name string, opts archiveOption
 		lfs := filepath.Join(ResolveGitDirs(ctx, repoPath).CommonDir, "lfs", "objects")
 		if hasFiles(lfs) {
 			meta.LFS = filepath.Join(dir, id+".lfs")
-			if err := linkTree(lfs, meta.LFS); err != nil {
-				return "", fmt.Errorf("keeping LFS objects: %w", err)
+			err = linkTree(lfs, meta.LFS)
+			if err != nil {
+				err = fmt.Errorf("keeping LFS objects: %w", err)
+				return "", err
 			}
-			if err := pathutil.SyncTree(meta.LFS); err != nil {
-				return "", fmt.Errorf("keeping LFS objects: %w", err)
+			err = pathutil.SyncTree(meta.LFS)
+			if err != nil {
+				err = fmt.Errorf("keeping LFS objects: %w", err)
+				return "", err
 			}
 		}
 	}
 	if !ownLost {
-		if err := writeMeta(metaPath, meta); err != nil {
+		err = writeMeta(metaPath, meta)
+		if err != nil {
 			return "", err
 		}
 		return metaPath, nil
@@ -192,27 +204,34 @@ func archive(ctx context.Context, repoPath, dir, name string, opts archiveOption
 		// No limits: whatever the snapshot leaves out would be deleted.
 		snap, err := TakeSnapshot(ctx, repoPath, SnapshotLimits{Untracked: true})
 		if err != nil {
-			return "", fmt.Errorf("snapshotting working tree: %w", err)
+			err = fmt.Errorf("snapshotting working tree: %w", err)
+			return "", err
 		}
 		if len(snap.Skipped) > 0 {
-			return "", fmt.Errorf("cannot archive %s (%s); move it out first", snap.Skipped[0].Path, snap.Skipped[0].Reason)
+			err = fmt.Errorf("cannot archive %s (%s); move it out first", snap.Skipped[0].Path, snap.Skipped[0].Reason)
+			return "", err
 		}
-		if err := setRef("worktree", snap.Commit); err != nil {
+		err = setRef("worktree", snap.Commit)
+		if err != nil {
 			return "", err
 		}
 	}
 	if meta.Head != "" {
-		if err := setRef("head", meta.Head); err != nil {
+		err = setRef("head", meta.Head)
+		if err != nil {
 			return "", err
 		}
 	}
 	if opts.scope == scopeClone {
 		for i := 0; i < work.Stashes; i++ {
-			oid, err := Git(ctx, repoPath, "rev-parse", "stash@{"+strconv.Itoa(i)+"}")
+			number := strconv.Itoa(i)
+			oid, err := Git(ctx, repoPath, "rev-parse", "stash@{"+number+"}")
 			if err != nil {
-				return "", fmt.Errorf("reading stash %d: %w", i, err)
+				err = fmt.Errorf("reading stash %d: %w", i, err)
+				return "", err
 			}
-			if err := setRef("stash-"+strconv.Itoa(i), oid); err != nil {
+			err = setRef("stash-"+number, oid)
+			if err != nil {
 				return "", err
 			}
 		}
@@ -244,7 +263,8 @@ func archive(ctx context.Context, repoPath, dir, name string, opts archiveOption
 
 	meta.Bundle = bundle
 	meta.Restore = restoreCommand(meta, bundle, strings.TrimPrefix(refs, "refs/"))
-	if err := writeMeta(metaPath, meta); err != nil {
+	err = writeMeta(metaPath, meta)
+	if err != nil {
 		os.Remove(bundle)
 		return "", err
 	}
@@ -263,9 +283,12 @@ var (
 // it: against base, which must hold everything it leans on, or, with no base,
 // that it leans on nothing at all. A bundle that fails is deleted.
 func writeArchiveBundle(ctx context.Context, repoPath, base, path string, revs ...string) error {
-	if _, err := Git(ctx, repoPath, append([]string{"bundle", "create", "-q", path}, revs...)...); err != nil {
+	args := append([]string{"bundle", "create", "-q", path}, revs...)
+	_, err := Git(ctx, repoPath, args...)
+	if err != nil {
 		os.Remove(path)
-		return fmt.Errorf("writing bundle: %w", err)
+		err = fmt.Errorf("writing bundle: %w", err)
+		return err
 	}
 	verify := func() error {
 		if base != "" {
@@ -278,12 +301,15 @@ func writeArchiveBundle(ctx context.Context, repoPath, base, path string, revs .
 		}
 		return err
 	}
-	if err := verify(); err != nil {
+	err = verify()
+	if err != nil {
 		os.Remove(path)
-		return fmt.Errorf("verifying bundle: %w", err)
+		err = fmt.Errorf("verifying bundle: %w", err)
+		return err
 	}
 	// On disk before anything is deleted against it.
-	return pathutil.SyncFile(path)
+	err = pathutil.SyncFile(path)
+	return err
 }
 
 // bundlePrerequisites lists the commits the bundle at path needs a
@@ -298,13 +324,15 @@ func bundlePrerequisites(path string) ([]string, error) {
 	r := bufio.NewReader(f)
 	signature, err := r.ReadString('\n')
 	if err != nil || !strings.HasPrefix(signature, "# v") || !strings.HasSuffix(signature, " git bundle\n") {
-		return nil, fmt.Errorf("%s is not a git bundle", path)
+		err = fmt.Errorf("%s is not a git bundle", path)
+		return nil, err
 	}
 	var prereqs []string
 	for {
 		line, err := r.ReadString('\n')
 		if err != nil {
-			return nil, fmt.Errorf("reading %s: %w", path, err)
+			err = fmt.Errorf("reading %s: %w", path, err)
+			return nil, err
 		}
 		switch {
 		case line == "\n":
@@ -326,8 +354,9 @@ func restoreCommand(meta ArchiveMeta, bundle, refs string) string {
 	case meta.Base != "":
 		start = "git clone " + meta.Base + " restored"
 	}
-	return fmt.Sprintf("%s && cd restored && git fetch %s '+refs/*:refs/restored/*'"+
+	command := fmt.Sprintf("%s && cd restored && git fetch %s '+refs/*:refs/restored/*'"+
 		" && git stash apply --index refs/restored/%sworktree", start, bundle, refs)
+	return command
 }
 
 // ReadArchive returns the description of the archive at path -- a bundle,
@@ -340,10 +369,13 @@ func ReadArchive(path string) (ArchiveMeta, string, error) {
 	if err != nil {
 		return meta, "", err
 	}
-	if err := json.Unmarshal(data, &meta); err != nil {
-		return meta, "", fmt.Errorf("reading %s.json: %w", base, err)
+	err = json.Unmarshal(data, &meta)
+	if err != nil {
+		err = fmt.Errorf("reading %s.json: %w", base, err)
+		return meta, "", err
 	}
-	return meta, filepath.Base(base), nil
+	id := filepath.Base(base)
+	return meta, id, nil
 }
 
 // DeleteArchive deletes the archive at path: its bundle or archived clone,
@@ -359,15 +391,19 @@ func DeleteArchive(path string) error {
 		return err
 	}
 	if path == base && meta.Clone != path {
-		if _, serr := os.Lstat(path); serr == nil {
-			return fmt.Errorf("%s isn't described as an archived clone (no %s.json naming it), so it is left; delete it by hand if it is one", path, base)
+		_, statErr := os.Lstat(path)
+		if statErr == nil {
+			err = fmt.Errorf("%s isn't described as an archived clone (no %s.json naming it), so it is left; delete it by hand if it is one", path, base)
+			return err
 		}
 	}
 	for _, sub := range slices.Sorted(maps.Values(meta.Submodules)) {
 		if filepath.Dir(sub) != filepath.Dir(base) {
-			return fmt.Errorf("%s's submodule archive %s isn't beside it", path, sub)
+			err = fmt.Errorf("%s's submodule archive %s isn't beside it", path, sub)
+			return err
 		}
-		if err := DeleteArchive(sub); err != nil {
+		err = DeleteArchive(sub)
+		if err != nil {
 			return err
 		}
 	}
@@ -376,12 +412,14 @@ func DeleteArchive(path string) error {
 		dirs = append(dirs, base) // an archived clone
 	}
 	for _, dir := range dirs {
-		if err := pathutil.SafeRemoveAll(dir); err != nil {
+		err = pathutil.SafeRemoveAll(dir)
+		if err != nil {
 			return err
 		}
 	}
 	for _, f := range []string{base + ".bundle", base + ".json"} {
-		if err := os.Remove(f); err != nil && !errors.Is(err, fs.ErrNotExist) {
+		err = os.Remove(f)
+		if err != nil && !errors.Is(err, fs.ErrNotExist) {
 			return err
 		}
 	}
@@ -415,7 +453,8 @@ func treeSize(path string) int64 {
 		if err != nil || !d.Type().IsRegular() {
 			return nil
 		}
-		if info, err := d.Info(); err == nil {
+		info, err := d.Info()
+		if err == nil {
 			total += info.Size()
 		}
 		return nil
@@ -426,7 +465,9 @@ func treeSize(path string) int64 {
 // archiveBase is an archive's path without extension: its archived clone,
 // or the name its bundle and description share.
 func archiveBase(path string) string {
-	return strings.TrimSuffix(strings.TrimSuffix(path, ".bundle"), ".json")
+	base := strings.TrimSuffix(path, ".bundle")
+	base = strings.TrimSuffix(base, ".json")
+	return base
 }
 
 func writeMeta(path string, meta ArchiveMeta) error {
@@ -434,11 +475,14 @@ func writeMeta(path string, meta ArchiveMeta) error {
 	enc := json.NewEncoder(&data)
 	enc.SetEscapeHTML(false) // keep the restore command copy-pasteable
 	enc.SetIndent("", "  ")
-	if err := enc.Encode(meta); err != nil {
+	err := enc.Encode(meta)
+	if err != nil {
 		return err
 	}
-	if err := pathutil.WriteFileAtomic(path, data.Bytes(), 0o600); err != nil {
-		return fmt.Errorf("writing archive metadata: %w", err)
+	err = pathutil.WriteFileAtomic(path, data.Bytes(), 0o600)
+	if err != nil {
+		err = fmt.Errorf("writing archive metadata: %w", err)
+		return err
 	}
 	return nil
 }
@@ -459,14 +503,15 @@ func hasFiles(dir string) bool {
 // linkTree makes dst a copy of the files under src: hardlinks where it can,
 // which cost no space, copies across filesystems.
 func linkTree(src, dst string) error {
-	return filepath.WalkDir(src, func(path string, d fs.DirEntry, err error) error {
+	err := filepath.WalkDir(src, func(path string, d fs.DirEntry, err error) error {
 		if err != nil {
 			return err
 		}
 		rel, _ := filepath.Rel(src, path)
 		target := filepath.Join(dst, rel)
 		if d.IsDir() {
-			return os.MkdirAll(target, 0o700)
+			err = os.MkdirAll(target, 0o700)
+			return err
 		}
 		if os.Link(path, target) == nil {
 			return nil
@@ -480,12 +525,15 @@ func linkTree(src, dst string) error {
 		if err != nil {
 			return err
 		}
-		if _, err := io.Copy(out, in); err != nil {
+		_, err = io.Copy(out, in)
+		if err != nil {
 			out.Close()
 			return err
 		}
-		return out.Close()
+		err = out.Close()
+		return err
 	})
+	return err
 }
 
 // ErrHasWorktrees reports a clone with linked worktrees: deleting it would
@@ -519,28 +567,39 @@ type RemoveOptions struct {
 // save.
 func RemoveClone(ctx context.Context, repoPath, archiveDir, name string, opts RemoveOptions) (string, error) {
 	if !filepath.IsAbs(repoPath) {
-		return "", fmt.Errorf("refusing to remove clone at non-absolute path %q", repoPath)
+		err := fmt.Errorf("refusing to remove clone at non-absolute path %q", repoPath)
+		return "", err
 	}
-	if _, err := os.Lstat(repoPath); errors.Is(err, fs.ErrNotExist) {
+	_, err := os.Lstat(repoPath)
+	if errors.Is(err, fs.ErrNotExist) {
 		return "", nil
 	}
-	if linked, err := LinkedWorktrees(ctx, repoPath); err != nil {
-		return "", fmt.Errorf("keeping %s: listing its worktrees: %w", repoPath, err)
-	} else if len(linked) > 0 {
-		return "", fmt.Errorf("keeping %s: %w (%s); remove them first", repoPath, ErrHasWorktrees, strings.Join(linked, ", "))
+	linked, err := LinkedWorktrees(ctx, repoPath)
+	if err != nil {
+		err = fmt.Errorf("keeping %s: listing its worktrees: %w", repoPath, err)
+		return "", err
 	}
-	if err := CheckIdle(ctx, repoPath, true); err != nil {
-		return "", fmt.Errorf("keeping %s: %w", repoPath, err)
+	if len(linked) > 0 {
+		err = fmt.Errorf("keeping %s: %w (%s); remove them first", repoPath, ErrHasWorktrees, strings.Join(linked, ", "))
+		return "", err
+	}
+	err = CheckIdle(ctx, repoPath, true)
+	if err != nil {
+		err = fmt.Errorf("keeping %s: %w", repoPath, err)
+		return "", err
 	}
 	var archived string
 	if !opts.Discard {
 		var err error
 		aopts := archiveOptions{scope: scopeClone, base: opts.Base, keepHistory: opts.KeepHistory, repo: opts.Repo}
-		if archived, err = archive(ctx, repoPath, archiveDir, name, aopts); err != nil {
-			return "", fmt.Errorf("keeping %s: %w", repoPath, err)
+		archived, err = archive(ctx, repoPath, archiveDir, name, aopts)
+		if err != nil {
+			err = fmt.Errorf("keeping %s: %w", repoPath, err)
+			return "", err
 		}
 	}
-	if err := pathutil.SafeRemoveAll(repoPath); err != nil {
+	err = pathutil.SafeRemoveAll(repoPath)
+	if err != nil {
 		return archived, err
 	}
 	return archived, nil
@@ -556,28 +615,37 @@ func RemoveClone(ctx context.Context, repoPath, archiveDir, name string, opts Re
 // and what failed came after it was moved there.
 func ArchiveClone(ctx context.Context, repoPath, dir, name string) (string, error) {
 	if !filepath.IsAbs(repoPath) {
-		return "", fmt.Errorf("refusing to archive clone at non-absolute path %q", repoPath)
+		err := fmt.Errorf("refusing to archive clone at non-absolute path %q", repoPath)
+		return "", err
 	}
 	info, err := os.Lstat(repoPath)
 	switch {
 	case errors.Is(err, fs.ErrNotExist):
 		return "", nil
 	case err != nil:
-		return "", fmt.Errorf("keeping %s: %w", repoPath, err)
+		err = fmt.Errorf("keeping %s: %w", repoPath, err)
+		return "", err
 	case info.Mode()&fs.ModeSymlink != 0:
 		// Moving the link would leave the clone where it is.
 		target, _ := os.Readlink(repoPath)
-		return "", fmt.Errorf("keeping %s: it is a symlink to %s; archive that instead", repoPath, target)
+		err = fmt.Errorf("keeping %s: it is a symlink to %s; archive that instead", repoPath, target)
+		return "", err
 	}
-	if linked, err := LinkedWorktrees(ctx, repoPath); err != nil {
-		return "", fmt.Errorf("keeping %s: listing its worktrees: %w", repoPath, err)
-	} else if len(linked) > 0 {
-		return "", fmt.Errorf("keeping %s: %w (%s); remove them first", repoPath, ErrHasWorktrees, strings.Join(linked, ", "))
+	linked, err := LinkedWorktrees(ctx, repoPath)
+	if err != nil {
+		err = fmt.Errorf("keeping %s: listing its worktrees: %w", repoPath, err)
+		return "", err
+	}
+	if len(linked) > 0 {
+		err = fmt.Errorf("keeping %s: %w (%s); remove them first", repoPath, ErrHasWorktrees, strings.Join(linked, ", "))
+		return "", err
 	}
 	// A rebase or merge under way moves with the clone; a running git
 	// command could be cut off halfway through a copy.
-	if err := CheckIdle(ctx, repoPath, false); err != nil {
-		return "", fmt.Errorf("keeping %s: %w", repoPath, err)
+	err = CheckIdle(ctx, repoPath, false)
+	if err != nil {
+		err = fmt.Errorf("keeping %s: %w", repoPath, err)
+		return "", err
 	}
 
 	id := newArchiveID(name)
@@ -591,26 +659,33 @@ func ArchiveClone(ctx context.Context, repoPath, dir, name string) (string, erro
 		Restore: "gitstead archives restore " + id,
 	}
 	meta.Branch, _ = Git(ctx, repoPath, "symbolic-ref", "-q", "--short", "HEAD")
-	switch work, err := InspectUniqueWork(ctx, repoPath); {
+	work, err := InspectUniqueWork(ctx, repoPath)
+	switch {
 	case err != nil:
 		meta.Work += fmt.Sprintf(" (its work couldn't be inspected: %v)", err)
 	case work.LostWithClone():
 		meta.Work += ", with " + work.String()
 	}
 
-	if err := pathutil.MkdirAll(dir, 0o700); err != nil {
-		return "", fmt.Errorf("creating archive dir: %w", err)
-	}
-	metaPath := dest + ".json"
-	if err := writeMeta(metaPath, meta); err != nil {
+	err = pathutil.MkdirAll(dir, 0o700)
+	if err != nil {
+		err = fmt.Errorf("creating archive dir: %w", err)
 		return "", err
 	}
-	if err := pathutil.Move(repoPath, dest); err != nil {
-		if moved := (*pathutil.MovedError)(nil); errors.As(err, &moved) {
+	metaPath := dest + ".json"
+	err = writeMeta(metaPath, meta)
+	if err != nil {
+		return "", err
+	}
+	err = pathutil.Move(repoPath, dest)
+	if err != nil {
+		var moved *pathutil.MovedError
+		if errors.As(err, &moved) {
 			return dest, err
 		}
 		os.Remove(metaPath)
-		return "", fmt.Errorf("keeping %s: %w", repoPath, err)
+		err = fmt.Errorf("keeping %s: %w", repoPath, err)
+		return "", err
 	}
 	return dest, nil
 }
@@ -621,18 +696,24 @@ func ArchiveClone(ctx context.Context, repoPath, dir, name string) (string, erro
 // On an inspection or archive failure, or while git is busy in it, the
 // worktree is left in place. The worktree's backup refs go with it.
 func RemoveWorktree(ctx context.Context, source, path, archiveDir, name string, opts RemoveOptions) (string, error) {
-	if err := CheckIdle(ctx, path, true); err != nil {
-		return "", fmt.Errorf("keeping %s: %w", path, err)
+	err := CheckIdle(ctx, path, true)
+	if err != nil {
+		err = fmt.Errorf("keeping %s: %w", path, err)
+		return "", err
 	}
 	copyID := ReadCopyID(ctx, path)
 	var archived string
 	if !opts.Discard {
 		var err error
-		if archived, err = archive(ctx, path, archiveDir, name, archiveOptions{scope: scopeWorktree, base: source, repo: opts.Repo}); err != nil {
-			return "", fmt.Errorf("keeping %s: %w", path, err)
+		aopts := archiveOptions{scope: scopeWorktree, base: source, repo: opts.Repo}
+		archived, err = archive(ctx, path, archiveDir, name, aopts)
+		if err != nil {
+			err = fmt.Errorf("keeping %s: %w", path, err)
+			return "", err
 		}
 	}
-	if err := WorktreeRemove(ctx, source, path, true); err != nil {
+	err = WorktreeRemove(ctx, source, path, true)
+	if err != nil {
 		return archived, err
 	}
 	deleteCopyBackupRefs(ctx, source, copyID)
@@ -671,5 +752,7 @@ func remoteURLs(ctx context.Context, repoPath string) map[string]string {
 // newArchiveID names a new archive of name: unique, sortable by time, and
 // usable as a file name.
 func newArchiveID(name string) string {
-	return pathutil.FileName(name) + "-" + time.Now().UTC().Format("20060102T150405.000000000Z")
+	made := time.Now().UTC().Format("20060102T150405.000000000Z")
+	id := pathutil.FileName(name) + "-" + made
+	return id
 }
