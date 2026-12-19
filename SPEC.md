@@ -883,8 +883,9 @@ sync:
   # frequent cron runs. Duration string (e.g., "10m", "1h").
   min_fetch_interval: "10m"
 
-  # Deadlines; 0 means none. When one passes, git and everything it started
-  # is killed, and the error names the setting.
+  # Deadlines; 0 means none. When one passes, git and everything it started is
+  # asked to end, so that git deletes its lock files, and killed 2 s later. The
+  # error names the setting.
   timeout_per_repo: "5m"    # one repo's fetch, retries included
   backup_timeout: "2m"      # one working copy's backup and status read
   clone_timeout: "30m"      # one clone; one archive of a clone or copy before it is removed
@@ -2248,9 +2249,9 @@ in the clone action (never on adopt). Each command: `/bin/sh -c` in the
 checkout, stdin empty, its own session (no terminal), git's batch
 environment plus `GITSTEAD_EVENT`, `GITSTEAD_PATH`, `GITSTEAD_REPO`,
 `GITSTEAD_SOURCE`, `GITSTEAD_WORKSPACE`, `GITSTEAD_AGENT`, `GITSTEAD_BRANCH`,
-killed with its process group at `hooks.timeout`; output replaces
-`<state dir>/hooks/<name>.<event>.log`. The first failure stops the rest and
-returns `hook.Error` (command, log path, last 10 lines); the action still
+stopped with its process group at `hooks.timeout` (killed 2 s after it is asked
+to end); output replaces `<state dir>/hooks/<name>.<event>.log`. The first
+failure stops the rest and returns `hook.Error` (command, log path, last 10 lines); the action still
 records the checkout and reports the failure with the command that re-runs it.
 
 Every new checkout -- the repo's clone and each copy -- takes the shape the
@@ -2520,11 +2521,12 @@ release` and `ws prune` fetch what they may remove for the same reason, and
 keep what they can't fetch. One that isn't vacant is kept, recorded, holding
 that work, the claim given up and `Pick` run again, which passes it over, so
 the replicas there are and `max_agents` bound the passes. When only replicas
-holding work are left, those only commits hold are fetched, within 30 s
-altogether, and all are asked once more, from the state file as it is by then,
-before the claim refuses: their work may have landed after their last fetch. A
-vacant one has each copy put back on its
-agent's branch at its base (its landed commits archived and catalogued, `git
+holding work are left, those only commits hold, or that can't be read, are
+fetched, within 30 s altogether, and all are asked once more before the claim
+refuses: their work may have landed after their last fetch. The state file is
+read for each pass, and again once the lease is held: a replica whose retirement
+has begun is left to it. A vacant one has each copy put back on its agent's
+branch at its base (its landed commits archived and catalogued, `git
 switch --no-track --force-create <branch> <base>`, then `git branch
 --unset-upstream` when it has one, then its submodules); its copies' recorded
 `pr` and `published` are cleared. A replica that can't be readied for a reason

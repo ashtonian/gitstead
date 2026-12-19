@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/ashtonian/gitstead/internal/gitops"
 )
@@ -557,6 +558,51 @@ func TestFetch_KeepsTags(t *testing.T) {
 	tags := mustGit(t, clone, "tag")
 	if tags != "only-here" {
 		t.Errorf("tags after a fetch = %q, want only-here", tags)
+	}
+}
+
+// A fetch that runs out of time while it holds a ref's lock takes the lock with
+// it: one left behind would fail every later fetch. The hook runs while git
+// holds it.
+func TestFetch_StoppedLeavesNoLock(t *testing.T) {
+	remote, clone := remoteAndClone(t)
+	other := filepath.Join(t.TempDir(), "other")
+	mustGit(t, t.TempDir(), "clone", "-q", remote, other)
+	mustGit(t, other, "push", "-q", "origin", "HEAD:refs/heads/new")
+	held := filepath.Join(t.TempDir(), "held")
+	hook := filepath.Join(clone, ".git", "hooks", "reference-transaction")
+	script := "#!/bin/sh\n[ \"$1\" = prepared ] || exit 0\n: > '" + held + "'\nexec sleep 600\n"
+	err := os.WriteFile(hook, []byte(script), 0o700)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
+	defer cancel()
+	done := make(chan error, 1)
+	go func() {
+		err := gitops.Fetch(ctx, clone, "")
+		done <- err
+	}()
+	for ctx.Err() == nil {
+		_, statErr := os.Stat(held)
+		if statErr == nil {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	cancel()
+	err = <-done
+	if err == nil {
+		t.Fatal("a fetch that was stopped reported success")
+	}
+	err = os.Remove(hook)
+	if err != nil {
+		t.Fatal(err)
+	}
+	err = gitops.Fetch(context.Background(), clone, "")
+	if err != nil {
+		t.Errorf("the next fetch: %v", err)
 	}
 }
 

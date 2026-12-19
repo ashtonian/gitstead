@@ -319,6 +319,10 @@ func claimReplica(ctx *Context, cfg *config.Config, st *state.State, name string
 	var unready []string
 	refetched := false
 	for {
+		err := st.Reload() // other commands change it during a pass
+		if err != nil {
+			return nil, err
+		}
 		ws := st.Workspaces[name]
 		if ws == nil {
 			err := fmt.Errorf("workspace %q is not created; run 'gitstead ws create %s' first", name, name)
@@ -334,15 +338,20 @@ func claimReplica(ctx *Context, cfg *config.Config, st *state.State, name string
 		if errors.As(err, &none) && len(none.Unfinished) > 0 && !refetched {
 			refetched = true
 			refetchReplicas(ctx.GoCtx(), cfg, st, spec, none.Unfinished)
-			// Another command may have begun to retire one of them meanwhile.
-			err = st.Reload()
-			if err != nil {
-				return nil, err
-			}
 			continue
 		}
 		if err != nil {
 			return nil, err
+		}
+		// Pick inspects the replicas before it, which takes time, too.
+		err = st.Reload()
+		if err != nil {
+			picked.Release()
+			return nil, err
+		}
+		if !stillFree(st.Workspaces[name], picked) {
+			picked.Release()
+			continue
 		}
 		vacant, err := readyReplica(ctx, cfg, st, name, picked)
 		if err != nil {
@@ -401,13 +410,28 @@ func readyReplica(ctx *Context, cfg *config.Config, st *state.State, name string
 	return true, nil
 }
 
+// stillFree reports whether ws, read once picked's lease is held, still has its
+// replica as Pick found it: there and not being retired, or yet to be made.
+func stillFree(ws *state.WorkspaceState, picked *workspace.Picked) bool {
+	if ws == nil {
+		return false
+	}
+	r := ws.Replica(picked.Agent)
+	if r == nil {
+		return picked.New
+	}
+	free := !picked.New && r.Retiring.IsZero()
+	return free
+}
+
 // refetchLimit bounds how long a claim about to refuse waits for its fetches
 // altogether.
 const refetchLimit = 30 * time.Second
 
 // refetchReplicas brings up to date what the named agents' replicas know of
 // origin, where that can free them, saying which it couldn't: those go by what
-// they knew.
+// they knew. One it can't read it fetches too, which prunes refs to commits the
+// replica doesn't have.
 func refetchReplicas(ctx context.Context, cfg *config.Config, st *state.State, spec *workspace.Spec, names []string) {
 	var targets []workspace.Located
 	for _, agent := range names {
@@ -416,7 +440,7 @@ func refetchReplicas(ctx context.Context, cfg *config.Config, st *state.State, s
 			continue
 		}
 		freeable, err := spec.HeldByCommits(ctx, agent)
-		if err == nil && freeable {
+		if err != nil || freeable {
 			targets = append(targets, workspace.OfAgent(spec.Targets(), agent)...)
 		}
 	}
@@ -424,7 +448,7 @@ func refetchReplicas(ctx context.Context, cfg *config.Config, st *state.State, s
 	defer cancel()
 	results := fetchCopies(fctx, cfg, st, spec, targets, fetchPushed(spec))
 	if errors.Is(fctx.Err(), context.DeadlineExceeded) {
-		fmt.Fprintf(os.Stderr, "gitstead: fetching the replicas of %s that hold work took over %s; going by the last fetch\n", spec.Name, refetchLimit)
+		fmt.Fprintf(os.Stderr, "gitstead: fetching the replicas of %s that hold work took over %s; going by the last fetch ('gitstead ws fetch %s' has longer)\n", spec.Name, refetchLimit, spec.Name)
 		return
 	}
 	for _, r := range results {

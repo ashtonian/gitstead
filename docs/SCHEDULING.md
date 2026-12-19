@@ -34,7 +34,8 @@ Nothing waits on a person or hangs forever:
   fails with git's own message instead. Load keys into an agent, or use a
   credential helper.
 - Every external call has a deadline, and the error names the setting that
-  ran out. When one passes, git is killed along with everything it started.
+  ran out. When one passes, git and everything it started is asked to end, so
+  that git deletes its lock files, and killed 2 seconds later.
 
 | Setting | Default | Bounds |
 | --- | --- | --- |
