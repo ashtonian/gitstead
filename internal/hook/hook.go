@@ -92,7 +92,7 @@ func (e *Error) Unwrap() error { return e.Err }
 
 // Run runs h's commands in order and stops at the first that fails,
 // returning an *Error. Each runs with /bin/sh -c in h.Dir, with no input and
-// no terminal, in a process group of its own that is killed when Timeout
+// no terminal, in a process group of its own that is stopped when Timeout
 // passes or ctx ends. The output of the run replaces h's log.
 func (r Runner) Run(ctx context.Context, h Hook) error {
 	if len(h.Commands) == 0 {

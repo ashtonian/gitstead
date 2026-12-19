@@ -8,6 +8,8 @@ import (
 )
 
 // Fetch fetches all remotes with pruning and tags using the given SSH key.
+// fetch.pruneTags doesn't apply: the commits a tag made here reaches may be
+// nowhere else. Only a remote's own refspec into refs/tags still prunes tags.
 // It returns ErrLocked (without fetching) if the repo has an active git lock.
 func Fetch(ctx context.Context, repoPath, sshKeyPath string) error {
 	locked, file := IsLocked(ctx, repoPath)
@@ -15,7 +17,7 @@ func Fetch(ctx context.Context, repoPath, sshKeyPath string) error {
 		err := fmt.Errorf("%w: %s", ErrLocked, file)
 		return err
 	}
-	_, err := GitWithSSHKey(ctx, repoPath, sshKeyPath, "fetch", "--all", "--prune", "--tags")
+	_, err := GitWithSSHKey(ctx, repoPath, sshKeyPath, "fetch", "--all", "--prune", "--no-prune-tags", "--tags")
 	return err
 }
 

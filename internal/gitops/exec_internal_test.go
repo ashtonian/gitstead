@@ -36,23 +36,32 @@ func TestGit_NeverPrompts(t *testing.T) {
 	}
 }
 
-// Cancelling a git command also kills what it started, so a helper holding
-// the output pipes open can't keep the caller waiting.
-func TestGit_CancelKillsHelpers(t *testing.T) {
-	ctx, cancel := context.WithCancel(context.Background())
-	done := make(chan error, 1)
-	go func() {
-		_, err := Git(ctx, t.TempDir(), "-c", "alias.hang=!sleep 600 | cat", "hang")
-		done <- err
-	}()
-	time.Sleep(200 * time.Millisecond)
-	cancel()
-	select {
-	case err := <-done:
-		if err == nil {
-			t.Fatal("a cancelled command reported success")
-		}
-	case <-time.After(killGrace - time.Second):
-		t.Fatal("git was cancelled but its children kept the call waiting")
+// Cancelling a git command also stops what it started, so a helper holding
+// the output pipes open can't keep the caller waiting, even one that ignores
+// being asked to end.
+func TestGit_CancelStopsHelpers(t *testing.T) {
+	tests := []struct{ name, helper string }{
+		{"ends when asked", "sleep 600 | cat"},
+		{"ignores being asked", "trap '' TERM; sleep 600 | cat"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			ctx, cancel := context.WithCancel(context.Background())
+			done := make(chan error, 1)
+			go func() {
+				_, err := Git(ctx, t.TempDir(), "-c", "alias.hang=!"+tt.helper, "hang")
+				done <- err
+			}()
+			time.Sleep(200 * time.Millisecond)
+			cancel()
+			select {
+			case err := <-done:
+				if err == nil {
+					t.Fatal("a cancelled command reported success")
+				}
+			case <-time.After(killGrace - time.Second):
+				t.Fatal("git was cancelled but its children kept the call waiting")
+			}
+		})
 	}
 }

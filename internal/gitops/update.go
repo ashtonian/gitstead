@@ -252,8 +252,8 @@ func checkSwitchable(ctx context.Context, repoPath, branch string) error {
 }
 
 // CommitsOnlyOn counts the commits local branch reaches that no other
-// branch or tag does and that aren't pushed (see pushed): what moving the
-// branch would orphan. A stash made on top of them doesn't count, since
+// branch or tag does and that aren't on a branch of origin or of keeper (see
+// keptBy): what moving the branch would orphan. A stash made on top of them doesn't count, since
 // popping it would let them go. A branch that doesn't exist reaches none.
 func CommitsOnlyOn(ctx context.Context, repoPath, keeper, branch string) (int, error) {
 	exists, err := hasRef(ctx, repoPath, "refs/heads/"+branch)
@@ -279,8 +279,8 @@ func hasRef(ctx context.Context, repoPath, ref string) (bool, error) {
 	return true, nil
 }
 
-// countOnlyOn counts the commits revs reach that aren't pushed (see pushed)
-// and that no tag or local branch but branch does.
+// countOnlyOn counts the commits revs reach that aren't on a branch of origin
+// or of keeper (see keptBy) and that no tag or local branch but branch does.
 func countOnlyOn(ctx context.Context, repoPath, keeper, branch string, revs []string) (int, error) {
 	kept, err := keptBy(ctx, keeper, repoPath)
 	if err != nil {

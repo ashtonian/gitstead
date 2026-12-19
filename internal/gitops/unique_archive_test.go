@@ -336,6 +336,221 @@ func TestInspectUniqueWork(t *testing.T) {
 	}
 }
 
+// A clone starts with the tags of the repository it was made from, such as a
+// release's on no branch. Those stay when the clone goes, so only a tag made
+// in the clone is work of its own.
+func TestInspectUniqueWork_TagsOfTheRepoItWasMadeFrom(t *testing.T) {
+	ctx := context.Background()
+	release := func(t *testing.T, repo, tag string) {
+		t.Helper()
+		mustGit(t, repo, "switch", "-q", "--detach", "origin/main")
+		commitFile(t, repo, tag+".txt", tag+"\n")
+		mustGit(t, repo, "tag", "-a", "-m", tag, tag)
+		mustGit(t, repo, "switch", "-q", "main")
+	}
+	tests := []struct {
+		name  string
+		setup func(t *testing.T, source, clone string)
+		work  int // commits left as the clone's own
+	}{
+		{"only the repo's tags", func(t *testing.T, source, clone string) {}, 0},
+		{"a tag the clone hasn't fetched", func(t *testing.T, source, clone string) {
+			release(t, source, "v2")
+		}, 0},
+		{"a tag made in the clone", func(t *testing.T, source, clone string) {
+			release(t, clone, "mine")
+		}, 1},
+		{"a tag made on the repo's", func(t *testing.T, source, clone string) {
+			mustGit(t, clone, "switch", "-q", "--detach", "v1")
+			commitFile(t, clone, "patch.txt", "patch\n")
+			mustGit(t, clone, "tag", "v1-patched")
+			mustGit(t, clone, "switch", "-q", "main")
+		}, 1},
+		{"a message of its own on a pushed commit", func(t *testing.T, source, clone string) {
+			mustGit(t, clone, "tag", "-a", "-m", "a message", "noted", "origin/main")
+		}, 1},
+		{"a message a tag of the repo has too", func(t *testing.T, source, clone string) {
+			mustGit(t, source, "tag", "-a", "-m", "a message", "noted", "main")
+			mustGit(t, clone, "fetch", "-q", source, "refs/tags/noted:refs/tags/noted")
+		}, 0},
+		{"a message whose tag the repo has deleted", func(t *testing.T, source, clone string) {
+			mustGit(t, source, "tag", "-a", "-m", "a message", "noted", "main")
+			mustGit(t, clone, "fetch", "-q", source, "refs/tags/noted:refs/tags/noted")
+			mustGit(t, source, "tag", "-d", "noted")
+		}, 1},
+		{"a tag the repo has deleted", func(t *testing.T, source, clone string) {
+			mustGit(t, source, "tag", "-d", "v1")
+		}, 1},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			remote, source := remoteAndClone(t)
+			release(t, source, "v1")
+			clone := filepath.Join(t.TempDir(), "copy")
+			err := gitops.CloneFromSource(ctx, source, clone, remote, "agent", "main", false, gitops.CloneOptions{})
+			if err != nil {
+				t.Fatal(err)
+			}
+			mustGit(t, clone, "config", "user.email", "test@test.com")
+			mustGit(t, clone, "config", "user.name", "Test")
+			mustGit(t, clone, "branch", "-q", "main", "origin/main")
+			tt.setup(t, source, clone)
+			mustGit(t, clone, "switch", "-q", "agent")
+
+			u, err := gitops.InspectUniqueWork(ctx, clone, source)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if u.OtherRefCommits != tt.work || u.LostWithClone() != (tt.work > 0) {
+				t.Errorf("unique work = %s, want %d commits of its own", u, tt.work)
+			}
+			// Not merged anywhere, so only the repo's own tags leave it landed.
+			landed, err := gitops.Landed(ctx, clone, source, "origin/main", gitops.LocalWork())
+			if err != nil {
+				t.Fatal(err)
+			}
+			if landed != (tt.work == 0) {
+				t.Errorf("Landed = %v with %d commits of its own", landed, tt.work)
+			}
+			archived, err := gitops.RemoveClone(ctx, clone, t.TempDir(), "copy", gitops.RemoveOptions{Base: source})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if (archived != "") != (tt.work > 0) {
+				t.Errorf("archived %q with %d commits of its own", archived, tt.work)
+			}
+		})
+	}
+}
+
+// A tag of the repo a clone was made from keeps the clone's commits only where
+// that repo is another than the clone and has all of them.
+func TestInspectUniqueWork_TagsThatKeepNothing(t *testing.T) {
+	ctx := context.Background()
+	const id = "4d7a214614ab2935c943f9e0ff69d22eadbb8f32b1258daaa5e2ca24d17e2393"
+	object := filepath.Join("lfs", "objects", id[:2], id[2:4], id)
+	addObject := func(t *testing.T, repo string) {
+		t.Helper()
+		path := filepath.Join(repo, ".git", object)
+		err := os.MkdirAll(filepath.Dir(path), 0o755)
+		if err != nil {
+			t.Fatal(err)
+		}
+		writeFile(t, path, []byte("big\n"))
+	}
+	newRepo := func(t *testing.T) string {
+		_, source := remoteAndClone(t)
+		return source
+	}
+	cloned := func(args ...string) func(t *testing.T, clone string) string {
+		return func(t *testing.T, clone string) string {
+			mustGit(t, clone, "config", "uploadpack.allowFilter", "true")
+			source := filepath.Join(t.TempDir(), "source")
+			args := append([]string{"clone", "-q", "--branch", "mine"}, args...)
+			mustGit(t, clone, append(args, "file://"+clone, source)...)
+			return source
+		}
+	}
+	tests := []struct {
+		name   string
+		keeper func(t *testing.T, clone string) string
+		work   int // commits left as the clone's own
+	}{
+		{"none", func(*testing.T, string) string { return "" }, 2},
+		{"the clone itself", func(_ *testing.T, clone string) string { return clone }, 2},
+		{"a repository without the tag", func(t *testing.T, _ string) string {
+			source := newRepo(t)
+			return source
+		}, 2},
+		{"one with all of it", func(t *testing.T, clone string) string {
+			source := newRepo(t)
+			mustGit(t, source, "fetch", "-q", clone, "tag", "mine")
+			addObject(t, source)
+			return source
+		}, 0},
+		{"one without its LFS object", func(t *testing.T, clone string) string {
+			source := newRepo(t)
+			mustGit(t, source, "fetch", "-q", clone, "tag", "mine")
+			return source
+		}, 2},
+		{"one whose git prunes tags", func(t *testing.T, clone string) string {
+			source := cloned()(t, clone)
+			addObject(t, source)
+			mustGit(t, source, "config", "fetch.pruneTags", "true")
+			return source
+		}, 2},
+		{"one that fetches its remote's tags as its own", func(t *testing.T, clone string) string {
+			source := cloned()(t, clone)
+			addObject(t, source)
+			mustGit(t, source, "config", "--add", "remote.origin.fetch", "+refs/tags/*:refs/tags/*")
+			return source
+		}, 2},
+		{"one that says it doesn't prune tags", func(t *testing.T, clone string) string {
+			source := cloned()(t, clone)
+			addObject(t, source)
+			mustGit(t, source, "config", "--add", "fetch.pruneTags", "true")
+			mustGit(t, source, "config", "--add", "fetch.pruneTags", "false")
+			mustGit(t, source, "config", "remote.origin.pruneTags", "false")
+			return source
+		}, 0},
+		{"a shallow one", cloned("--depth", "1"), 2},
+		{"a partial one", cloned("--filter=blob:none", "--no-checkout"), 2},
+		{"a partial one no longer marked so", func(t *testing.T, clone string) string {
+			source := cloned("--filter=blob:none", "--no-checkout")(t, clone)
+			mustGit(t, source, "remote", "remove", "origin")
+			return source
+		}, 2},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			_, clone := remoteAndClone(t)
+			mustGit(t, clone, "switch", "-q", "--detach")
+			commitFile(t, clone, "mine.txt", "mine\n")
+			commitFile(t, clone, "big.bin", "version https://git-lfs.github.com/spec/v1\noid sha256:"+id+"\nsize 4\n")
+			mustGit(t, clone, "tag", "mine")
+			mustGit(t, clone, "switch", "-q", "main")
+			keeper := tt.keeper(t, clone)
+			addObject(t, clone)
+
+			u, err := gitops.InspectUniqueWork(ctx, clone, keeper)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if u.OtherRefCommits != tt.work {
+				t.Errorf("%s, want %d commits only its tag reaches", u, tt.work)
+			}
+		})
+	}
+}
+
+// A repo whose tag names a commit it lost can't say what its tags keep.
+func TestInspectUniqueWork_ADamagedTagIsAnError(t *testing.T) {
+	_, clone := remoteAndClone(t)
+	mustGit(t, clone, "switch", "-q", "--detach")
+	commitFile(t, clone, "mine.txt", "mine\n")
+	mustGit(t, clone, "tag", "mine")
+	tagged := mustGit(t, clone, "rev-parse", "HEAD")
+	_, damaged := remoteAndClone(t)
+	writeFile(t, filepath.Join(damaged, ".git", "refs", "tags", "mine"), []byte(tagged+"\n"))
+	u, err := gitops.InspectUniqueWork(context.Background(), clone, damaged)
+	if err == nil && !u.LostWithClone() {
+		t.Error("a repository that lost the commit keeps it")
+	}
+}
+
+// A clone missing a commit one of its own refs names is damaged: that is an
+// error, not a commit to pass over as a tag it hasn't fetched is.
+func TestInspectUniqueWork_AMissingCommitIsAnError(t *testing.T) {
+	_, clone := remoteAndClone(t)
+	_, source := remoteAndClone(t)
+	ref := filepath.Join(clone, ".git", "refs", "heads", "broken")
+	writeFile(t, ref, []byte("1111111111111111111111111111111111111111\n"))
+	u, err := gitops.InspectUniqueWork(context.Background(), clone, source)
+	if err == nil {
+		t.Errorf("inspected a damaged clone as %s", u)
+	}
+}
+
 func TestInspectUniqueWork_NoRemoteMeansEverythingIsUnique(t *testing.T) {
 	u, err := gitops.InspectUniqueWork(context.Background(), setupTestRepo(t), "")
 	if err != nil {
@@ -847,6 +1062,57 @@ func TestRemoveWorktree_KeepsBranchAndArchivesWorkingTree(t *testing.T) {
 	}
 	if got, _ := os.ReadFile(filepath.Join(restored, "agent.txt")); string(got) != "uncommitted\n" {
 		t.Errorf("restored agent.txt = %q", got)
+	}
+}
+
+// A submodule comes with the tags of its remote too. Those the same submodule
+// has in the repo a copy was made from aren't the copy's work; one made in the
+// copy is, and so are all of them when that repo is the copy.
+func TestInspectUniqueWork_TagsOfASubmodule(t *testing.T) {
+	ctx := context.Background()
+	root := t.TempDir()
+	subRemote, seed := remoteAndClone(t)
+	mustGit(t, seed, "switch", "-q", "--detach")
+	commitFile(t, seed, "release.txt", "v1\n")
+	mustGit(t, seed, "tag", "v1")
+	mustGit(t, seed, "push", "-q", "origin", "v1")
+	remote, source := remoteAndClone(t)
+	mustGit(t, source, "-c", "protocol.file.allow=always", "submodule", "add", "-q", subRemote, "lib")
+	mustGit(t, source, "commit", "-qm", "add lib")
+	mustGit(t, source, "push", "-q", "origin", "HEAD:main")
+	clone := filepath.Join(root, "copy")
+	mustGit(t, root, "-c", "protocol.file.allow=always", "clone", "-q", "--recurse-submodules", remote, clone)
+	worktree := filepath.Join(root, "worktree")
+	mustGit(t, source, "worktree", "add", "-q", "--detach", worktree)
+	mustGit(t, worktree, "-c", "protocol.file.allow=always", "submodule", "update", "-q", "--init")
+
+	held := func(repo, keeper string) bool {
+		t.Helper()
+		u, err := gitops.InspectUniqueWork(ctx, repo, keeper)
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, found := u.Submodules["lib"]
+		return found
+	}
+	if held(clone, source) {
+		t.Error("a clone is held by a tag its repo's submodule has")
+	}
+	if held(worktree, source) {
+		t.Error("a worktree is held by a tag its repo's submodule has")
+	}
+	if !held(clone, "") || !held(clone, clone) {
+		t.Error("a tag nothing else is known to have doesn't hold the clone")
+	}
+	lib := filepath.Join(clone, "lib")
+	mustGit(t, lib, "config", "user.email", "test@test.com")
+	mustGit(t, lib, "config", "user.name", "Test")
+	mustGit(t, lib, "switch", "-q", "--detach")
+	commitFile(t, lib, "mine.txt", "mine\n")
+	mustGit(t, lib, "tag", "mine")
+	mustGit(t, lib, "switch", "-q", "--detach", "origin/main")
+	if !held(clone, source) {
+		t.Error("a tag made in the clone's submodule doesn't hold it")
 	}
 }
 

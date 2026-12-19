@@ -127,7 +127,7 @@ workspace_defaults:
 (`overrides[].hooks`); the most specific list wins and an empty list runs
 nothing. A copy runs its repo's `post_create`, then its workspace's. Each
 command runs with `/bin/sh -c` in the checkout, in order, with no input and
-no terminal, in a process group of its own that the timeout kills whole. Each
+no terminal, in a process group of its own that the timeout stops whole. Each
 is told where it is:
 
 | Variable | Value |

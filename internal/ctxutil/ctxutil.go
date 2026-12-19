@@ -18,8 +18,8 @@ func WithTimeout(ctx context.Context, d time.Duration) (context.Context, context
 }
 
 // TimedOut rewords err when ctx's deadline caused it, naming the setting
-// that bounds the operation; otherwise a killed git reads only "signal:
-// killed".
+// that bounds the operation; otherwise a stopped git reads only "signal:
+// terminated".
 func TimedOut(ctx context.Context, err error, what string, d time.Duration, setting string) error {
 	if err == nil || !errors.Is(ctx.Err(), context.DeadlineExceeded) {
 		return err

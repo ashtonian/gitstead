@@ -217,12 +217,18 @@ git -C "$P" rev-parse HEAD > "$R/next.head"
 
 // TestE2E_ClaimFetchesBeforeItRefuses: at max_agents every replica holds
 // commits it knows on no remote. One's were merged since its last fetch, which
-// a claim finds out before it refuses; the other's weren't, and hold it. It all
-// happens in one run, since starting one fetches.
+// a claim finds out before it refuses; the other's weren't, and hold it. A ref
+// to a commit the replica doesn't have, which the fetch prunes, doesn't change
+// that. It all happens in one run, since starting one fetches.
 func TestE2E_ClaimFetchesBeforeItRefuses(t *testing.T) {
-	for _, isolation := range []string{"clone", "worktree"} {
-		t.Run(isolation, func(t *testing.T) {
-			w := newLandedWorld(t, isolation)
+	tests := []struct{ name, isolation, damage string }{
+		{"clone", "clone", ""},
+		{"worktree", "worktree", ""},
+		{"clone with a damaged ref", "clone", `echo 1111111111111111111111111111111111111111 > "$MERGED/.git/refs/remotes/origin/gone"`},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			w := newLandedWorld(t, tt.isolation)
 			// The forge takes the branch itself: a push, by URL too, would leave
 			// a remote-tracking branch in the replica.
 			w.inRun(t, fmt.Sprintf(`set -e
@@ -241,9 +247,10 @@ commit "$FORGE" "feature (#1)"
 git -C "$FORGE" push -q origin HEAD:main
 "$G" ws release --keep "$MERGED"
 "$G" ws release --keep "$OPEN"
+%s
 set +e
 "$G" ws claim --label next > "$R/next" 2> "$R/next.err"
-"$G" ws claim --label last > "$R/last" 2> "$R/last.err"; echo $? > "$R/last.code"`, w.forge))
+"$G" ws claim --label last > "$R/last" 2> "$R/last.err"; echo $? > "$R/last.code"`, w.forge, tt.damage))
 			next := w.result(t, "next")
 			if filepath.Base(next) != "agent-2" {
 				t.Errorf("the claim took %q, want agent-2, whose work is merged:\n%s", next, w.result(t, "next.err"))
@@ -256,46 +263,69 @@ set +e
 	}
 }
 
-// TestE2E_ClaimLeavesAReplicaBeingRetired: while a claim fetches the replicas
-// holding work, agent-2's, whose work is merged, begins to be retired. A
-// worktree linked to it keeps it there, still being retired, so the claim
-// doesn't take it. The fetch itself runs the retire, through the command git
-// starts to serve it.
+// TestE2E_ClaimLeavesAReplicaBeingRetired: while a claim is at work, a replica
+// it could take begins to be retired. A worktree linked to that one keeps it
+// there, still being retired, so the claim doesn't take it. A command git runs
+// for the claim starts the retire: the one that serves its fetch, or the one
+// git status asks what changed.
 func TestE2E_ClaimLeavesAReplicaBeingRetired(t *testing.T) {
-	w := newLandedWorld(t, "clone")
-	w.inRun(t, fmt.Sprintf(`set -e
-FORGE=%q
-commit() { git -C "$1" -c user.name=e2e -c user.email=e2e@test.local commit -qm "$2"; }
-MERGED=$("$G" ws claim --label merged)
-OPEN=$("$G" ws claim --label open)
-for P in "$MERGED" "$OPEN"; do
-  echo work > "$P/$(basename "$P").txt"
-  git -C "$P" add .
-  commit "$P" work
-done
-git -C "$FORGE" fetch -q "$MERGED" HEAD:refs/heads/feature
+	const (
+		onFetch  = `git -C "$(git -C "$SECOND" remote get-url gitstead)" config remote.origin.uploadpack`
+		onStatus = `git -C "$SECOND" config core.fsmonitor`
+	)
+	tests := []struct{ name, replicas, retire, when string }{
+		// Both hold commits; agent-2's are merged, which the fetch shows.
+		{"as it looks for merged work", `work "$SECOND"
+work "$THIRD"
+git -C "$FORGE" fetch -q "$SECOND" HEAD:refs/heads/feature
 git -C "$FORGE" merge -q --squash feature
 commit "$FORGE" "feature (#1)"
-git -C "$FORGE" push -q origin HEAD:main
-git -C "$MERGED" worktree add -q --detach "$R/linked"
-"$G" ws release --keep "$MERGED"
-"$G" ws release --keep "$OPEN"
+git -C "$FORGE" push -q origin HEAD:main`, "agent-2", onFetch},
+		// agent-2's branch is gone from origin, so the claim moves on to agent-3.
+		{"as it readies another", `work "$SECOND"
+git -C "$SECOND" push -q origin HEAD:refs/heads/dropped
+git -C "$FORGE" push -q origin :refs/heads/dropped`, "agent-3", onFetch},
+		// agent-2 holds a draft, so the claim looks at agent-3 next.
+		{"as it inspects another", `echo draft > "$SECOND/draft.txt"`, "agent-3", onStatus},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			w := newLandedWorld(t, "clone")
+			w.inRun(t, fmt.Sprintf(`set -e
+FORGE=%q
+RETIRE=%s
+commit() { git -C "$1" -c user.name=e2e -c user.email=e2e@test.local commit -qm "$2"; }
+work() {
+  echo work > "$1/$(basename "$1").txt"
+  git -C "$1" add .
+  commit "$1" work
+}
+SECOND=$("$G" ws claim --label second)
+THIRD=$("$G" ws claim --label third)
+%s
+git -C "$(dirname "$SECOND")/$RETIRE" worktree add -q --detach "$R/linked"
+"$G" ws release --keep "$SECOND"
+"$G" ws release --keep "$THIRD"
 cat > "$R/serve" <<END
 #!/bin/sh
-"$G" ws retire app agent-2 --yes > "$R/retire" 2>&1
-exec git-upload-pack "\$@"
+unset \$(git rev-parse --local-env-vars)
+"$G" ws retire app $RETIRE --yes > "$R/retire" 2>&1
+[ \$# = 1 ] && exec git-upload-pack "\$1"
+exit 1 # git status looks for itself
 END
 chmod +x "$R/serve"
-git -C "$(git -C "$MERGED" remote get-url gitstead)" config remote.origin.uploadpack "$R/serve"
+%s "$R/serve"
 set +e
-"$G" ws claim --label next > "$R/next" 2> "$R/next.err"; echo $? > "$R/next.code"`, w.forge))
-	retired := w.result(t, "retire")
-	if !strings.Contains(retired, "agent-2") {
-		t.Fatalf("the fetch didn't try to retire agent-2:\n%s", retired)
-	}
-	refused := w.result(t, "next.err")
-	if w.result(t, "next.code") == "0" || !strings.Contains(refused, "holding unfinished work (agent-2, agent-3)") {
-		t.Errorf("a claim took %q, which is being retired:\n%s\nretire:\n%s", w.result(t, "next"), refused, retired)
+"$G" ws claim --label next > "$R/next" 2> "$R/next.err"; echo $? > "$R/next.code"`, w.forge, tt.retire, tt.replicas, tt.when))
+			retired := w.result(t, "retire")
+			if !strings.Contains(retired, tt.retire) {
+				t.Fatalf("nothing tried to retire %s:\n%s", tt.retire, retired)
+			}
+			refused := w.result(t, "next.err")
+			if w.result(t, "next.code") == "0" || !strings.Contains(refused, "2 holding unfinished work") {
+				t.Errorf("a claim took %q, though %s is being retired:\n%s\nretire:\n%s", w.result(t, "next"), tt.retire, refused, retired)
+			}
+		})
 	}
 }
 

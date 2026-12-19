@@ -883,8 +883,9 @@ sync:
   # frequent cron runs. Duration string (e.g., "10m", "1h").
   min_fetch_interval: "10m"
 
-  # Deadlines; 0 means none. When one passes, git and everything it started
-  # is killed, and the error names the setting.
+  # Deadlines; 0 means none. When one passes, git and everything it started is
+  # asked to end, so that git deletes its lock files, and killed 2 s later. The
+  # error names the setting.
   timeout_per_repo: "5m"    # one repo's fetch, retries included
   backup_timeout: "2m"      # one working copy's backup and status read
   clone_timeout: "30m"      # one clone; one archive of a clone or copy before it is removed
@@ -2248,9 +2249,9 @@ in the clone action (never on adopt). Each command: `/bin/sh -c` in the
 checkout, stdin empty, its own session (no terminal), git's batch
 environment plus `GITSTEAD_EVENT`, `GITSTEAD_PATH`, `GITSTEAD_REPO`,
 `GITSTEAD_SOURCE`, `GITSTEAD_WORKSPACE`, `GITSTEAD_AGENT`, `GITSTEAD_BRANCH`,
-killed with its process group at `hooks.timeout`; output replaces
-`<state dir>/hooks/<name>.<event>.log`. The first failure stops the rest and
-returns `hook.Error` (command, log path, last 10 lines); the action still
+stopped with its process group at `hooks.timeout` (killed 2 s after it is asked
+to end); output replaces `<state dir>/hooks/<name>.<event>.log`. The first
+failure stops the rest and returns `hook.Error` (command, log path, last 10 lines); the action still
 records the checkout and reports the failure with the command that re-runs it.
 
 Every new checkout -- the repo's clone and each copy -- takes the shape the
@@ -2446,15 +2447,24 @@ branch on any other remote can be long gone, or the remote the clone itself, so
 it doesn't count and isn't fetched. Of the repo a clone was made from, what
 counts is the `gitstead/<branch>` commits the clone already has, from when it
 was made, a push or a fetch of its own, that a branch of that repo still reaches
-(`gitops.keptBy`). gitstead doesn't fetch its branches to find more: it can have taken a commit from the
-clone without its LFS objects, or without history or files where it is shallow
-or partial. It counts only while it is there and stays whole without the copy
+(`gitops.keptBy`). gitstead doesn't fetch its branches to find more: it can have
+taken a commit from the clone without its LFS objects, or without history or
+files where it is shallow or partial. It counts only while it is there and stays whole without the copy
 (`gitops.Keeper`): a tracked clone adopted as a copy is its own source, and its
 archive doesn't lean on it, and one that borrows the copy's objects
-(`git clone --reference`) loses them with it. In a submodule a
-branch on any of its remotes counts, as it was last fetched. Commits whose work
-the copy's base (`Spec.Base`) already has don't count either (`gitops.Landed`,
-below).
+(`git clone --reference`) loses them with it. On the same terms, commits a tag
+of that repo reaches aren't the copy's work (`gitops.keptTags`): a clone starts
+with all its tags, releases on no branch included, and git doesn't tell them
+from tags made in the clone. That repo can have taken a tag from the clone too,
+so its tags count only when it has every ancestor, file and LFS object the clone
+has of those commits, and a tag for every annotated tag in the clone that isn't
+on a commit of its own. Nor do they count where git prunes that repo's tags, by
+`fetch.pruneTags` or a fetch refspec into `refs/tags`: the next fetch can delete
+them. gitstead's own fetches pass `--no-prune-tags`, which such a refspec
+overrides. A submodule goes by the
+tags of the same submodule checked out there, and a branch on any of its remotes
+counts, as it was last fetched. Commits whose work the copy's base (`Spec.Base`)
+already has don't count either (`gitops.Landed`, below).
 `workspace.Pick` takes, for
 a run's holder or a claim's, the first free replica in name order -- one that
 holds nothing before one that is vacant because its work landed -- else the
@@ -2465,27 +2475,28 @@ and work begun without a lease still counts. Neither: a `NoneFreeError`
 naming the replicas running, claimed for subagents and holding unfinished
 work. A replica with unique work and no holder is never handed on.
 
-`gitops.Landed` takes the commits a clone's branches, tags, other refs and
-HEAD name that aren't pushed (a worktree's HEAD, or its agent branch: the repo
-keeps the rest) nor on the base when that is a remote's branch, and asks of each whether its work is
-on the base: whether some commit on the base's first-parent line since the
-two forked stays as it is when the named commit is merged into it (`git
-merge-tree --write-tree`, git 2.38). That holds for a squash, a rebase, a
-cherry-pick and a merge commit, whatever landed before or after. Each named
-commit is asked about though another is built on it, so a branch or tag left
-on work that later commits took out again holds the copy. What was taken out
-before the merge and no ref names doesn't: it is in the archive of the
-branch's commits. Commits that still have
-the fork's version of any file the branch changes are ruled out first, from
-one walk of the history. One branch left with none settles it, so each is
-asked that before any is merged. The rest are tried oldest first from the
-branch's last author date, then the earlier ones, at most 100 for a branch:
+`gitops.Landed` takes the commits a clone's branches, tags, other refs and HEAD
+name that aren't pushed, nor reached by a tag of the repo the clone was made
+from (a worktree's HEAD, or its agent branch: the repo keeps the rest) nor on
+the base when that is a remote's branch, and asks of each whether its work is on
+the base: whether some commit on the base's first-parent line since the two
+forked stays as it is when the named commit is merged into it (`git merge-tree
+--write-tree`, git 2.38). That holds for a squash, a rebase, a cherry-pick and a
+merge commit, whatever landed before or after. Each named commit is asked about
+though another is built on it, so a branch or tag left on work that later
+commits took out again holds the copy. What was taken out before the merge and
+no ref names doesn't: it is in the archive of the branch's commits. Commits that
+still have the fork's version of any file the branch changes are ruled out
+first, from one walk of the history. One branch left with none settles it, so
+each is asked that before any is merged. The rest are tried oldest first from
+the branch's last author date, then the earlier ones, at most 100 for a branch:
 one that landed costs about one merge, and that bounds one that didn't. Merges
-write to a temporary object directory, never to the repository, and every
-merge driver, git's `union` included, is replaced by one that conflicts: a driver may keep one side or both, so a merge it leaves unchanged
-proves nothing, and it is a command. Conflicts, a branch whose changes
-cancel out, unrelated histories, a file name with a line break and errors all
-count as not landed. A submodule's unpushed commits always hold its copy.
+write to a temporary object directory, never to the repository, and every merge
+driver, git's `union` included, is replaced by one that conflicts: a driver may
+keep one side or both, so a merge it leaves unchanged proves nothing, and it is
+a command. Conflicts, a branch whose changes cancel out, unrelated histories, a
+file name with a line break and errors all count as not landed. A submodule's
+own commits always hold its copy.
 
 Landed commits are archived before anything drops them: removing a clone
 archives all `UniqueWorkOf` counts, landed or not, and `gitops.StartAfresh`
@@ -2510,11 +2521,12 @@ release` and `ws prune` fetch what they may remove for the same reason, and
 keep what they can't fetch. One that isn't vacant is kept, recorded, holding
 that work, the claim given up and `Pick` run again, which passes it over, so
 the replicas there are and `max_agents` bound the passes. When only replicas
-holding work are left, those only commits hold are fetched, within 30 s
-altogether, and all are asked once more, from the state file as it is by then,
-before the claim refuses: their work may have landed after their last fetch. A
-vacant one has each copy put back on its
-agent's branch at its base (its landed commits archived and catalogued, `git
+holding work are left, those only commits hold, or that can't be read, are
+fetched, within 30 s altogether, and all are asked once more before the claim
+refuses: their work may have landed after their last fetch. The state file is
+read for each pass, and again once the lease is held: a replica whose retirement
+has begun is left to it. A vacant one has each copy put back on its agent's
+branch at its base (its landed commits archived and catalogued, `git
 switch --no-track --force-create <branch> <base>`, then `git branch
 --unset-upstream` when it has one, then its submodules); its copies' recorded
 `pr` and `published` are cleared. A replica that can't be readied for a reason
