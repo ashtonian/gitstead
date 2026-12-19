@@ -11,6 +11,7 @@ package e2e
 import (
 	"bytes"
 	"context"
+	"crypto/rand"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -32,10 +33,11 @@ import (
 
 // --- isolation ---
 
-// binHome is the home directory gitstead runs with in these tests, so its
-// caches and lock files never land in the real one. The test process keeps
-// its own HOME, where the Docker client finds its context.
-var binHome string
+// The suite keeps the compiled binary until all cases have finished.
+var binDir string
+
+// The first provider case starts the server. Local-only selections need no Docker.
+var forgejoServer func() (*forgejo.Container, error)
 
 // TestMain keeps git -- the tests' and gitstead's -- from the developer's git
 // config and from any repository the temporary directory sits inside.
@@ -45,29 +47,50 @@ func TestMain(m *testing.M) {
 		fmt.Fprintln(os.Stderr, err)
 		os.Exit(1)
 	}
-	binHome = home
+	binDir = home
 	ceilings := []string{os.TempDir()}
-	if real, err := filepath.EvalSymlinks(os.TempDir()); err == nil && real != os.TempDir() {
+	real, err := filepath.EvalSymlinks(os.TempDir())
+	matched := err == nil && real != os.TempDir()
+	if matched {
 		ceilings = append(ceilings, real)
 	}
 	os.Setenv("GIT_CONFIG_GLOBAL", os.DevNull)
 	os.Setenv("GIT_CONFIG_NOSYSTEM", "1")
 	os.Setenv("GIT_CEILING_DIRECTORIES", strings.Join(ceilings, string(os.PathListSeparator)))
+	var server *forgejo.Container
+	forgejoServer = sync.OnceValues(func() (*forgejo.Container, error) {
+		ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
+		defer cancel()
+		var startErr error
+		server, startErr = forgejo.Run(ctx, "codeberg.org/forgejo/forgejo:11")
+		return server, startErr
+	})
 	code := m.Run()
+	if server != nil {
+		ctx, cancel := context.WithTimeout(context.Background(), 45*time.Second)
+		stopErr := server.Terminate(ctx)
+		cancel()
+		if stopErr != nil {
+			fmt.Fprintln(os.Stderr, "stopping Forgejo:", stopErr)
+			code = 1
+		}
+	}
 	os.RemoveAll(home)
 	os.Exit(code)
 }
 
-// binEnv is the environment gitstead runs with: this process's, with
-// binHome as its home, then extra.
-func binEnv(extra ...string) []string {
+// Keep each case's caches and locks under its own temporary directory.
+func (e *testEnv) binEnv(extra ...string) []string {
+	home := e.home
 	env := slices.DeleteFunc(os.Environ(), func(kv string) bool {
 		name, _, _ := strings.Cut(kv, "=")
-		return name == "HOME" || strings.HasPrefix(name, "XDG_")
+		del := name == "HOME" || strings.HasPrefix(name, "XDG_")
+		return del
 	})
-	env = append(env, "HOME="+binHome, "XDG_CACHE_HOME="+filepath.Join(binHome, ".cache"),
-		"XDG_CONFIG_HOME="+filepath.Join(binHome, ".config"), "XDG_DATA_HOME="+filepath.Join(binHome, ".local", "share"))
-	return append(env, extra...)
+	env = append(env, "HOME="+home, "XDG_CACHE_HOME="+filepath.Join(home, ".cache"),
+		"XDG_CONFIG_HOME="+filepath.Join(home, ".config"), "XDG_DATA_HOME="+filepath.Join(home, ".local", "share"))
+	env = append(env, extra...)
+	return env
 }
 
 // --- gitstead binary (built once for the whole suite) ---
@@ -83,15 +106,11 @@ var (
 func gitsteadBin(t *testing.T) string {
 	t.Helper()
 	binOnce.Do(func() {
-		dir, err := os.MkdirTemp("", "gitstead-bin")
-		if err != nil {
-			binErr = err
-			return
-		}
-		binPath = filepath.Join(dir, "gitstead")
+		binPath = filepath.Join(binDir, "gitstead")
 		// -C .. builds the root module; the e2e module has no code dependency on it.
 		cmd := exec.Command("go", "build", "-C", "..", "-o", binPath, ".")
-		if out, err := cmd.CombinedOutput(); err != nil {
+		out, err := cmd.CombinedOutput()
+		if err != nil {
 			binErr = fmt.Errorf("building gitstead: %w\n%s", err, out)
 		}
 	})
@@ -103,11 +122,12 @@ func gitsteadBin(t *testing.T) string {
 
 // --- test environment ---
 
-// testEnv holds a running Forgejo instance and the paths gitstead writes to.
+// testEnv holds per-case paths and, for provider tests, a dedicated Forgejo account.
 type testEnv struct {
+	home       string
 	httpURL    string
-	adminUser  string
-	adminPass  string
+	username   string
+	password   string
 	bin        string
 	baseDir    string
 	stateFile  string
@@ -118,29 +138,31 @@ type testEnv struct {
 
 func setupTestEnv(t *testing.T) *testEnv {
 	t.Helper()
-	ctx := context.Background()
-
-	ctr, err := forgejo.Run(ctx, "codeberg.org/forgejo/forgejo:11")
+	ctr, err := forgejoServer()
 	if err != nil {
-		t.Fatalf("starting forgejo: %v", err)
+		t.Fatalf("starting Forgejo: %v", err)
 	}
-	t.Cleanup(func() { _ = ctr.Terminate(ctx) })
-
-	httpURL, err := ctr.ConnectionString(ctx)
+	url, err := ctr.ConnectionString(t.Context())
 	if err != nil {
 		t.Fatalf("getting connection string: %v", err)
 	}
-
-	tmp := t.TempDir()
-	return &testEnv{
-		httpURL:    httpURL,
-		adminUser:  ctr.AdminUsername(),
-		adminPass:  ctr.AdminPassword(),
-		bin:        gitsteadBin(t),
-		baseDir:    filepath.Join(tmp, "repos"),
-		stateFile:  filepath.Join(tmp, "state.yaml"),
-		configFile: filepath.Join(tmp, "config.yaml"),
+	admin := testEnv{httpURL: url, username: ctr.AdminUsername(), password: ctr.AdminPassword()}
+	env := newLocalEnv(t)
+	env.httpURL = url
+	env.username = "case-" + strings.ToLower(rand.Text())
+	env.password = rand.Text()
+	user := map[string]any{
+		"username":             env.username,
+		"email":                env.username + "@example.com",
+		"password":             env.password,
+		"must_change_password": false,
 	}
+	resp := admin.api(t, "POST", "/api/v1/admin/users", user, "")
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusCreated {
+		t.Fatalf("creating test user: status %d", resp.StatusCode)
+	}
+	return env
 }
 
 // run executes gitstead with the given args, pointing it at this env's config
@@ -148,7 +170,7 @@ func setupTestEnv(t *testing.T) *testEnv {
 func (e *testEnv) run(t *testing.T, args ...string) (string, int) {
 	t.Helper()
 	cmd := exec.Command(e.bin, args...)
-	cmd.Env = binEnv(append([]string{"GITSTEAD_CONFIG=" + e.configFile, "GITSTEAD_STATE=" + e.stateFile}, e.extraEnv...)...)
+	cmd.Env = e.binEnv(append([]string{"GITSTEAD_CONFIG=" + e.configFile, "GITSTEAD_STATE=" + e.stateFile}, e.extraEnv...)...)
 	var buf bytes.Buffer
 	cmd.Stdout = &buf
 	cmd.Stderr = &buf
@@ -162,7 +184,8 @@ func (e *testEnv) run(t *testing.T, args ...string) (string, int) {
 			t.Fatalf("running gitstead %v: %v", args, err)
 		}
 	}
-	return buf.String(), code
+	bufString := buf.String()
+	return bufString, code
 }
 
 // runJSON runs gitstead with --json and returns its stdout, which must be
@@ -171,10 +194,11 @@ func (e *testEnv) run(t *testing.T, args ...string) (string, int) {
 func (e *testEnv) runJSON(t *testing.T, v any, args ...string) (stderr string, code int) {
 	t.Helper()
 	cmd := exec.Command(e.bin, append([]string{"--json"}, args...)...)
-	cmd.Env = binEnv(append([]string{"GITSTEAD_CONFIG=" + e.configFile, "GITSTEAD_STATE=" + e.stateFile}, e.extraEnv...)...)
+	cmd.Env = e.binEnv(append([]string{"GITSTEAD_CONFIG=" + e.configFile, "GITSTEAD_STATE=" + e.stateFile}, e.extraEnv...)...)
 	var out, errOut bytes.Buffer
 	cmd.Stdout, cmd.Stderr = &out, &errOut
-	if err := cmd.Run(); err != nil {
+	err := cmd.Run()
+	if err != nil {
 		var ee *exec.ExitError
 		if !errors.As(err, &ee) {
 			t.Fatalf("running gitstead %v: %v", args, err)
@@ -186,13 +210,16 @@ func (e *testEnv) runJSON(t *testing.T, v any, args ...string) (stderr string, c
 	}
 	text := out.String()
 	dec := json.NewDecoder(&out)
-	if err := dec.Decode(v); err != nil {
+	err = dec.Decode(v)
+	if err != nil {
 		t.Fatalf("gitstead %v --json: stdout isn't JSON: %v\nstdout: %s\nstderr: %s", args, err, text, errOut.String())
 	}
-	if err := dec.Decode(new(json.RawMessage)); !errors.Is(err, io.EOF) {
+	err = dec.Decode(new(json.RawMessage))
+	if !errors.Is(err, io.EOF) {
 		t.Fatalf("gitstead %v --json printed more than one document (%v):\n%s", args, err, text)
 	}
-	return errOut.String(), code
+	stderr = errOut.String()
+	return stderr, code
 }
 
 // statusJSON runs `gitstead status --json` and decodes it into a map keyed by
@@ -201,7 +228,8 @@ func (e *testEnv) runJSON(t *testing.T, v any, args ...string) (stderr string, c
 func (e *testEnv) statusJSON(t *testing.T) map[string]map[string]any {
 	t.Helper()
 	m := map[string]map[string]any{}
-	if stderr, code := e.runJSON(t, &m, "status"); code != 0 {
+	stderr, code := e.runJSON(t, &m, "status")
+	if code != 0 {
 		t.Fatalf("status --json exit %d:\n%s", code, stderr)
 	}
 	return m
@@ -212,16 +240,19 @@ func (e *testEnv) statusJSON(t *testing.T) map[string]map[string]any {
 func (e *testEnv) createToken(t *testing.T) string {
 	t.Helper()
 	body := map[string]any{
-		"name":   fmt.Sprintf("test-token-%d", time.Now().UnixNano()),
+		"name":   "test-token",
 		"scopes": []string{"all"},
 	}
-	resp := e.api(t, "POST", "/api/v1/users/"+e.adminUser+"/tokens", body, "")
+	resp := e.api(t, "POST", "/api/v1/users/"+e.username+"/tokens", body, "")
 	defer resp.Body.Close()
 	var result map[string]any
-	_ = json.NewDecoder(resp.Body).Decode(&result)
+	err := json.NewDecoder(resp.Body).Decode(&result)
+	if err != nil {
+		t.Fatalf("reading token response: %v", err)
+	}
 	token, ok := result["sha1"].(string)
 	if !ok {
-		t.Fatalf("no sha1 in token response: %v", result)
+		t.Fatalf("missing token in response with status %d", resp.StatusCode)
 	}
 	return token
 }
@@ -265,22 +296,29 @@ func (e *testEnv) setTopics(t *testing.T, token, owner, repo string, topics []st
 }
 
 // api issues a Forgejo API call. A non-empty token uses token auth; otherwise
-// admin basic auth.
+// the fixture account’s basic auth.
 func (e *testEnv) api(t *testing.T, method, path string, body any, token string) *http.Response {
 	t.Helper()
 	var r io.Reader
 	if body != nil {
-		b, _ := json.Marshal(body)
+		b, err := json.Marshal(body)
+		if err != nil {
+			t.Fatalf("encoding %s %s: %v", method, path, err)
+		}
 		r = bytes.NewReader(b)
 	}
-	req, _ := http.NewRequest(method, e.httpURL+path, r)
+	req, err := http.NewRequestWithContext(t.Context(), method, e.httpURL+path, r)
+	if err != nil {
+		t.Fatalf("creating %s %s request: %v", method, path, err)
+	}
 	req.Header.Set("Content-Type", "application/json")
 	if token != "" {
 		req.Header.Set("Authorization", "token "+token)
 	} else {
-		req.SetBasicAuth(e.adminUser, e.adminPass)
+		req.SetBasicAuth(e.username, e.password)
 	}
-	resp, err := http.DefaultClient.Do(req)
+	client := http.Client{Timeout: 30 * time.Second}
+	resp, err := client.Do(req)
 	if err != nil {
 		t.Fatalf("API %s %s: %v", method, path, err)
 	}
@@ -296,7 +334,8 @@ func (e *testEnv) api(t *testing.T, method, path string, body any, token string)
 func (e *testEnv) httpClone(t *testing.T, owner, repo, destPath string) {
 	t.Helper()
 	url := fmt.Sprintf("%s/%s/%s.git", e.httpURL, owner, repo)
-	if out, err := exec.Command("git", "clone", url, destPath).CombinedOutput(); err != nil {
+	out, err := exec.Command("git", "clone", url, destPath).CombinedOutput()
+	if err != nil {
 		t.Fatalf("http clone %s/%s: %v\n%s", owner, repo, err, out)
 	}
 	// Give the clone a committer identity so backup's stash-create works.
@@ -321,10 +360,12 @@ providers:
 discovery:
 %s
 `, e.baseDir, filepath.Join(e.baseDir, ".patches"), e.httpURL, token, rulesYAML)
-	if err := os.MkdirAll(filepath.Dir(e.configFile), 0o700); err != nil {
+	err := os.MkdirAll(filepath.Dir(e.configFile), 0o700)
+	if err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(e.configFile, []byte(cfg), 0o600); err != nil {
+	err = os.WriteFile(e.configFile, []byte(cfg), 0o600)
+	if err != nil {
 		t.Fatalf("write config: %v", err)
 	}
 }
@@ -334,9 +375,9 @@ discovery:
 // TestE2E_ConfigValidate checks config loads + validates through the real
 // binary (exercises the config loader end to end).
 func TestE2E_ConfigValidate(t *testing.T) {
-	env := setupTestEnv(t)
-	token := env.createToken(t)
-	env.writeConfig(t, token, "  - name: me\n    provider: forgejo\n    user: "+env.adminUser)
+	env := newLocalEnv(t)
+	env.httpURL = "https://example.com"
+	env.writeConfig(t, "fixture", "  - name: me\n    provider: forgejo\n    user: example")
 
 	out, code := env.run(t, "config", "--validate")
 	if code != 0 {
@@ -347,7 +388,7 @@ func TestE2E_ConfigValidate(t *testing.T) {
 	}
 }
 
-// TestE2E_DiscoverByUser seeds repos for the admin user and asserts discover
+// TestE2E_DiscoverByUser seeds repos for one user and asserts discover
 // (dry-run) finds them via the native gitea provider.
 func TestE2E_DiscoverByUser(t *testing.T) {
 	env := setupTestEnv(t)
@@ -356,11 +397,23 @@ func TestE2E_DiscoverByUser(t *testing.T) {
 	env.createRepo(t, token, "repo-beta", false)
 	env.createRepo(t, token, "repo-private", true)
 
-	env.writeConfig(t, token, "  - name: me\n    provider: forgejo\n    user: "+env.adminUser+"\n    tags: [test]")
+	other := setupTestEnv(t)
+	otherToken := other.createToken(t)
+	other.createRepo(t, otherToken, "other-private", true)
+	resp := env.api(t, "GET", "/api/v1/repos/"+other.username+"/other-private", nil, token)
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusNotFound {
+		t.Fatalf("another user's private repository returned %d", resp.StatusCode)
+	}
+
+	env.writeConfig(t, token, "  - name: me\n    provider: forgejo\n    user: "+env.username+"\n    tags: [test]")
 
 	out, code := env.run(t, "discover")
 	if code != 0 {
 		t.Fatalf("discover exit %d:\n%s", code, out)
+	}
+	if strings.Contains(out, "other-private") {
+		t.Error("discovered another user's private repository")
 	}
 	for _, name := range []string{"repo-alpha", "repo-beta", "repo-private"} {
 		if !strings.Contains(out, name) {
@@ -375,8 +428,15 @@ func TestE2E_DiscoverByUser(t *testing.T) {
 			t.Errorf("discover output missing %q:\n%s", want, out)
 		}
 	}
-	if repos := env.statusJSON(t); len(repos) != 0 {
+	repos := env.statusJSON(t)
+	if len(repos) != 0 {
 		t.Errorf("a preview tracked %v", repos)
+	}
+
+	env.writeConfig(t, "invalid-token", "  - name: me\n    provider: forgejo\n    user: "+env.username)
+	_, code = env.run(t, "discover")
+	if code == 0 {
+		t.Error("discovery accepted an invalid token")
 	}
 }
 
@@ -411,8 +471,9 @@ discovery:
   - name: me
     provider: forgejo
     user: %s
-`, env.baseDir, env.httpURL, token, env.adminUser)
-	if err := os.WriteFile(env.configFile, []byte(cfg), 0o600); err != nil {
+`, env.baseDir, env.httpURL, token, env.username)
+	err := os.WriteFile(env.configFile, []byte(cfg), 0o600)
+	if err != nil {
 		t.Fatal(err)
 	}
 	// The container advertises its internal URL, localhost:3000, in clone
@@ -423,30 +484,34 @@ discovery:
 		"GIT_CONFIG_KEY_0=url." + strings.TrimSuffix(env.httpURL, "/") + "/.insteadOf",
 		"GIT_CONFIG_VALUE_0=http://localhost:3000/",
 		"GIT_CONFIG_KEY_1=credential.helper",
-		fmt.Sprintf("GIT_CONFIG_VALUE_1=!f() { test \"$1\" = get && echo username=%s && echo password=%s; }; f", env.adminUser, token),
+		fmt.Sprintf("GIT_CONFIG_VALUE_1=!f() { test \"$1\" = get && echo username=%s && echo password=%s; }; f", env.username, token),
 	}
 
 	out, code := env.run(t, "discover", "--apply")
 	if code != 0 {
 		t.Fatalf("discover --apply exit %d:\n%s", code, out)
 	}
-	clone := filepath.Join(env.baseDir, "localhost", env.adminUser, "http-repo")
+	clone := filepath.Join(env.baseDir, "localhost", env.username, "http-repo")
 	origin := gitCmd(t, clone, "remote", "get-url", "origin")
 	if !strings.HasPrefix(origin, "http://") {
 		t.Errorf("origin = %s, want the HTTP URL under clone_protocol: https", origin)
 	}
-	if got := gitCmd(t, clone, "config", "--local", "user.email"); got != "me@forgejo.example" {
+	got := gitCmd(t, clone, "config", "--local", "user.email")
+	if got != "me@forgejo.example" {
 		t.Errorf("user.email = %q, want the account's", got)
 	}
-	if st := env.statusJSON(t)["localhost/"+env.adminUser+"/http-repo"]; st == nil || st["cloned"] != true {
+	st := env.statusJSON(t)["localhost/"+env.username+"/http-repo"]
+	if st == nil || st["cloned"] != true {
 		t.Errorf("status: %v", st)
 	}
 
-	private := filepath.Join(env.baseDir, "localhost", env.adminUser, "private-repo")
-	if _, err := os.Stat(filepath.Join(private, "README.md")); err != nil {
+	private := filepath.Join(env.baseDir, "localhost", env.username, "private-repo")
+	_, err = os.Stat(filepath.Join(private, "README.md"))
+	if err != nil {
 		t.Errorf("the private repo wasn't cloned with the credential helper's token: %v", err)
 	}
-	if origin := gitCmd(t, private, "remote", "get-url", "origin"); strings.Contains(origin, token) || strings.Contains(origin, "@") {
+	origin = gitCmd(t, private, "remote", "get-url", "origin")
+	if strings.Contains(origin, token) || strings.Contains(origin, "@") {
 		t.Errorf("the private repo's origin = %s, want no credential in it", origin)
 	}
 }
@@ -458,13 +523,15 @@ discovery:
 func TestE2E_CloneSelection(t *testing.T) {
 	env := setupTestEnv(t)
 	token := env.createToken(t)
-	env.createOrg(t, token, "test-org")
+	org := env.username + "-org"
+	env.createOrg(t, token, org)
 	for _, name := range []string{"svc-a", "svc-b", "lib-c"} {
-		env.createOrgRepo(t, token, "test-org", name)
+		env.createOrgRepo(t, token, org, name)
 	}
 	cfg := fmt.Sprintf("base_dir: %s\nclone_protocol: https\nproviders:\n  - name: forgejo\n    type: gitea\n    url: %s\n    token: %s\n",
 		env.baseDir, env.httpURL, token)
-	if err := os.WriteFile(env.configFile, []byte(cfg), 0o600); err != nil {
+	err := os.WriteFile(env.configFile, []byte(cfg), 0o600)
+	if err != nil {
 		t.Fatal(err)
 	}
 	// The container advertises its internal URL in clone URLs; git is told
@@ -474,47 +541,60 @@ func TestE2E_CloneSelection(t *testing.T) {
 		"GIT_CONFIG_KEY_0=url." + strings.TrimSuffix(env.httpURL, "/") + "/.insteadOf",
 		"GIT_CONFIG_VALUE_0=http://localhost:3000/",
 	}
-	key := func(name string) string { return "localhost/test-org/" + name }
+	key := func(name string) string {
+		key := "localhost/" + org + "/" + name
+		return key
+	}
 
 	var preview struct {
 		Rule string   `json:"rule"`
 		New  []string `json:"new"`
 	}
-	if stderr, code := env.runJSON(t, &preview, "clone", "--org", "test-org", "--name", "SVC-*", "--dry-run"); code != 0 ||
-		preview.Rule != "test-org-svc" || strings.Join(preview.New, " ") != key("svc-a")+" "+key("svc-b") {
+	stderr, code := env.runJSON(t, &preview, "clone", "--org", org, "--name", "SVC-*", "--dry-run")
+	unexpected := code != 0 ||
+		preview.Rule != org+"-svc" || strings.Join(preview.New, " ") != key("svc-a")+" "+key("svc-b")
+	if unexpected {
 		t.Fatalf("clone --dry-run: exit %d, %+v\n%s", code, preview, stderr)
 	}
-	if repos := env.statusJSON(t); len(repos) != 0 {
+	repos := env.statusJSON(t)
+	if len(repos) != 0 {
 		t.Fatalf("a dry run tracked %v", repos)
 	}
 
-	if out, code := env.run(t, "clone", "--org", "test-org", "--name", "svc-*", "--save", "services"); code != 0 {
+	out, code := env.run(t, "clone", "--org", org, "--name", "svc-*", "--save", "services")
+	if code != 0 {
 		t.Fatalf("clone --save exit %d:\n%s", code, out)
 	}
 	for _, name := range []string{"svc-a", "svc-b"} {
-		if !gitOK(filepath.Join(env.baseDir, "localhost", "test-org", name, ".git")) {
+		s := filepath.Join(env.baseDir, "localhost", org, name, ".git")
+		if !gitOK(s) {
 			t.Errorf("%s wasn't cloned", name)
 		}
 	}
-	if cfg := mustRead(t, env.configFile); !strings.Contains(cfg, "name: services") || !strings.Contains(cfg, "- svc-*") {
+	cfg = mustRead(t, env.configFile)
+	if !strings.Contains(cfg, "name: services") || !strings.Contains(cfg, "- svc-*") {
 		t.Errorf("the rule wasn't saved:\n%s", cfg)
 	}
 
 	// The saved rule keeps working: a repo that newly matches is cloned.
-	env.createOrgRepo(t, token, "test-org", "svc-d")
-	if out, code := env.run(t, "sync", "--no-backup"); code != 0 {
+	env.createOrgRepo(t, token, org, "svc-d")
+	out, code = env.run(t, "sync", "--no-backup")
+	if code != 0 {
 		t.Fatalf("sync exit %d:\n%s", code, out)
 	}
-	if !gitOK(filepath.Join(env.baseDir, "localhost", "test-org", "svc-d", ".git")) {
+	s := filepath.Join(env.baseDir, "localhost", org, "svc-d", ".git")
+	if !gitOK(s) {
 		t.Error("sync didn't clone svc-d, which the saved rule matches")
 	}
 
 	// Unsaved, the repos are tracked as cloned by hand, and config is left be.
 	before := mustRead(t, env.configFile)
-	if out, code := env.run(t, "clone", "--org", "test-org", "--name-pattern", "^lib-", "--no-save"); code != 0 {
+	out, code = env.run(t, "clone", "--org", org, "--name-pattern", "^lib-", "--no-save")
+	if code != 0 {
 		t.Fatalf("clone --no-save exit %d:\n%s", code, out)
 	}
-	if mustRead(t, env.configFile) != before {
+	text := mustRead(t, env.configFile)
+	if text != before {
 		t.Error("clone --no-save changed config")
 	}
 	st := env.statusJSON(t)[key("lib-c")]
@@ -527,12 +607,13 @@ func TestE2E_CloneSelection(t *testing.T) {
 func TestE2E_DiscoverByOrg(t *testing.T) {
 	env := setupTestEnv(t)
 	token := env.createToken(t)
-	env.createOrg(t, token, "test-org")
-	env.createOrgRepo(t, token, "test-org", "service-a")
-	env.createOrgRepo(t, token, "test-org", "service-b")
-	env.createOrgRepo(t, token, "test-org", "lib-shared")
+	org := env.username + "-org"
+	env.createOrg(t, token, org)
+	env.createOrgRepo(t, token, org, "service-a")
+	env.createOrgRepo(t, token, org, "service-b")
+	env.createOrgRepo(t, token, org, "lib-shared")
 
-	env.writeConfig(t, token, "  - name: org\n    provider: forgejo\n    org: test-org")
+	env.writeConfig(t, token, "  - name: org\n    provider: forgejo\n    org: "+org)
 
 	out, code := env.run(t, "discover")
 	if code != 0 {
@@ -553,7 +634,7 @@ func TestE2E_DiscoverNamePattern(t *testing.T) {
 	env.createRepo(t, token, "api-users", false)
 	env.createRepo(t, token, "frontend-app", false)
 
-	env.writeConfig(t, token, "  - name: api-only\n    provider: forgejo\n    user: "+env.adminUser+"\n    name_pattern: \"^api-\"")
+	env.writeConfig(t, token, "  - name: api-only\n    provider: forgejo\n    user: "+env.username+"\n    name_pattern: \"^api-\"")
 
 	out, code := env.run(t, "discover")
 	if code != 0 {
@@ -574,9 +655,9 @@ func TestE2E_DiscoverTopicFilter(t *testing.T) {
 	token := env.createToken(t)
 	env.createRepo(t, token, "topic-match", false)
 	env.createRepo(t, token, "topic-nomatch", false)
-	env.setTopics(t, token, env.adminUser, "topic-match", []string{"backend"})
+	env.setTopics(t, token, env.username, "topic-match", []string{"backend"})
 
-	env.writeConfig(t, token, "  - name: by-topic\n    provider: forgejo\n    user: "+env.adminUser+"\n    topics: [backend]")
+	env.writeConfig(t, token, "  - name: by-topic\n    provider: forgejo\n    user: "+env.username+"\n    topics: [backend]")
 
 	out, code := env.run(t, "discover")
 	if code != 0 {
@@ -596,10 +677,10 @@ func TestE2E_AdoptAndStatus(t *testing.T) {
 	env := setupTestEnv(t)
 	token := env.createToken(t)
 	env.createRepo(t, token, "adopt-me", false)
-	env.writeConfig(t, token, "  - name: me\n    provider: forgejo\n    user: "+env.adminUser)
+	env.writeConfig(t, token, "  - name: me\n    provider: forgejo\n    user: "+env.username)
 
 	dest := filepath.Join(env.baseDir, "adopt-me")
-	env.httpClone(t, env.adminUser, "adopt-me", dest)
+	env.httpClone(t, env.username, "adopt-me", dest)
 
 	out, code := env.run(t, "adopt", dest, "--tag", "adopted")
 	if code != 0 {
@@ -613,7 +694,8 @@ func TestE2E_AdoptAndStatus(t *testing.T) {
 	// status --json uses RepoState's json tags, which mirror the snake_case
 	// yaml/config keys.
 	for key, r := range repos {
-		if ma, _ := r["manually_added"].(bool); !ma {
+		ma, _ := r["manually_added"].(bool)
+		if !ma {
 			t.Errorf("repo %s: expected manually_added=true, got %v", key, r["manually_added"])
 		}
 		tags, _ := r["tags"].([]any)
@@ -629,35 +711,40 @@ func TestE2E_BackupTransparency(t *testing.T) {
 	env := setupTestEnv(t)
 	token := env.createToken(t)
 	env.createRepo(t, token, "backup-test", false)
-	env.writeConfig(t, token, "  - name: me\n    provider: forgejo\n    user: "+env.adminUser)
+	env.writeConfig(t, token, "  - name: me\n    provider: forgejo\n    user: "+env.username)
 
 	dest := filepath.Join(env.baseDir, "backup-test")
-	env.httpClone(t, env.adminUser, "backup-test", dest)
-	if out, code := env.run(t, "adopt", dest); code != 0 {
+	env.httpClone(t, env.username, "backup-test", dest)
+	out, code := env.run(t, "adopt", dest)
+	if code != 0 {
 		t.Fatalf("adopt exit %d:\n%s", code, out)
 	}
 
 	// Dirty the working tree (staged + untracked).
-	if err := os.WriteFile(filepath.Join(dest, "untracked.txt"), []byte("u"), 0o644); err != nil {
+	err := os.WriteFile(filepath.Join(dest, "untracked.txt"), []byte("u"), 0o644)
+	if err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(dest, "staged.txt"), []byte("s"), 0o644); err != nil {
+	err = os.WriteFile(filepath.Join(dest, "staged.txt"), []byte("s"), 0o644)
+	if err != nil {
 		t.Fatal(err)
 	}
 	_ = exec.Command("git", "-C", dest, "add", "staged.txt").Run()
 
-	if out, code := env.run(t, "backup"); code != 0 {
+	out, code = env.run(t, "backup")
+	if code != 0 {
 		t.Fatalf("backup exit %d:\n%s", code, out)
 	}
 
 	// Working tree must still be dirty (backup is non-destructive).
 	st, _ := exec.Command("git", "-C", dest, "status", "--porcelain").CombinedOutput()
-	if len(strings.TrimSpace(string(st))) == 0 {
+	trimmed := strings.TrimSpace(string(st))
+	if len(trimmed) == 0 {
 		t.Error("backup should not have cleaned the working tree")
 	}
 
 	// backup --list should report a backup for the repo.
-	out, code := env.run(t, "backup", "--list")
+	out, code = env.run(t, "backup", "--list")
 	if code != 0 {
 		t.Fatalf("backup --list exit %d:\n%s", code, out)
 	}
@@ -671,20 +758,22 @@ func TestE2E_SyncFetch(t *testing.T) {
 	env := setupTestEnv(t)
 	token := env.createToken(t)
 	env.createRepo(t, token, "fetch-test", false)
-	env.writeConfig(t, token, "  - name: me\n    provider: forgejo\n    user: "+env.adminUser)
+	env.writeConfig(t, token, "  - name: me\n    provider: forgejo\n    user: "+env.username)
 
 	dest := filepath.Join(env.baseDir, "fetch-test")
-	env.httpClone(t, env.adminUser, "fetch-test", dest)
-	if out, code := env.run(t, "adopt", dest); code != 0 {
+	env.httpClone(t, env.username, "fetch-test", dest)
+	out, code := env.run(t, "adopt", dest)
+	if code != 0 {
 		t.Fatalf("adopt exit %d:\n%s", code, out)
 	}
 
-	out, code := env.run(t, "sync", "--no-discover", "--no-backup", "--force")
+	out, code = env.run(t, "sync", "--no-discover", "--no-backup", "--force")
 	if code != 0 {
 		t.Fatalf("sync exit %d:\n%s", code, out)
 	}
 	head, err := exec.Command("git", "-C", dest, "rev-parse", "HEAD").CombinedOutput()
-	if err != nil || len(strings.TrimSpace(string(head))) != 40 {
+	unexpected := err != nil || len(strings.TrimSpace(string(head))) != 40
+	if unexpected {
 		t.Errorf("invalid HEAD after sync: %q (%v)", head, err)
 	}
 }
@@ -716,8 +805,9 @@ cleanup:
   protect_manual: false
 backup:
   archive_dir: %s
-`, env.baseDir, env.httpURL, token, env.adminUser, archiveDir)
-	if err := os.WriteFile(env.configFile, []byte(cfg), 0o600); err != nil {
+`, env.baseDir, env.httpURL, token, env.username, archiveDir)
+	err := os.WriteFile(env.configFile, []byte(cfg), 0o600)
+	if err != nil {
 		t.Fatal(err)
 	}
 
@@ -725,43 +815,53 @@ backup:
 	// repos are cloned over its mapped port and adopted; with protect_manual
 	// off, discovery judges them like any other.
 	host := strings.Split(strings.TrimPrefix(env.httpURL, "http://"), ":")[0] // a key has no port
-	path := func(name string) string { return filepath.Join(env.baseDir, name) }
+	path := func(name string) string {
+		path := filepath.Join(env.baseDir, name)
+		return path
+	}
 	for _, name := range []string{"keep-me", "drop-me"} {
-		env.httpClone(t, env.adminUser, name, path(name))
-		if out, code := env.run(t, "adopt", path(name)); code != 0 {
+		env.httpClone(t, env.username, name, path(name))
+		out, code := env.run(t, "adopt", path(name))
+		if code != 0 {
 			t.Fatalf("adopt exit %d:\n%s", code, out)
 		}
 	}
-	if out, code := env.run(t, "discover", "--apply"); code != 0 {
+	out, code := env.run(t, "discover", "--apply")
+	if code != 0 {
 		t.Fatalf("discover --apply exit %d:\n%s", code, out)
 	}
-	if repos := env.statusJSON(t); len(repos) != 2 {
+	repos := env.statusJSON(t)
+	if len(repos) != 2 {
 		t.Fatalf("want both repos tracked, got %v", repos)
 	}
 
-	resp := env.api(t, "DELETE", "/api/v1/repos/"+env.adminUser+"/drop-me", nil, token)
+	resp := env.api(t, "DELETE", "/api/v1/repos/"+env.username+"/drop-me", nil, token)
 	resp.Body.Close()
 	if resp.StatusCode != http.StatusNoContent {
 		t.Fatalf("deleting drop-me: status %d", resp.StatusCode)
 	}
 	// The first pass marks it stale; the next, past the grace period, archives it.
 	for range 2 {
-		if out, code := env.run(t, "discover", "--apply"); code != 0 {
+		out, code = env.run(t, "discover", "--apply")
+		if code != 0 {
 			t.Fatalf("discover --apply exit %d:\n%s", code, out)
 		}
 	}
 
-	repos := env.statusJSON(t)
-	if _, ok := repos[host+"/"+env.adminUser+"/drop-me"]; ok || len(repos) != 1 {
+	repos = env.statusJSON(t)
+	_, ok := repos[host+"/"+env.username+"/drop-me"]
+	if ok || len(repos) != 1 {
 		t.Errorf("only keep-me should be tracked, got %v", repos)
 	}
-	if _, err := os.Lstat(path("drop-me")); !os.IsNotExist(err) {
+	_, err = os.Lstat(path("drop-me"))
+	if !os.IsNotExist(err) {
 		t.Errorf("drop-me's clone should have moved: %v", err)
 	}
-	if _, err := os.Stat(filepath.Join(path("keep-me"), ".git")); err != nil {
+	_, err = os.Stat(filepath.Join(path("keep-me"), ".git"))
+	if err != nil {
 		t.Errorf("keep-me's clone must stay: %v", err)
 	}
-	out, _ := env.run(t, "archives", "ls")
+	out, _ = env.run(t, "archives", "ls")
 	if !strings.Contains(out, "drop-me") || !strings.Contains(out, "the whole clone") {
 		t.Errorf("archives ls should list drop-me's clone:\n%s", out)
 	}
@@ -775,7 +875,8 @@ backup:
 	if archived == "" {
 		t.Fatalf("no clone in %s", archiveDir)
 	}
-	if _, err := os.Stat(filepath.Join(archived, "README.md")); err != nil {
+	_, err = os.Stat(filepath.Join(archived, "README.md"))
+	if err != nil {
 		t.Errorf("the archived clone is incomplete: %v", err)
 	}
 }
@@ -788,12 +889,14 @@ backup:
 func newLocalEnv(t *testing.T) *testEnv {
 	t.Helper()
 	tmp := t.TempDir()
-	return &testEnv{
+	localEnv := &testEnv{
+		home:       t.TempDir(),
 		bin:        gitsteadBin(t),
 		baseDir:    filepath.Join(tmp, "repos"),
 		stateFile:  filepath.Join(tmp, "state.yaml"),
 		configFile: filepath.Join(tmp, "config.yaml"),
 	}
+	return localEnv
 }
 
 // gitCmd runs `git -C dir args...`, failing the test on error.
@@ -803,7 +906,8 @@ func gitCmd(t *testing.T, dir string, args ...string) string {
 	if err != nil {
 		t.Fatalf("git %s (in %s): %v\n%s", strings.Join(args, " "), dir, err, out)
 	}
-	return strings.TrimSpace(string(out))
+	cmd := strings.TrimSpace(string(out))
+	return cmd
 }
 
 // TestE2E_WorkspaceFromFlags drives `ws create` as a one-off from CLI flags:
@@ -821,7 +925,8 @@ func TestE2E_WorkspaceFromFlags(t *testing.T) {
 	gitCmd(t, tmp, "clone", "-q", remote, src)
 	gitCmd(t, src, "config", "user.email", "e2e@test.local")
 	gitCmd(t, src, "config", "user.name", "e2e")
-	if err := os.WriteFile(filepath.Join(src, "README.md"), []byte("# app"), 0o644); err != nil {
+	err := os.WriteFile(filepath.Join(src, "README.md"), []byte("# app"), 0o644)
+	if err != nil {
 		t.Fatal(err)
 	}
 	gitCmd(t, src, "add", ".")
@@ -830,7 +935,8 @@ func TestE2E_WorkspaceFromFlags(t *testing.T) {
 
 	root := filepath.Join(tmp, "workspaces")
 	cfg := fmt.Sprintf("base_dir: %s\nworkspace_defaults:\n  root: %s\n", env.baseDir, root)
-	if err := os.WriteFile(env.configFile, []byte(cfg), 0o600); err != nil {
+	err = os.WriteFile(env.configFile, []byte(cfg), 0o600)
+	if err != nil {
 		t.Fatal(err)
 	}
 
@@ -840,14 +946,17 @@ func TestE2E_WorkspaceFromFlags(t *testing.T) {
 	}
 	for i := 1; i <= 2; i++ {
 		copyPath := filepath.Join(root, "scratch", fmt.Sprintf("agent-%d", i))
-		if got, want := gitCmd(t, copyPath, "rev-parse", "--abbrev-ref", "HEAD"), fmt.Sprintf("agents/scratch/agent-%d", i); got != want {
+		got, want := gitCmd(t, copyPath, "rev-parse", "--abbrev-ref", "HEAD"), fmt.Sprintf("agents/scratch/agent-%d", i)
+		if got != want {
 			t.Errorf("agent-%d is on %q, want %q", i, got, want)
 		}
 	}
-	if b, _ := os.ReadFile(env.configFile); strings.Contains(string(b), "scratch") {
+	b, _ := os.ReadFile(env.configFile)
+	if strings.Contains(string(b), "scratch") {
 		t.Error("a one-off create should not change config without --save")
 	}
-	if out, code := env.run(t, "ws", "check", "scratch"); code != 0 {
+	out, code = env.run(t, "ws", "check", "scratch")
+	if code != 0 {
 		t.Errorf("ws check exit %d:\n%s", code, out)
 	}
 
@@ -856,7 +965,8 @@ func TestE2E_WorkspaceFromFlags(t *testing.T) {
 	if code != 0 {
 		t.Fatalf("ws create --save exit %d:\n%s", code, out)
 	}
-	if b, _ := os.ReadFile(env.configFile); !strings.Contains(string(b), "name: scratch") || !strings.Contains(string(b), src) {
+	b, _ = os.ReadFile(env.configFile)
+	if !strings.Contains(string(b), "name: scratch") || !strings.Contains(string(b), src) {
 		t.Errorf("--save did not write the workspace:\n%s", b)
 	}
 
@@ -865,10 +975,12 @@ func TestE2E_WorkspaceFromFlags(t *testing.T) {
 	if code != 0 {
 		t.Fatalf("ws rm exit %d:\n%s", code, out)
 	}
-	if _, err := os.Stat(filepath.Join(root, "scratch")); !os.IsNotExist(err) {
+	_, err = os.Stat(filepath.Join(root, "scratch"))
+	if !os.IsNotExist(err) {
 		t.Errorf("the workspace's copies should be gone:\n%s", out)
 	}
-	if _, err := os.Stat(filepath.Join(src, ".git")); err != nil {
+	_, err = os.Stat(filepath.Join(src, ".git"))
+	if err != nil {
 		t.Errorf("the repo itself must stay: %v", err)
 	}
 }
@@ -885,24 +997,29 @@ func TestE2E_SyncRefreshesClones(t *testing.T) {
 	gitCmd(t, seed, "config", "user.email", "e2e@test.local")
 	gitCmd(t, seed, "config", "user.name", "e2e")
 	commit := func(name string) string {
-		if err := os.WriteFile(filepath.Join(seed, name), []byte(name), 0o644); err != nil {
+		err := os.WriteFile(filepath.Join(seed, name), []byte(name), 0o644)
+		if err != nil {
 			t.Fatal(err)
 		}
 		gitCmd(t, seed, "add", ".")
 		gitCmd(t, seed, "commit", "-qm", name)
 		gitCmd(t, seed, "push", "-q", "origin", "HEAD:main")
-		return gitCmd(t, seed, "rev-parse", "HEAD")
+		commit := gitCmd(t, seed, "rev-parse", "HEAD")
+		return commit
 	}
 	commit("first")
 	root := filepath.Join(tmp, "workspaces")
 	cfg := fmt.Sprintf("base_dir: %s\nworkspace_defaults:\n  root: %s\nrepos:\n  - url: %s\n", env.baseDir, root, remote)
-	if err := os.WriteFile(env.configFile, []byte(cfg), 0o600); err != nil {
+	err := os.WriteFile(env.configFile, []byte(cfg), 0o600)
+	if err != nil {
 		t.Fatal(err)
 	}
-	if out, code := env.run(t, "sync"); code != 0 {
+	out, code := env.run(t, "sync")
+	if code != 0 {
 		t.Fatalf("first sync exit %d:\n%s", code, out)
 	}
-	if out, code := env.run(t, "ws", "create", "app", "--repo", "local/remotes/app", "--isolation", "clone"); code != 0 {
+	out, code = env.run(t, "ws", "create", "app", "--repo", "local/remotes/app", "--isolation", "clone")
+	if code != 0 {
 		t.Fatalf("ws create exit %d:\n%s", code, out)
 	}
 	copyPath := filepath.Join(root, "app", "agent-1")
@@ -911,11 +1028,12 @@ func TestE2E_SyncRefreshesClones(t *testing.T) {
 	gitCmd(t, copyPath, "remote", "set-url", "origin", filepath.Join(tmp, "nowhere.git"))
 
 	head := commit("second")
-	out, code := env.run(t, "sync", "--force")
+	out, code = env.run(t, "sync", "--force")
 	if code != 0 {
 		t.Fatalf("sync exit %d:\n%s", code, out)
 	}
-	if got := gitCmd(t, copyPath, "rev-parse", "origin/main"); got != head {
+	got := gitCmd(t, copyPath, "rev-parse", "origin/main")
+	if got != head {
 		t.Errorf("the clone's origin/main = %s, want %s\n%s", got, head, out)
 	}
 }
@@ -939,7 +1057,8 @@ func TestE2E_WorkspacePull(t *testing.T) {
 			gitCmd(t, seed, "config", "user.email", "e2e@test.local")
 			gitCmd(t, seed, "config", "user.name", "e2e")
 			commit := func(dir, name, to string) string {
-				if err := os.WriteFile(filepath.Join(dir, name), []byte(name), 0o644); err != nil {
+				err := os.WriteFile(filepath.Join(dir, name), []byte(name), 0o644)
+				if err != nil {
 					t.Fatal(err)
 				}
 				gitCmd(t, dir, "add", ".")
@@ -947,21 +1066,28 @@ func TestE2E_WorkspacePull(t *testing.T) {
 				if to != "" {
 					gitCmd(t, dir, "push", "-q", "origin", "HEAD:"+to)
 				}
-				return gitCmd(t, dir, "rev-parse", "HEAD")
+				commit := gitCmd(t, dir, "rev-parse", "HEAD")
+				return commit
 			}
 			commit(seed, "first", "main")
 			root := filepath.Join(tmp, "workspaces")
 			cfg := fmt.Sprintf("base_dir: %s\nworkspace_defaults:\n  root: %s\nrepos:\n  - url: %s\n", env.baseDir, root, remote)
-			if err := os.WriteFile(env.configFile, []byte(cfg), 0o600); err != nil {
+			err := os.WriteFile(env.configFile, []byte(cfg), 0o600)
+			if err != nil {
 				t.Fatal(err)
 			}
-			if out, code := env.run(t, "sync"); code != 0 {
+			out, code := env.run(t, "sync")
+			if code != 0 {
 				t.Fatalf("sync exit %d:\n%s", code, out)
 			}
-			if out, code := env.run(t, "ws", "create", "app", "--repo", "local/remotes/app", "--agents", "4", "--isolation", isolation); code != 0 {
+			out, code = env.run(t, "ws", "create", "app", "--repo", "local/remotes/app", "--agents", "4", "--isolation", isolation)
+			if code != 0 {
 				t.Fatalf("ws create exit %d:\n%s", code, out)
 			}
-			copyOf := func(agent string) string { return filepath.Join(root, "app", agent) }
+			copyOf := func(agent string) string {
+				s := filepath.Join(root, "app", agent)
+				return s
+			}
 			for _, agent := range []string{"agent-1", "agent-2", "agent-3", "agent-4"} {
 				gitCmd(t, copyOf(agent), "config", "user.email", "e2e@test.local")
 				gitCmd(t, copyOf(agent), "config", "user.name", "e2e")
@@ -987,8 +1113,9 @@ func TestE2E_WorkspacePull(t *testing.T) {
 			status := func() map[string]map[string]any {
 				t.Helper()
 				var views []map[string]any
-				if stderr, code := env.runJSON(t, &views, "ws", "status", "app"); code != 0 {
-					t.Fatalf("ws status exit %d:\n%s", code, stderr)
+				stderr, runJSONCode := env.runJSON(t, &views, "ws", "status", "app")
+				if runJSONCode != 0 {
+					t.Fatalf("ws status exit %d:\n%s", runJSONCode, stderr)
 				}
 				byAgent := map[string]map[string]any{}
 				for _, v := range views {
@@ -996,16 +1123,18 @@ func TestE2E_WorkspacePull(t *testing.T) {
 				}
 				return byAgent
 			}
-			if out, code := env.run(t, "ws", "fetch", "app"); code != 0 {
+			out, code = env.run(t, "ws", "fetch", "app")
+			if code != 0 {
 				t.Fatalf("ws fetch exit %d:\n%s", code, out)
 			}
-			if got := status()["agent-1"]; got["behind"] != float64(1) || got["upstream"] != nil {
+			got := status()["agent-1"]
+			if got["behind"] != float64(1) || got["upstream"] != nil {
 				t.Errorf("ws status should have agent-1 behind main by 1, without an upstream: %v", got)
 			}
 
 			// ws pull fetches what moved since, itself.
 			head := commit(seed, "third", "main")
-			out, code := env.run(t, "ws", "pull", "app")
+			out, code = env.run(t, "ws", "pull", "app")
 			if code != 0 {
 				t.Fatalf("ws pull exit %d:\n%s", code, out)
 			}
@@ -1017,17 +1146,20 @@ func TestE2E_WorkspacePull(t *testing.T) {
 					t.Errorf("ws pull output lacks %q:\n%s", want, out)
 				}
 			}
-			if got := gitCmd(t, copyOf("agent-1"), "rev-parse", "HEAD"); got != head {
-				t.Errorf("agent-1 is at %s, want main's %s", got, head)
+			cmd := gitCmd(t, copyOf("agent-1"), "rev-parse", "HEAD")
+			if cmd != head {
+				t.Errorf("agent-1 is at %s, want main's %s", cmd, head)
 			}
 			for agent, want := range published {
-				if got := gitCmd(t, copyOf(agent), "rev-parse", "HEAD"); got != want {
-					t.Errorf("%s is at %s, want its upstream's %s", agent, got, want)
+				gotGitCmd := gitCmd(t, copyOf(agent), "rev-parse", "HEAD")
+				if gotGitCmd != want {
+					t.Errorf("%s is at %s, want its upstream's %s", agent, gotGitCmd, want)
 				}
 			}
 			after := status()
 			for agent, behind := range map[string]float64{"agent-1": 0, "agent-2": 2, "agent-3": 0, "agent-4": 0} {
-				if got := after[agent]; got["behind"] != behind {
+				got = after[agent]
+				if got["behind"] != behind {
 					t.Errorf("after ws pull, %s: %v", agent, got)
 				}
 			}
@@ -1036,10 +1168,12 @@ func TestE2E_WorkspacePull(t *testing.T) {
 			if code != 0 || !strings.Contains(out, "agent-2: rebased onto origin/HEAD") {
 				t.Fatalf("ws pull --rebase exit %d:\n%s", code, out)
 			}
-			if got := status()["agent-2"]; got["ahead"] != float64(1) || got["behind"] != float64(0) {
+			got = status()["agent-2"]
+			if got["ahead"] != float64(1) || got["behind"] != float64(0) {
 				t.Errorf("after ws pull --rebase, agent-2: %v", got)
 			}
-			if out, code := env.run(t, "ws", "check", "app"); code != 0 {
+			out, code = env.run(t, "ws", "check", "app")
+			if code != 0 {
 				t.Errorf("ws check exit %d:\n%s", code, out)
 			}
 		})
@@ -1064,7 +1198,8 @@ func TestE2E_ArchiveAndRestore(t *testing.T) {
 	}
 	cloneAt()
 	write := func(name string) {
-		if err := os.WriteFile(filepath.Join(clone, name), []byte(name), 0o644); err != nil {
+		err := os.WriteFile(filepath.Join(clone, name), []byte(name), 0o644)
+		if err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -1079,11 +1214,13 @@ func TestE2E_ArchiveAndRestore(t *testing.T) {
 	tip := gitCmd(t, clone, "rev-parse", "HEAD")
 
 	cfg := fmt.Sprintf("base_dir: %s\nbackup:\n  archive_dir: %s\n", env.baseDir, archiveDir)
-	if err := os.WriteFile(env.configFile, []byte(cfg), 0o600); err != nil {
+	err := os.WriteFile(env.configFile, []byte(cfg), 0o600)
+	if err != nil {
 		t.Fatal(err)
 	}
-	if out, code := env.run(t, "adopt", clone); code != 0 {
-		t.Fatalf("adopt exit %d:\n%s", code, out)
+	envOut, envCode := env.run(t, "adopt", clone)
+	if envCode != 0 {
+		t.Fatalf("adopt exit %d:\n%s", envCode, envOut)
 	}
 	const key = "local/remotes/app"
 	archive := func() string {
@@ -1092,13 +1229,15 @@ func TestE2E_ArchiveAndRestore(t *testing.T) {
 		if code != 0 {
 			t.Fatalf("remove --archive exit %d:\n%s", code, out)
 		}
-		if _, err := os.Lstat(clone); !os.IsNotExist(err) {
+		_, lstatErr := os.Lstat(clone)
+		if !os.IsNotExist(lstatErr) {
 			t.Fatalf("the clone should have moved:\n%s", out)
 		}
 		entries, _ := os.ReadDir(archiveDir)
 		for _, e := range entries {
 			if e.IsDir() {
-				return e.Name()
+				archive := e.Name()
+				return archive
 			}
 		}
 		t.Fatalf("no archived clone in %s:\n%s", archiveDir, out)
@@ -1106,7 +1245,8 @@ func TestE2E_ArchiveAndRestore(t *testing.T) {
 	}
 
 	id := archive()
-	if _, ok := env.statusJSON(t)[key]; ok {
+	_, ok := env.statusJSON(t)[key]
+	if ok {
 		t.Error("an archived repo should no longer be tracked")
 	}
 	out, _ := env.run(t, "archives", "ls")
@@ -1118,16 +1258,20 @@ func TestE2E_ArchiveAndRestore(t *testing.T) {
 	if code != 0 {
 		t.Fatalf("archives restore exit %d:\n%s", code, out)
 	}
-	if got := gitCmd(t, clone, "rev-parse", "HEAD"); got != tip {
+	got := gitCmd(t, clone, "rev-parse", "HEAD")
+	if got != tip {
 		t.Errorf("restored HEAD = %s, want %s", got, tip)
 	}
-	if _, err := os.Stat(filepath.Join(clone, "notes.txt")); err != nil {
+	_, err = os.Stat(filepath.Join(clone, "notes.txt"))
+	if err != nil {
 		t.Errorf("the untracked file didn't come back: %v", err)
 	}
-	if r, ok := env.statusJSON(t)[key]; !ok || r["manually_added"] != true {
+	r, ok := env.statusJSON(t)[key]
+	if !ok || r["manually_added"] != true {
 		t.Errorf("a restored repo is tracked by hand, got %v", r)
 	}
-	if out, _ := env.run(t, "archives", "ls"); !strings.Contains(out, "No archives on record.") {
+	out, _ = env.run(t, "archives", "ls")
+	if !strings.Contains(out, "No archives on record.") {
 		t.Errorf("a restored archive should leave the catalog:\n%s", out)
 	}
 
@@ -1135,10 +1279,12 @@ func TestE2E_ArchiveAndRestore(t *testing.T) {
 	// archive goes elsewhere, untracked.
 	id = archive()
 	cloneAt()
-	if out, code := env.run(t, "adopt", clone); code != 0 {
+	out, code = env.run(t, "adopt", clone)
+	if code != 0 {
 		t.Fatalf("adopt exit %d:\n%s", code, out)
 	}
-	if out, code := env.run(t, "archives", "restore", id); code == 0 || !strings.Contains(out, "tracked again") {
+	out, code = env.run(t, "archives", "restore", id)
+	if code == 0 || !strings.Contains(out, "tracked again") {
 		t.Errorf("restoring over a tracked repo must fail, exit %d:\n%s", code, out)
 	}
 	elsewhere := filepath.Join(tmp, "elsewhere", "app")
@@ -1146,18 +1292,22 @@ func TestE2E_ArchiveAndRestore(t *testing.T) {
 	if code != 0 || !strings.Contains(out, "Not tracked") {
 		t.Fatalf("archives restore --to exit %d:\n%s", code, out)
 	}
-	if got := gitCmd(t, elsewhere, "rev-parse", "HEAD"); got != tip {
+	got = gitCmd(t, elsewhere, "rev-parse", "HEAD")
+	if got != tip {
 		t.Errorf("restored HEAD = %s, want %s", got, tip)
 	}
 
 	id = archive()
-	if out, code := env.run(t, "archives", "rm", id); code == 0 {
+	out, code = env.run(t, "archives", "rm", id)
+	if code == 0 {
 		t.Errorf("archives rm without a terminal must ask for --yes:\n%s", out)
 	}
-	if out, code := env.run(t, "archives", "rm", id, "--yes"); code != 0 {
+	out, code = env.run(t, "archives", "rm", id, "--yes")
+	if code != 0 {
 		t.Fatalf("archives rm exit %d:\n%s", code, out)
 	}
-	if entries, _ := os.ReadDir(archiveDir); len(entries) != 0 {
+	entries, _ := os.ReadDir(archiveDir)
+	if len(entries) != 0 {
 		t.Errorf("archives rm left %d files behind", len(entries))
 	}
 }
@@ -1172,7 +1322,8 @@ func TestE2E_Hooks(t *testing.T) {
 	gitCmd(t, tmp, "init", "-q", "--bare", "-b", "main", remote)
 	seed := filepath.Join(tmp, "seed")
 	gitCmd(t, tmp, "clone", "-q", remote, seed)
-	if err := os.WriteFile(filepath.Join(seed, "README.md"), []byte("# app"), 0o644); err != nil {
+	err := os.WriteFile(filepath.Join(seed, "README.md"), []byte("# app"), 0o644)
+	if err != nil {
 		t.Fatal(err)
 	}
 	gitCmd(t, seed, "add", ".")
@@ -1190,45 +1341,58 @@ workspace_defaults:
 repos:
   - url: %s
 `, env.baseDir, root, remote)
-	if err := os.WriteFile(env.configFile, []byte(cfg), 0o600); err != nil {
+	err = os.WriteFile(env.configFile, []byte(cfg), 0o600)
+	if err != nil {
 		t.Fatal(err)
 	}
-	if out, code := env.run(t, "sync"); code != 0 {
+	out, code := env.run(t, "sync")
+	if code != 0 {
 		t.Fatalf("sync exit %d:\n%s", code, out)
 	}
 	clone := filepath.Join(env.baseDir, "local", "remotes", "app")
-	if got, _ := os.ReadFile(filepath.Join(clone, ".cloned")); string(got) != "local/remotes/app" {
+	got, _ := os.ReadFile(filepath.Join(clone, ".cloned"))
+	if string(got) != "local/remotes/app" {
 		t.Errorf("post_clone wrote %q", got)
 	}
-	if err := os.WriteFile(filepath.Join(clone, ".env"), []byte("TOKEN=x\n"), 0o600); err != nil {
+	err = os.WriteFile(filepath.Join(clone, ".env"), []byte("TOKEN=x\n"), 0o600)
+	if err != nil {
 		t.Fatal(err)
 	}
 
-	if out, code := env.run(t, "ws", "create", "app", "--repo", "local/remotes/app", "--agents", "2"); code != 0 {
+	out, code = env.run(t, "ws", "create", "app", "--repo", "local/remotes/app", "--agents", "2")
+	if code != 0 {
 		t.Fatalf("ws create exit %d:\n%s", code, out)
 	}
-	copyOf := func(agent string) string { return filepath.Join(root, "app", agent) }
+	copyOf := func(agent string) string {
+		s := filepath.Join(root, "app", agent)
+		return s
+	}
 	for _, agent := range []string{"agent-1", "agent-2"} {
-		if got, _ := os.ReadFile(filepath.Join(copyOf(agent), ".env")); string(got) != "TOKEN=x\n" {
+		got, _ = os.ReadFile(filepath.Join(copyOf(agent), ".env"))
+		if string(got) != "TOKEN=x\n" {
 			t.Errorf("%s: .env = %q", agent, got)
 		}
 	}
 
-	out, code := env.run(t, "hooks", "post-create", "app", "agent-2")
+	out, code = env.run(t, "hooks", "post-create", "app", "agent-2")
 	if code != 0 {
 		t.Fatalf("hooks post-create exit %d:\n%s", code, out)
 	}
-	if got, _ := os.ReadFile(filepath.Join(copyOf("agent-2"), "ran")); string(got) != "agent-2\nagent-2\n" {
+	got, _ = os.ReadFile(filepath.Join(copyOf("agent-2"), "ran"))
+	if string(got) != "agent-2\nagent-2\n" {
 		t.Errorf("agent-2 ran = %q, want it twice", got)
 	}
-	if got, _ := os.ReadFile(filepath.Join(copyOf("agent-1"), "ran")); string(got) != "agent-1\n" {
+	got, _ = os.ReadFile(filepath.Join(copyOf("agent-1"), "ran"))
+	if string(got) != "agent-1\n" {
 		t.Errorf("agent-1 ran = %q, want it once", got)
 	}
 	os.Remove(filepath.Join(clone, ".cloned"))
-	if out, code := env.run(t, "hooks", "post-clone", "local/remotes/app"); code != 0 {
+	out, code = env.run(t, "hooks", "post-clone", "local/remotes/app")
+	if code != 0 {
 		t.Fatalf("hooks post-clone exit %d:\n%s", code, out)
 	}
-	if _, err := os.Stat(filepath.Join(clone, ".cloned")); err != nil {
+	_, err = os.Stat(filepath.Join(clone, ".cloned"))
+	if err != nil {
 		t.Errorf("hooks post-clone didn't run: %v", err)
 	}
 
@@ -1238,10 +1402,12 @@ repos:
 	if code == 0 || !strings.Contains(out, "post_create") {
 		t.Errorf("a failing hook must fail ws create, exit %d:\n%s", code, out)
 	}
-	if _, err := os.Stat(filepath.Join(root, "other", "agent-1", "README.md")); err != nil {
+	_, err = os.Stat(filepath.Join(root, "other", "agent-1", "README.md"))
+	if err != nil {
 		t.Errorf("the copy must stay: %v", err)
 	}
-	if out, _ := env.run(t, "ws", "ls"); !strings.Contains(out, "other") {
+	out, _ = env.run(t, "ws", "ls")
+	if !strings.Contains(out, "other") {
 		t.Errorf("the workspace must be recorded:\n%s", out)
 	}
 }
@@ -1258,7 +1424,8 @@ func TestE2E_AgentEnvironment(t *testing.T) {
 	gitCmd(t, tmp, "init", "-q", "--bare", "-b", "main", remote)
 	seed := filepath.Join(tmp, "seed")
 	gitCmd(t, tmp, "clone", "-q", remote, seed)
-	if err := os.WriteFile(filepath.Join(seed, "README.md"), []byte("# app"), 0o644); err != nil {
+	err := os.WriteFile(filepath.Join(seed, "README.md"), []byte("# app"), 0o644)
+	if err != nil {
 		t.Fatal(err)
 	}
 	gitCmd(t, seed, "add", ".")
@@ -1280,14 +1447,17 @@ workspace_defaults:
 repos:
   - url: %s
 `, env.baseDir, root, cache, remote)
-	if err := os.WriteFile(env.configFile, []byte(cfg), 0o600); err != nil {
+	err = os.WriteFile(env.configFile, []byte(cfg), 0o600)
+	if err != nil {
 		t.Fatal(err)
 	}
-	if out, code := env.run(t, "sync"); code != 0 {
-		t.Fatalf("sync exit %d:\n%s", code, out)
+	envOut, envCode := env.run(t, "sync")
+	if envCode != 0 {
+		t.Fatalf("sync exit %d:\n%s", envCode, envOut)
 	}
-	if out, code := env.run(t, "ws", "create", "app", "--repo", "local/remotes/app", "--agents", "2"); code != 0 {
-		t.Fatalf("ws create exit %d:\n%s", code, out)
+	s, n := env.run(t, "ws", "create", "app", "--repo", "local/remotes/app", "--agents", "2")
+	if n != 0 {
+		t.Fatalf("ws create exit %d:\n%s", n, s)
 	}
 
 	exports := func(agent string) map[string]string {
@@ -1297,8 +1467,9 @@ repos:
 			t.Fatalf("ws env exit %d:\n%s", code, out)
 		}
 		var vars map[string]string
-		if err := json.Unmarshal([]byte(out), &vars); err != nil {
-			t.Fatalf("ws env --json: %v\n%s", err, out)
+		unmarshalErr := json.Unmarshal([]byte(out), &vars)
+		if unmarshalErr != nil {
+			t.Fatalf("ws env --json: %v\n%s", unmarshalErr, out)
 		}
 		return vars
 	}
@@ -1306,14 +1477,19 @@ repos:
 	if one["PORT"] == two["PORT"] || one["PORT"] == "" || one["GITSTEAD_PORT"] != one["PORT"] {
 		t.Errorf("each agent needs ports of its own: %v / %v", one, two)
 	}
-	if p, _ := strconv.Atoi(two["PORT"]); two["API_PORT"] != strconv.Itoa(p+1) || two["DB"] != "app_2" {
+	p, _ := strconv.Atoi(two["PORT"])
+	itoa := strconv.Itoa(p + 1)
+	if two["API_PORT"] != itoa || two["DB"] != "app_2" {
 		t.Errorf("agent-2's env = %v", two)
 	}
-	if again := exports("agent-1"); again["PORT"] != one["PORT"] {
+	again := exports("agent-1")
+	if again["PORT"] != one["PORT"] {
 		t.Errorf("an agent keeps its ports: %s then %s", one["PORT"], again["PORT"])
 	}
 	copy2 := filepath.Join(root, "app", "agent-2")
-	if got, _ := os.ReadFile(filepath.Join(copy2, "hooked")); strings.TrimSpace(string(got)) != two["PORT"]+" app_2" {
+	got, _ := os.ReadFile(filepath.Join(copy2, "hooked"))
+	trimmed := strings.TrimSpace(string(got))
+	if trimmed != two["PORT"]+" app_2" {
 		t.Errorf("post_create saw %q, want %q", got, two["PORT"]+" app_2")
 	}
 	out, code := env.run(t, "ws", "exec", "app", "--agent", "agent-1", "--", "sh", "-c", "echo port=$PORT")
@@ -1323,24 +1499,30 @@ repos:
 
 	// Inside its run, the agent says it waits; ws status shows it.
 	script := fmt.Sprintf("%s ws waiting --message 'needs a decision' && %s ws status app > status.txt", env.bin, env.bin)
-	if out, code := env.run(t, "ws", "run", "app", "agent-1", "--no-check", "--no-shell", "--command", script); code != 0 {
+	out, code = env.run(t, "ws", "run", "app", "agent-1", "--no-check", "--no-shell", "--command", script)
+	if code != 0 {
 		t.Fatalf("ws run exit %d:\n%s", code, out)
 	}
 	status, _ := os.ReadFile(filepath.Join(root, "app", "agent-1", "status.txt"))
 	if !strings.Contains(string(status), "waiting since") || !strings.Contains(string(status), "needs a decision") {
 		t.Errorf("ws status during the run:\n%s", status)
 	}
-	if out, code := env.run(t, "ws", "waiting", "--message", "x"); code != 0 || strings.TrimSpace(out) != "" {
+	out, code = env.run(t, "ws", "waiting", "--message", "x")
+	unexpected := code != 0 || strings.TrimSpace(out) != ""
+	if unexpected {
 		t.Errorf("outside a run, ws waiting does nothing, quietly: exit %d %q", code, out)
 	}
 
-	if _, err := os.Stat(filepath.Join(cache, "app")); err != nil {
+	_, err = os.Stat(filepath.Join(cache, "app"))
+	if err != nil {
 		t.Fatalf("the shared cache should exist: %v", err)
 	}
-	if out, code := env.run(t, "ws", "rm", "app", "--delete", "--yes"); code != 0 {
+	out, code = env.run(t, "ws", "rm", "app", "--delete", "--yes")
+	if code != 0 {
 		t.Fatalf("ws rm exit %d:\n%s", code, out)
 	}
-	if _, err := os.Stat(filepath.Join(cache, "app")); !os.IsNotExist(err) {
+	_, err = os.Stat(filepath.Join(cache, "app"))
+	if !os.IsNotExist(err) {
 		t.Errorf("ws rm --delete should take the cache: %v", err)
 	}
 }
@@ -1356,7 +1538,8 @@ func TestE2E_SharedManifest(t *testing.T) {
 		gitCmd(t, tmp, "init", "-q", "--bare", "-b", "main", remote)
 		seed := filepath.Join(tmp, "seed-"+name)
 		gitCmd(t, tmp, "clone", "-q", remote, seed)
-		if err := os.WriteFile(filepath.Join(seed, "README.md"), []byte(name), 0o644); err != nil {
+		err := os.WriteFile(filepath.Join(seed, "README.md"), []byte(name), 0o644)
+		if err != nil {
 			t.Fatal(err)
 		}
 		gitCmd(t, seed, "add", ".")
@@ -1371,7 +1554,8 @@ func TestE2E_SharedManifest(t *testing.T) {
 		if withManifest {
 			cfg += "manifest: " + manifest + "\n"
 		}
-		if err := os.WriteFile(e.configFile, []byte(cfg), 0o600); err != nil {
+		err := os.WriteFile(e.configFile, []byte(cfg), 0o600)
+		if err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -1380,23 +1564,28 @@ func TestE2E_SharedManifest(t *testing.T) {
 
 	// Tracked on a before it shared a manifest.
 	configure(a, false)
-	if out, code := a.run(t, "clone", old); code != 0 {
+	out, code := a.run(t, "clone", old)
+	if code != 0 {
 		t.Fatalf("clone exit %d:\n%s", code, out)
 	}
 	configure(a, true)
-	if out, _ := a.run(t, "doctor"); !strings.Contains(out, "manifest save") {
+	out, _ = a.run(t, "doctor")
+	if !strings.Contains(out, "manifest save") {
 		t.Errorf("doctor should name repos only this machine tracks:\n%s", out)
 	}
-	if out, code := a.run(t, "manifest", "save"); code != 0 || !strings.Contains(out, "Saved 1 repos") {
+	out, code = a.run(t, "manifest", "save")
+	if code != 0 || !strings.Contains(out, "Saved 1 repos") {
 		t.Fatalf("manifest save exit %d:\n%s", code, out)
 	}
 
-	if out, code := a.run(t, "clone", app, "--tag", "work"); code != 0 {
+	out, code = a.run(t, "clone", app, "--tag", "work")
+	if code != 0 {
 		t.Fatalf("clone exit %d:\n%s", code, out)
 	}
 	custom := filepath.Join(a.baseDir, "personal", "notes")
 	gitCmd(t, tmp, "clone", "-q", notes, custom)
-	if out, code := a.run(t, "adopt", custom); code != 0 {
+	out, code = a.run(t, "adopt", custom)
+	if code != 0 {
 		t.Fatalf("adopt exit %d:\n%s", code, out)
 	}
 	data, _ := os.ReadFile(manifest)
@@ -1406,7 +1595,8 @@ func TestE2E_SharedManifest(t *testing.T) {
 		}
 	}
 
-	if out, code := b.run(t, "sync"); code != 0 {
+	out, code = b.run(t, "sync")
+	if code != 0 {
 		t.Fatalf("sync on b exit %d:\n%s", code, out)
 	}
 	for _, p := range []string{
@@ -1414,18 +1604,22 @@ func TestE2E_SharedManifest(t *testing.T) {
 		filepath.Join(b.baseDir, "personal", "notes", "README.md"),
 		filepath.Join(b.baseDir, "local", "remotes", "old", "README.md"),
 	} {
-		if _, err := os.Stat(p); err != nil {
+		_, err := os.Stat(p)
+		if err != nil {
 			t.Errorf("b should have %s: %v", p, err)
 		}
 	}
 
-	if out, code := a.run(t, "remove", "local/remotes/app", "--yes"); code != 0 {
+	out, code = a.run(t, "remove", "local/remotes/app", "--yes")
+	if code != 0 {
 		t.Fatalf("remove exit %d:\n%s", code, out)
 	}
-	if data, _ := os.ReadFile(manifest); strings.Contains(string(data), app) {
+	data, _ = os.ReadFile(manifest)
+	if strings.Contains(string(data), app) {
 		t.Errorf("a removed repo should leave the manifest:\n%s", data)
 	}
-	if _, ok := b.statusJSON(t)["local/remotes/app"]; !ok {
+	_, ok := b.statusJSON(t)["local/remotes/app"]
+	if !ok {
 		t.Error("b keeps tracking a repo the manifest dropped, as with a repos: entry")
 	}
 }
@@ -1441,18 +1635,21 @@ func TestE2E_Mirror(t *testing.T) {
 	seed := filepath.Join(tmp, "seed")
 	gitCmd(t, tmp, "clone", "-q", remote, seed)
 	commit := func(msg string) string {
-		if err := os.WriteFile(filepath.Join(seed, msg), []byte(msg), 0o644); err != nil {
+		err := os.WriteFile(filepath.Join(seed, msg), []byte(msg), 0o644)
+		if err != nil {
 			t.Fatal(err)
 		}
 		gitCmd(t, seed, "add", ".")
 		gitCmd(t, seed, "-c", "user.name=e2e", "-c", "user.email=e2e@test.local", "commit", "-qm", msg)
 		gitCmd(t, seed, "push", "-q", "origin", "HEAD:main")
-		return gitCmd(t, seed, "rev-parse", "HEAD")
+		commit := gitCmd(t, seed, "rev-parse", "HEAD")
+		return commit
 	}
 	commit("one")
 	mirrors := filepath.Join(tmp, "backup-disk")
 	cfg := fmt.Sprintf("base_dir: %s\nmirror: {enabled: true, dir: %s}\nrepos:\n  - url: %s\n", env.baseDir, mirrors, remote)
-	if err := os.WriteFile(env.configFile, []byte(cfg), 0o600); err != nil {
+	err := os.WriteFile(env.configFile, []byte(cfg), 0o600)
+	if err != nil {
 		t.Fatal(err)
 	}
 	out, code := env.run(t, "sync")
@@ -1460,31 +1657,39 @@ func TestE2E_Mirror(t *testing.T) {
 		t.Fatalf("sync exit %d:\n%s", code, out)
 	}
 	mirror := filepath.Join(mirrors, "local", "remotes", "app.git")
-	if got := gitCmd(t, mirror, "config", "--bool", "remote.origin.mirror"); got != "true" {
+	got := gitCmd(t, mirror, "config", "--bool", "remote.origin.mirror")
+	if got != "true" {
 		t.Fatalf("not a mirror: %s", got)
 	}
 
 	tip := commit("two")
-	if out, _ := env.run(t, "mirror"); !strings.Contains(out, "1 skipped") {
+	out, _ = env.run(t, "mirror")
+	if !strings.Contains(out, "1 skipped") {
 		t.Errorf("a fresh mirror waits for mirror.interval:\n%s", out)
 	}
-	if out, code := env.run(t, "mirror", "--force"); code != 0 || !strings.Contains(out, "updated") {
+	out, code = env.run(t, "mirror", "--force")
+	if code != 0 || !strings.Contains(out, "updated") {
 		t.Fatalf("mirror --force exit %d:\n%s", code, out)
 	}
-	if got := gitCmd(t, mirror, "rev-parse", "refs/heads/main"); got != tip {
+	got = gitCmd(t, mirror, "rev-parse", "refs/heads/main")
+	if got != tip {
 		t.Errorf("mirror main = %s, want %s", got, tip)
 	}
 
-	if err := os.Rename(remote, remote+".gone"); err != nil {
+	err = os.Rename(remote, remote+".gone")
+	if err != nil {
 		t.Fatal(err)
 	}
-	if _, code := env.run(t, "mirror", "--force"); code == 0 {
+	_, code = env.run(t, "mirror", "--force")
+	if code == 0 {
 		t.Error("a mirror that can't update must fail the command")
 	}
-	if out, _ := env.run(t, "status"); !strings.Contains(out, "1 mirrors failing") {
+	out, _ = env.run(t, "status")
+	if !strings.Contains(out, "1 mirrors failing") {
 		t.Errorf("status should report the failing mirror:\n%s", out)
 	}
-	if got := gitCmd(t, mirror, "rev-parse", "refs/heads/main"); got != tip {
+	got = gitCmd(t, mirror, "rev-parse", "refs/heads/main")
+	if got != tip {
 		t.Errorf("a failed update must leave the mirror as it was: %s", got)
 	}
 }
@@ -1500,7 +1705,8 @@ func TestE2E_JSON(t *testing.T) {
 	gitCmd(t, tmp, "init", "-q", "--bare", "-b", "main", remote)
 	seed := filepath.Join(tmp, "seed")
 	gitCmd(t, tmp, "clone", "-q", remote, seed)
-	if err := os.WriteFile(filepath.Join(seed, "README.md"), []byte("# app"), 0o644); err != nil {
+	err := os.WriteFile(filepath.Join(seed, "README.md"), []byte("# app"), 0o644)
+	if err != nil {
 		t.Fatal(err)
 	}
 	gitCmd(t, seed, "add", ".")
@@ -1508,7 +1714,8 @@ func TestE2E_JSON(t *testing.T) {
 	gitCmd(t, seed, "push", "-q", "origin", "HEAD:main")
 	root := filepath.Join(tmp, "workspaces")
 	cfg := fmt.Sprintf("base_dir: %s\nworkspace_defaults: {root: %s}\nrepos:\n  - url: %s\n", env.baseDir, root, remote)
-	if err := os.WriteFile(env.configFile, []byte(cfg), 0o600); err != nil {
+	err = os.WriteFile(env.configFile, []byte(cfg), 0o600)
+	if err != nil {
 		t.Fatal(err)
 	}
 
@@ -1522,7 +1729,8 @@ func TestE2E_JSON(t *testing.T) {
 		Copies  []map[string]any
 		Fetched int
 	}
-	if stderr, code := env.runJSON(t, &sync, "sync"); code != 0 {
+	stderr, code := env.runJSON(t, &sync, "sync")
+	if code != 0 {
 		t.Fatalf("sync exit %d:\n%s", code, stderr)
 	}
 	if len(sync.Changes.Changes) != 1 || sync.Changes.Changes[0].Kind != "clone" || !sync.Changes.Changes[0].OK || len(sync.Copies) != 1 {
@@ -1530,7 +1738,8 @@ func TestE2E_JSON(t *testing.T) {
 	}
 
 	var created struct{ Changes []map[string]any }
-	if stderr, code := env.runJSON(t, &created, "ws", "create", "app", "--repo", "local/remotes/app", "--agents", "2"); code != 0 || len(created.Changes) != 3 {
+	stderr, code = env.runJSON(t, &created, "ws", "create", "app", "--repo", "local/remotes/app", "--agents", "2")
+	if code != 0 || len(created.Changes) != 3 {
 		t.Fatalf("ws create exit %d, %+v:\n%s", code, created, stderr)
 	}
 	var listed []struct {
@@ -1544,22 +1753,27 @@ func TestE2E_JSON(t *testing.T) {
 	}
 	var target map[string]string
 	env.runJSON(t, &target, "path", "app", "agent-2")
-	if target["path"] != filepath.Join(root, "app", "agent-2") || target["kind"] != "agent" {
+	s := filepath.Join(root, "app", "agent-2")
+	if target["path"] != s || target["kind"] != "agent" {
 		t.Errorf("path --json = %v", target)
 	}
 
 	var checked []map[string]any
-	if _, code := env.runJSON(t, &checked, "ws", "check", "app"); code != 0 || len(checked) != 2 {
+	_, code = env.runJSON(t, &checked, "ws", "check", "app")
+	if code != 0 || len(checked) != 2 {
 		t.Errorf("ws check: exit %d, %d copies; want 0 and 2", code, len(checked))
 	}
 	// A copy gone from disk: the check ran, and found a problem.
-	if err := os.RemoveAll(filepath.Join(root, "app", "agent-2")); err != nil {
+	err = os.RemoveAll(filepath.Join(root, "app", "agent-2"))
+	if err != nil {
 		t.Fatal(err)
 	}
-	if _, code := env.runJSON(t, &checked, "ws", "check", "app"); code != 2 {
+	_, code = env.runJSON(t, &checked, "ws", "check", "app")
+	if code != 2 {
 		t.Errorf("ws check with a copy gone: exit %d, want 2", code)
 	}
-	if out, code := env.run(t, "ws", "ensure", "app"); code != 0 {
+	out, code := env.run(t, "ws", "ensure", "app")
+	if code != 0 {
 		t.Fatalf("ws ensure exit %d:\n%s", code, out)
 	}
 
@@ -1568,7 +1782,8 @@ func TestE2E_JSON(t *testing.T) {
 		Path string
 		OK   bool
 	}
-	if _, code := env.runJSON(t, &ran, "ws", "exec", "app", "--", "sh", "-c", `test "$GITSTEAD_AGENT" = agent-1`); code != 3 || len(ran) != 2 {
+	_, code = env.runJSON(t, &ran, "ws", "exec", "app", "--", "sh", "-c", `test "$GITSTEAD_AGENT" = agent-1`)
+	if code != 3 || len(ran) != 2 {
 		t.Errorf("ws exec: exit %d, %+v; want 3", code, ran)
 	}
 
@@ -1580,14 +1795,17 @@ func TestE2E_JSON(t *testing.T) {
 	if len(doctor.Checks) == 0 {
 		t.Errorf("doctor --json = %+v", doctor)
 	}
-	if stderr, code := env.runJSON(t, nil, "ws", "run", "app", "agent-1"); code != 1 || !strings.Contains(stderr, "no JSON output") {
+	stderr, code = env.runJSON(t, nil, "ws", "run", "app", "agent-1")
+	if code != 1 || !strings.Contains(stderr, "no JSON output") {
 		t.Errorf("ws run --json: exit %d:\n%s", code, stderr)
 	}
-	if stderr, code := env.runJSON(t, nil, "remove", "local/remotes/app"); code != 1 || !strings.Contains(stderr, "--yes") {
+	stderr, code = env.runJSON(t, nil, "remove", "local/remotes/app")
+	if code != 1 || !strings.Contains(stderr, "--yes") {
 		t.Errorf("remove --json without --yes: exit %d:\n%s", code, stderr)
 	}
 	var version map[string]string
-	if _, code := env.runJSON(t, &version, "version"); code != 0 || version["version"] == "" {
+	_, code = env.runJSON(t, &version, "version")
+	if code != 0 || version["version"] == "" {
 		t.Errorf("version --json = %v", version)
 	}
 }
@@ -1603,7 +1821,8 @@ func TestE2E_RemoteFleetJSON(t *testing.T) {
 	gitCmd(t, tmp, "init", "-q", "--bare", "-b", "main", remote)
 	seed := filepath.Join(tmp, "seed")
 	gitCmd(t, tmp, "clone", "-q", remote, seed)
-	if err := os.WriteFile(filepath.Join(seed, "README.md"), []byte("# app"), 0o644); err != nil {
+	err := os.WriteFile(filepath.Join(seed, "README.md"), []byte("# app"), 0o644)
+	if err != nil {
 		t.Fatal(err)
 	}
 	gitCmd(t, seed, "add", ".")
@@ -1622,33 +1841,40 @@ workspaces:
 fleets:
   - {name: far, workspaces: [app], launcher: tmux}
 `, filepath.Join(tmp, "box", "repos"), root, remote)
-	if err := os.MkdirAll(filepath.Dir(hostConfig), 0o755); err != nil {
+	err = os.MkdirAll(filepath.Dir(hostConfig), 0o755)
+	if err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(hostConfig, []byte(hostYAML), 0o600); err != nil {
+	err = os.WriteFile(hostConfig, []byte(hostYAML), 0o600)
+	if err != nil {
 		t.Fatal(err)
 	}
 	box := &testEnv{bin: env.bin, configFile: hostConfig, stateFile: hostState}
-	if out, code := box.run(t, "sync"); code != 0 {
+	out, code := box.run(t, "sync")
+	if code != 0 {
 		t.Fatalf("sync on the host exit %d:\n%s", code, out)
 	}
-	if out, code := box.run(t, "apply", "--yes"); code != 0 {
+	out, code = box.run(t, "apply", "--yes")
+	if code != 0 {
 		t.Fatalf("apply on the host exit %d:\n%s", code, out)
 	}
 
 	// An ssh that runs the remote line here: options and the host dropped.
 	bin := filepath.Join(tmp, "bin")
-	if err := os.MkdirAll(bin, 0o755); err != nil {
+	err = os.MkdirAll(bin, 0o755)
+	if err != nil {
 		t.Fatal(err)
 	}
 	fakeSSH := "#!/bin/sh\nwhile [ $# -gt 0 ]; do case $1 in -t) shift;; -o) shift 2;; *) break;; esac; done\nshift\nexec sh -c \"$*\"\n"
-	if err := os.WriteFile(filepath.Join(bin, "ssh"), []byte(fakeSSH), 0o755); err != nil {
+	err = os.WriteFile(filepath.Join(bin, "ssh"), []byte(fakeSSH), 0o755)
+	if err != nil {
 		t.Fatal(err)
 	}
 	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
 	// The launcher is named, not detected: the test needs no tmux installed.
 	localYAML := fmt.Sprintf("fleets:\n  - {name: far, workspaces: [app], host: box, launcher: tmux, remote_command: '%s --config %s --state %s'}\n", env.bin, hostConfig, hostState)
-	if err := os.WriteFile(env.configFile, []byte(localYAML), 0o600); err != nil {
+	err = os.WriteFile(env.configFile, []byte(localYAML), 0o600)
+	if err != nil {
 		t.Fatal(err)
 	}
 
@@ -1656,7 +1882,8 @@ fleets:
 		Agent string `json:"agent"`
 		Path  string `json:"path"`
 	}
-	if stderr, code := env.runJSON(t, &status, "fleet", "status", "far"); code != 0 {
+	stderr, code := env.runJSON(t, &status, "fleet", "status", "far")
+	if code != 0 {
 		t.Fatalf("fleet status exit %d:\n%s", code, stderr)
 	}
 	if len(status["app"]) != 2 || !strings.HasPrefix(status["app"][0].Path, root) {
@@ -1669,14 +1896,16 @@ fleets:
 			Agents []struct{ Name, Dir string }
 		}
 	}
-	if stderr, code := env.runJSON(t, &plan, "fleet", "open", "far", "--print", "--cmd", "echo hi"); code != 0 {
+	stderr, code = env.runJSON(t, &plan, "fleet", "open", "far", "--print", "--cmd", "echo hi")
+	if code != 0 {
 		t.Fatalf("fleet open --print exit %d:\n%s", code, stderr)
 	}
 	if len(plan.Workspaces) != 1 || len(plan.Workspaces[0].Agents) != 2 || !strings.HasPrefix(plan.Workspaces[0].Agents[0].Dir, root) {
 		t.Errorf("the plan the host made: %+v", plan)
 	}
 	var stopped []map[string]any
-	if stderr, code := env.runJSON(t, &stopped, "fleet", "stop", "far"); code != 0 || len(stopped) != 0 {
+	stderr, code = env.runJSON(t, &stopped, "fleet", "stop", "far")
+	if code != 0 || len(stopped) != 0 {
 		t.Errorf("fleet stop with nothing running: exit %d, %v:\n%s", code, stopped, stderr)
 	}
 }
@@ -1695,40 +1924,49 @@ func TestE2E_PublishAndRetire(t *testing.T) {
 	gitCmd(t, src, "push", "-q", "origin", "HEAD:main")
 	root := filepath.Join(tmp, "workspaces")
 	cfg := fmt.Sprintf("base_dir: %s\nworkspace_defaults:\n  root: %s\n", env.baseDir, root)
-	if err := os.WriteFile(env.configFile, []byte(cfg), 0o600); err != nil {
+	err := os.WriteFile(env.configFile, []byte(cfg), 0o600)
+	if err != nil {
 		t.Fatal(err)
 	}
-	if out, code := env.run(t, "ws", "create", "app", "--repo", src, "--agents", "2"); code != 0 {
+	out, code := env.run(t, "ws", "create", "app", "--repo", src, "--agents", "2")
+	if code != 0 {
 		t.Fatalf("ws create exit %d:\n%s", code, out)
 	}
 	a1 := filepath.Join(root, "app", "agent-1")
 	gitCmd(t, a1, "-c", "user.email=e2e@test.local", "-c", "user.name=e2e", "commit", "-q", "--allow-empty", "-m", "agent work")
 
-	if out, code := env.run(t, "ws", "publish", "app", "agent-1"); code != 0 {
+	out, code = env.run(t, "ws", "publish", "app", "agent-1")
+	if code != 0 {
 		t.Fatalf("ws publish exit %d:\n%s", code, out)
 	}
-	if got := gitCmd(t, remote, "rev-parse", "refs/heads/agents/app/agent-1"); got != gitCmd(t, a1, "rev-parse", "HEAD") {
+	got := gitCmd(t, remote, "rev-parse", "refs/heads/agents/app/agent-1")
+	want := gitCmd(t, a1, "rev-parse", "HEAD")
+	if got != want {
 		t.Errorf("the remote's agents/app/agent-1 = %s", got)
 	}
-	if got := gitCmd(t, a1, "rev-parse", "--abbrev-ref", "@{u}"); got != "origin/agents/app/agent-1" {
+	got = gitCmd(t, a1, "rev-parse", "--abbrev-ref", "@{u}")
+	if got != "origin/agents/app/agent-1" {
 		t.Errorf("upstream = %s", got)
 	}
 
-	if err := os.WriteFile(filepath.Join(a1, "notes.txt"), []byte("unsaved"), 0o644); err != nil {
+	err = os.WriteFile(filepath.Join(a1, "notes.txt"), []byte("unsaved"), 0o644)
+	if err != nil {
 		t.Fatal(err)
 	}
-	out, code := env.run(t, "ws", "retire", "app", "agent-1", "--yes")
+	out, code = env.run(t, "ws", "retire", "app", "agent-1", "--yes")
 	if code != 0 || !strings.Contains(out, "archived to") {
 		t.Fatalf("ws retire exit %d:\n%s", code, out)
 	}
-	if _, err := os.Stat(a1); !os.IsNotExist(err) {
+	_, err = os.Stat(a1)
+	if !os.IsNotExist(err) {
 		t.Error("agent-1's copy is still there")
 	}
 	out, code = env.run(t, "archives", "ls", "--workspace", "app")
 	if code != 0 || !strings.Contains(out, "app/agent-1") || !strings.Contains(out, "untracked") {
 		t.Errorf("archives ls exit %d:\n%s", code, out)
 	}
-	if out, _ := env.run(t, "ws", "status", "app"); !strings.Contains(out, "retired app/agent-1") {
+	out, _ = env.run(t, "ws", "status", "app")
+	if !strings.Contains(out, "retired app/agent-1") {
 		t.Errorf("ws status doesn't show the retirement:\n%s", out)
 	}
 }
@@ -1747,7 +1985,8 @@ func TestE2E_RemoteSync(t *testing.T) {
 	app := filepath.Join(tmp, "app")
 	gitCmd(t, app, "config", "user.email", "e2e@test.local")
 	gitCmd(t, app, "config", "user.name", "e2e")
-	if err := os.WriteFile(filepath.Join(app, "file.txt"), []byte("v1\n"), 0o644); err != nil {
+	err := os.WriteFile(filepath.Join(app, "file.txt"), []byte("v1\n"), 0o644)
+	if err != nil {
 		t.Fatal(err)
 	}
 	gitCmd(t, app, "add", ".")
@@ -1756,22 +1995,27 @@ func TestE2E_RemoteSync(t *testing.T) {
 
 	cfg := fmt.Sprintf("base_dir: %s\nsync:\n  auto_discover: false\nbackup:\n  patch_dir: %s\nremote_sync:\n  enabled: true\n",
 		env.baseDir, filepath.Join(tmp, "patches"))
-	if err := os.WriteFile(env.configFile, []byte(cfg), 0o600); err != nil {
+	err = os.WriteFile(env.configFile, []byte(cfg), 0o600)
+	if err != nil {
 		t.Fatal(err)
 	}
-	if out, code := env.run(t, "adopt", app); code != 0 {
+	out, code := env.run(t, "adopt", app)
+	if code != 0 {
 		t.Fatalf("adopt exit %d:\n%s", code, out)
 	}
 
 	// An unpushed commit, then uncommitted work on top.
-	if err := os.WriteFile(filepath.Join(app, "file.txt"), []byte("v2\n"), 0o644); err != nil {
+	err = os.WriteFile(filepath.Join(app, "file.txt"), []byte("v2\n"), 0o644)
+	if err != nil {
 		t.Fatal(err)
 	}
 	gitCmd(t, app, "commit", "-qam", "local only")
-	if err := os.WriteFile(filepath.Join(app, "file.txt"), []byte("v2\nwip\n"), 0o644); err != nil {
+	err = os.WriteFile(filepath.Join(app, "file.txt"), []byte("v2\nwip\n"), 0o644)
+	if err != nil {
 		t.Fatal(err)
 	}
-	if out, code := env.run(t, "sync", "--no-fetch"); code != 0 {
+	out, code = env.run(t, "sync", "--no-fetch")
+	if code != 0 {
 		t.Fatalf("sync exit %d:\n%s", code, out)
 	}
 
@@ -1779,13 +2023,17 @@ func TestE2E_RemoteSync(t *testing.T) {
 	if !strings.Contains(refs, "/wip/") || !strings.Contains(refs, "/heads/main") {
 		t.Errorf("remote refs after sync:\n%s\nwant a WIP ref and the unpushed main", refs)
 	}
-	if heads := gitCmd(t, remote, "for-each-ref", "--format=%(refname)", "refs/heads/"); heads != "refs/heads/main" {
+	heads := gitCmd(t, remote, "for-each-ref", "--format=%(refname)", "refs/heads/")
+	if heads != "refs/heads/main" {
 		t.Errorf("sync pushed branches: %s", heads)
 	}
-	if got := gitCmd(t, remote, "rev-parse", "main"); got == gitCmd(t, app, "rev-parse", "HEAD") {
+	got := gitCmd(t, remote, "rev-parse", "main")
+	want := gitCmd(t, app, "rev-parse", "HEAD")
+	if got == want {
 		t.Error("the unpushed commit was pushed to main itself")
 	}
-	if st := gitCmd(t, app, "status", "--porcelain"); st == "" {
+	st := gitCmd(t, app, "status", "--porcelain")
+	if st == "" {
 		t.Error("sync should not have cleaned the working tree")
 	}
 
@@ -1806,11 +2054,13 @@ func TestE2E_RemoteSync(t *testing.T) {
 	gitCmd(t, restore, "checkout", "-q", "recovered")
 	gitCmd(t, restore, "fetch", "-q", "origin", wipRef)
 	gitCmd(t, restore, "stash", "apply", "-q", "--index", "FETCH_HEAD")
-	if got, _ := os.ReadFile(filepath.Join(restore, "file.txt")); string(got) != "v2\nwip\n" {
-		t.Errorf("restored file.txt = %q", got)
+	file, _ := os.ReadFile(filepath.Join(restore, "file.txt"))
+	if string(file) != "v2\nwip\n" {
+		t.Errorf("restored file.txt = %q", file)
 	}
 
-	if out, code := env.run(t, "remote-sync", "--list"); code != 0 || !strings.Contains(out, "/wip/") {
+	out, code = env.run(t, "remote-sync", "--list")
+	if code != 0 || !strings.Contains(out, "/wip/") {
 		t.Errorf("remote-sync --list exit %d:\n%s", code, out)
 	}
 }
@@ -1826,7 +2076,8 @@ func TestE2E_RemoteSyncSubmodules(t *testing.T) {
 		gitCmd(t, tmp, "init", "-q", "--bare", "-b", "main", name+".git")
 		dir := filepath.Join(tmp, "seed-"+name)
 		gitCmd(t, tmp, "clone", "-q", name+".git", dir)
-		if err := os.WriteFile(filepath.Join(dir, name+".txt"), []byte("v1\n"), 0o644); err != nil {
+		err := os.WriteFile(filepath.Join(dir, name+".txt"), []byte("v1\n"), 0o644)
+		if err != nil {
 			t.Fatal(err)
 		}
 		gitCmd(t, dir, "add", ".")
@@ -1845,20 +2096,24 @@ func TestE2E_RemoteSyncSubmodules(t *testing.T) {
 
 	cfg := fmt.Sprintf("base_dir: %s\nsync:\n  auto_discover: false\nbackup:\n  patch_dir: %s\nremote_sync:\n  enabled: true\n",
 		env.baseDir, filepath.Join(tmp, "patches"))
-	if err := os.WriteFile(env.configFile, []byte(cfg), 0o600); err != nil {
+	err := os.WriteFile(env.configFile, []byte(cfg), 0o600)
+	if err != nil {
 		t.Fatal(err)
 	}
-	if out, code := env.run(t, "adopt", app); code != 0 {
+	out, code := env.run(t, "adopt", app)
+	if code != 0 {
 		t.Fatalf("adopt exit %d:\n%s", code, out)
 	}
 
 	// In the submodule, on its detached HEAD: a commit no remote has, then
 	// uncommitted work on top.
-	if err := os.WriteFile(filepath.Join(lib, "lib.txt"), []byte("v2\n"), 0o644); err != nil {
+	err = os.WriteFile(filepath.Join(lib, "lib.txt"), []byte("v2\n"), 0o644)
+	if err != nil {
 		t.Fatal(err)
 	}
 	gitCmd(t, lib, "-c", "user.email=e@e", "-c", "user.name=e", "commit", "-qam", "local only")
-	if err := os.WriteFile(filepath.Join(lib, "lib.txt"), []byte("v2\nwip\n"), 0o644); err != nil {
+	err = os.WriteFile(filepath.Join(lib, "lib.txt"), []byte("v2\nwip\n"), 0o644)
+	if err != nil {
 		t.Fatal(err)
 	}
 	var synced struct {
@@ -1866,7 +2121,8 @@ func TestE2E_RemoteSyncSubmodules(t *testing.T) {
 			OffsiteSubmodules map[string][]string `json:"offsite_submodules"`
 		} `json:"copies"`
 	}
-	if stderr, code := env.runJSON(t, &synced, "sync", "--no-fetch"); code != 0 {
+	stderr, code := env.runJSON(t, &synced, "sync", "--no-fetch")
+	if code != 0 {
 		t.Fatalf("sync exit %d:\n%s", code, stderr)
 	}
 	if len(synced.Copies) != 1 || len(synced.Copies[0].OffsiteSubmodules["lib"]) == 0 {
@@ -1887,7 +2143,8 @@ func TestE2E_RemoteSyncSubmodules(t *testing.T) {
 	if wipRef == "" || headRef == "" {
 		t.Fatalf("lib's remote after sync:\n%s\nwant a WIP ref and the unpushed detached HEAD", refs)
 	}
-	if appRefs := gitCmd(t, filepath.Join(tmp, "app.git"), "for-each-ref", "--format=%(refname)", "refs/gitstead/"); strings.Contains(appRefs, "/heads/HEAD") {
+	appRefs := gitCmd(t, filepath.Join(tmp, "app.git"), "for-each-ref", "--format=%(refname)", "refs/gitstead/")
+	if strings.Contains(appRefs, "/heads/HEAD") {
 		t.Errorf("lib's commit went to app's remote:\n%s", appRefs)
 	}
 
@@ -1898,30 +2155,37 @@ func TestE2E_RemoteSyncSubmodules(t *testing.T) {
 	gitCmd(t, restore, "checkout", "-q", "recovered")
 	gitCmd(t, restore, "fetch", "-q", "origin", wipRef)
 	gitCmd(t, restore, "stash", "apply", "-q", "--index", "FETCH_HEAD")
-	if got, _ := os.ReadFile(filepath.Join(restore, "lib.txt")); string(got) != "v2\nwip\n" {
+	got, _ := os.ReadFile(filepath.Join(restore, "lib.txt"))
+	if string(got) != "v2\nwip\n" {
 		t.Errorf("restored lib.txt = %q", got)
 	}
 
 	// New work, backed up: a dry run plans its push from that backup.
-	if err := os.WriteFile(filepath.Join(lib, "lib.txt"), []byte("v2\nmore wip\n"), 0o644); err != nil {
+	err = os.WriteFile(filepath.Join(lib, "lib.txt"), []byte("v2\nmore wip\n"), 0o644)
+	if err != nil {
 		t.Fatal(err)
 	}
-	if out, code := env.run(t, "backup"); code != 0 {
+	out, code = env.run(t, "backup")
+	if code != 0 {
 		t.Fatalf("backup exit %d:\n%s", code, out)
 	}
-	if out, code := env.run(t, "remote-sync", "--dry-run"); code != 0 || !strings.Contains(out, "submodule lib: push ") || !strings.Contains(out, "/wip/") {
+	out, code = env.run(t, "remote-sync", "--dry-run")
+	if code != 0 || !strings.Contains(out, "submodule lib: push ") || !strings.Contains(out, "/wip/") {
 		t.Errorf("remote-sync --dry-run exit %d, want it to plan lib's new WIP:\n%s", code, out)
 	}
-	if out, code := env.run(t, "remote-sync", "--list"); code != 0 || !strings.Contains(out, "submodule lib") || !strings.Contains(out, headRef) {
+	out, code = env.run(t, "remote-sync", "--list")
+	if code != 0 || !strings.Contains(out, "submodule lib") || !strings.Contains(out, headRef) {
 		t.Errorf("remote-sync --list exit %d, want lib's refs:\n%s", code, out)
 	}
 
 	// Once lib's commit is on its remote, its saved copy is deleted.
 	gitCmd(t, lib, "push", "-q", "origin", "HEAD:refs/heads/main")
-	if out, code := env.run(t, "sync"); code != 0 {
+	out, code = env.run(t, "sync")
+	if code != 0 {
 		t.Fatalf("sync exit %d:\n%s", code, out)
 	}
-	if refs := gitCmd(t, libRemote, "for-each-ref", "--format=%(refname)", "refs/gitstead/"); strings.Contains(refs, "/heads/HEAD") {
+	refs = gitCmd(t, libRemote, "for-each-ref", "--format=%(refname)", "refs/gitstead/")
+	if strings.Contains(refs, "/heads/HEAD") {
 		t.Errorf("lib's saved commit should be deleted once pushed:\n%s", refs)
 	}
 }
@@ -1938,7 +2202,8 @@ func gatedGit(t *testing.T, gateOn string) (path, gate string) {
 	}
 	gate = t.TempDir()
 	bin := filepath.Join(gate, "bin")
-	if err := os.Mkdir(bin, 0o755); err != nil {
+	err = os.Mkdir(bin, 0o755)
+	if err != nil {
 		t.Fatal(err)
 	}
 	script := fmt.Sprintf(`#!/bin/sh
@@ -1955,40 +2220,48 @@ if [ -n %[3]q ]; then
 fi
 exit $rc
 `, real, gate, gateOn)
-	if err := os.WriteFile(filepath.Join(bin, "git"), []byte(script), 0o755); err != nil {
+	err = os.WriteFile(filepath.Join(bin, "git"), []byte(script), 0o755)
+	if err != nil {
 		t.Fatal(err)
 	}
-	return bin + string(os.PathListSeparator) + os.Getenv("PATH"), gate
+	path = bin + string(os.PathListSeparator) + os.Getenv("PATH")
+	return path, gate
 }
 
 // start runs gitstead in the background with PATH set to path.
 func (e *testEnv) start(t *testing.T, path string, args ...string) func() (string, int) {
 	t.Helper()
 	cmd := exec.Command(e.bin, args...)
-	cmd.Env = binEnv(append([]string{"GITSTEAD_CONFIG=" + e.configFile, "GITSTEAD_STATE=" + e.stateFile, "PATH=" + path}, e.extraEnv...)...)
+	cmd.Env = e.binEnv(append([]string{"GITSTEAD_CONFIG=" + e.configFile, "GITSTEAD_STATE=" + e.stateFile, "PATH=" + path}, e.extraEnv...)...)
 	var buf bytes.Buffer
 	cmd.Stdout, cmd.Stderr = &buf, &buf
-	if err := cmd.Start(); err != nil {
-		t.Fatal(err)
+	startErr := cmd.Start()
+	if startErr != nil {
+		t.Fatal(startErr)
 	}
-	return func() (string, int) {
+	fn := func() (string, int) {
 		err := cmd.Wait()
 		var ee *exec.ExitError
 		if errors.As(err, &ee) {
-			return buf.String(), ee.ExitCode()
+			bufString := buf.String()
+			exitCode := ee.ExitCode()
+			return bufString, exitCode
 		}
 		if err != nil {
 			t.Fatal(err)
 		}
-		return buf.String(), 0
+		bufString := buf.String()
+		return bufString, 0
 	}
+	return fn
 }
 
 // waitFor polls until exists(path) or the deadline, reporting which.
 func waitFor(path string, within time.Duration) bool {
 	deadline := time.Now().Add(within)
 	for time.Now().Before(deadline) {
-		if _, err := os.Stat(path); err == nil {
+		_, err := os.Stat(path)
+		if err == nil {
 			return true
 		}
 		time.Sleep(20 * time.Millisecond)
@@ -2001,7 +2274,10 @@ func waitFor(path string, within time.Duration) bool {
 // copy borrows the repo's objects (reference-clone), so losing the repo
 // would leave it unreadable.
 func TestE2E_RemoveAndCopyDontRace(t *testing.T) {
-	setup := func(t *testing.T) (*testEnv, string, string) { return adoptedApp(t, "60s") }
+	setup := func(t *testing.T) (*testEnv, string, string) {
+		app, s, text := adoptedApp(t, "60s")
+		return app, s, text
+	}
 	const key = "local/remotes/app"
 	create := []string{"ws", "create", "app", "--repo", key, "--agents", "1", "--isolation", "reference-clone"}
 
@@ -2009,32 +2285,38 @@ func TestE2E_RemoveAndCopyDontRace(t *testing.T) {
 		env, src, root := setup(t)
 		createPath, createGate := gatedGit(t, "clone")
 		creating := env.start(t, createPath, create...)
-		if !waitFor(filepath.Join(createGate, "reached"), 30*time.Second) {
+		s := filepath.Join(createGate, "reached")
+		if !waitFor(s, 30*time.Second) {
 			t.Fatal("ws create never reached its clone")
 		}
 		// Remove must wait for the copy to be recorded; meanwhile it runs no
 		// git in the repo.
 		removePath, removeGate := gatedGit(t, "")
 		removing := env.start(t, removePath, "remove", key, "--delete", "--yes")
-		if waitFor(filepath.Join(removeGate, "log"), 2*time.Second) {
+		text := filepath.Join(removeGate, "log")
+		if waitFor(text, 2*time.Second) {
 			log, _ := os.ReadFile(filepath.Join(removeGate, "log"))
 			t.Errorf("remove ran git while the copy was being made:\n%s", log)
 		}
-		if err := os.WriteFile(filepath.Join(createGate, "go"), nil, 0o644); err != nil {
+		err := os.WriteFile(filepath.Join(createGate, "go"), nil, 0o644)
+		if err != nil {
 			t.Fatal(err)
 		}
-		if out, code := creating(); code != 0 {
+		out, code := creating()
+		if code != 0 {
 			t.Fatalf("ws create exit %d:\n%s", code, out)
 		}
-		out, code := removing()
+		out, code = removing()
 		if code == 0 || !strings.Contains(out, "workspace copies") {
 			t.Errorf("remove exit %d, want it to keep a repo a copy was made from:\n%s", code, out)
 		}
-		if !gitOK(filepath.Join(src, ".git")) {
+		sourceGit := filepath.Join(src, ".git")
+		if !gitOK(sourceGit) {
 			t.Error("the repo was deleted")
 		}
-		if out, err := exec.Command("git", "-C", filepath.Join(root, "app", "agent-1"), "fsck", "--full").CombinedOutput(); err != nil {
-			t.Errorf("the copy is broken: %v\n%s", err, out)
+		combinedOutput, err := exec.Command("git", "-C", filepath.Join(root, "app", "agent-1"), "fsck", "--full").CombinedOutput()
+		if err != nil {
+			t.Errorf("the copy is broken: %v\n%s", err, combinedOutput)
 		}
 	})
 
@@ -2042,24 +2324,30 @@ func TestE2E_RemoveAndCopyDontRace(t *testing.T) {
 		env, src, root := setup(t)
 		removePath, removeGate := gatedGit(t, "status")
 		removing := env.start(t, removePath, "remove", key, "--delete", "--yes")
-		if !waitFor(filepath.Join(removeGate, "reached"), 30*time.Second) {
+		s := filepath.Join(removeGate, "reached")
+		if !waitFor(s, 30*time.Second) {
 			t.Fatal("remove never inspected the repo")
 		}
 		creating := env.start(t, os.Getenv("PATH"), create...)
-		if err := os.WriteFile(filepath.Join(removeGate, "go"), nil, 0o644); err != nil {
-			t.Fatal(err)
+		writeFileErr := os.WriteFile(filepath.Join(removeGate, "go"), nil, 0o644)
+		if writeFileErr != nil {
+			t.Fatal(writeFileErr)
 		}
-		if out, code := removing(); code != 0 {
+		out, code := removing()
+		if code != 0 {
 			t.Fatalf("remove exit %d:\n%s", code, out)
 		}
-		out, code := creating()
+		out, code = creating()
 		if code == 0 {
 			t.Errorf("ws create made a copy of a repo being deleted:\n%s", out)
 		}
-		if gitOK(filepath.Join(src, ".git")) {
+		text := filepath.Join(src, ".git")
+		if gitOK(text) {
 			t.Error("the repo should be deleted")
 		}
-		if copyPath := filepath.Join(root, "app", "agent-1"); gitOK(filepath.Join(copyPath, ".git")) {
+		copyPath := filepath.Join(root, "app", "agent-1")
+		copyGit := filepath.Join(copyPath, ".git")
+		if gitOK(copyGit) {
 			out, err := exec.Command("git", "-C", copyPath, "fsck", "--full").CombinedOutput()
 			t.Errorf("a copy of the deleted repo was left (fsck: %v):\n%s", err, out)
 		}
@@ -2081,10 +2369,12 @@ func adoptedApp(t *testing.T, lockTimeout string) (env *testEnv, src, root strin
 	gitCmd(t, src, "push", "-q", "origin", "HEAD:main")
 	root = filepath.Join(tmp, "workspaces")
 	cfg := fmt.Sprintf("base_dir: %s\nlock_timeout: %s\nbackup:\n  archive_dir: %s\nworkspace_defaults:\n  root: %s\n", env.baseDir, lockTimeout, filepath.Join(tmp, "archive"), root)
-	if err := os.WriteFile(env.configFile, []byte(cfg), 0o600); err != nil {
+	err := os.WriteFile(env.configFile, []byte(cfg), 0o600)
+	if err != nil {
 		t.Fatal(err)
 	}
-	if out, code := env.run(t, "adopt", src); code != 0 {
+	out, code := env.run(t, "adopt", src)
+	if code != 0 {
 		t.Fatalf("adopt exit %d:\n%s", code, out)
 	}
 	return env, src, root
@@ -2100,34 +2390,41 @@ func TestE2E_HeldRepoLockIsBusy(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer lock.Close()
-	if err := syscall.Flock(int(lock.Fd()), syscall.LOCK_EX); err != nil {
+	err = syscall.Flock(int(lock.Fd()), syscall.LOCK_EX)
+	if err != nil {
 		t.Fatal(err)
 	}
 
 	var removed struct {
 		Kept []struct{ Target, Error string } `json:"kept"`
 	}
-	if stderr, code := env.runJSON(t, &removed, "remove", "local/remotes/app", "--delete", "--yes"); code != 75 || len(removed.Kept) != 1 {
+	stderr, code := env.runJSON(t, &removed, "remove", "local/remotes/app", "--delete", "--yes")
+	if code != 75 || len(removed.Kept) != 1 {
 		t.Errorf("remove under a held lock: exit %d, %+v, want 75 and the repo kept:\n%s", code, removed, stderr)
 	}
-	if !gitOK(filepath.Join(src, ".git")) {
+	s := filepath.Join(src, ".git")
+	if !gitOK(s) {
 		t.Error("the repo was deleted")
 	}
 	// The workspace is made; its copy isn't.
-	if out, code := env.run(t, "ws", "create", "app", "--repo", "local/remotes/app", "--agents", "1", "--isolation", "reference-clone"); code != 3 {
+	out, code := env.run(t, "ws", "create", "app", "--repo", "local/remotes/app", "--agents", "1", "--isolation", "reference-clone")
+	if code != 3 {
 		t.Errorf("ws create under a held lock: exit %d, want 3:\n%s", code, out)
 	}
-	if out, code := env.run(t, "ws", "ensure", "app"); code != 75 {
+	out, code = env.run(t, "ws", "ensure", "app")
+	if code != 75 {
 		t.Errorf("ws ensure under a held lock: exit %d, want 75:\n%s", code, out)
 	}
-	if gitOK(filepath.Join(root, "app", "agent-1", ".git")) {
+	text := filepath.Join(root, "app", "agent-1", ".git")
+	if gitOK(text) {
 		t.Error("a copy was made while the repo was locked")
 	}
 }
 
 func gitOK(gitDir string) bool {
 	_, err := os.Stat(gitDir)
-	return err == nil
+	ok := err == nil
+	return ok
 }
 
 // TestE2E_ManifestKeepsAccounts: a manifest entry's account and SSH key are
@@ -2152,36 +2449,43 @@ func TestE2E_ManifestKeepsAccounts(t *testing.T) {
 			if shared {
 				cfg += "manifest: " + manifest + "\n"
 			}
-			if err := os.WriteFile(env.configFile, []byte(cfg), 0o600); err != nil {
+			err := os.WriteFile(env.configFile, []byte(cfg), 0o600)
+			if err != nil {
 				t.Fatal(err)
 			}
 			in := filepath.Join(t.TempDir(), "import.yaml")
 			entry := fmt.Sprintf("repos:\n  - url: %s\n    account: work\n    ssh_key: %s\n", remote, key)
-			if err := os.WriteFile(in, []byte(entry), 0o600); err != nil {
+			err = os.WriteFile(in, []byte(entry), 0o600)
+			if err != nil {
 				t.Fatal(err)
 			}
-			if out, code := env.run(t, "manifest", "import", in); code != 0 {
+			out, code := env.run(t, "manifest", "import", in)
+			if code != 0 {
 				t.Fatalf("manifest import exit %d:\n%s", code, out)
 			}
 			clone := filepath.Join(env.baseDir, "local", "remotes", "app")
-			if got := gitCmd(t, clone, "config", "--local", "user.email"); got != "me@work.example" {
+			got := gitCmd(t, clone, "config", "--local", "user.email")
+			if got != "me@work.example" {
 				t.Errorf("user.email = %q, want the work account's", got)
 			}
-			if got := gitCmd(t, clone, "config", "--local", "core.sshCommand"); !strings.Contains(got, key) {
+			got = gitCmd(t, clone, "config", "--local", "core.sshCommand")
+			if !strings.Contains(got, key) {
 				t.Errorf("core.sshCommand = %q, want it to use %s", got, key)
 			}
 			keptIn := env.configFile
 			if shared {
 				keptIn = manifest
 			}
-			if b, _ := os.ReadFile(keptIn); !strings.Contains(string(b), "account: work") || !strings.Contains(string(b), key) {
+			b, _ := os.ReadFile(keptIn)
+			if !strings.Contains(string(b), "account: work") || !strings.Contains(string(b), key) {
 				t.Errorf("the binding wasn't kept in %s:\n%s", keptIn, b)
 			}
 			// A later run keeps them: nothing to change.
-			if out, code := env.run(t, "plan"); code != 0 || strings.Contains(out, "user.email") {
+			out, code = env.run(t, "plan")
+			if code != 0 || strings.Contains(out, "user.email") {
 				t.Errorf("plan exit %d, wants a change:\n%s", code, out)
 			}
-			out, code := env.run(t, "manifest", "export")
+			out, code = env.run(t, "manifest", "export")
 			if code != 0 || !strings.Contains(out, "account: work") || !strings.Contains(out, "ssh_key: "+key) {
 				t.Errorf("export exit %d, without the binding:\n%s", code, out)
 			}
@@ -2218,24 +2522,28 @@ func TestE2E_RepoEntryByKey(t *testing.T) {
 			configure := func(entry string) {
 				t.Helper()
 				cfg := fmt.Sprintf("base_dir: %s\nclone_protocol: %s\nrepos:\n  - %s\n", env.baseDir, protocol, entry)
-				if err := os.WriteFile(env.configFile, []byte(cfg), 0o600); err != nil {
+				err := os.WriteFile(env.configFile, []byte(cfg), 0o600)
+				if err != nil {
 					t.Fatal(err)
 				}
 			}
 			nothingToDo := func(form string) {
 				t.Helper()
 				var plan struct{ Actions, Drift []json.RawMessage }
-				if stderr, code := env.runJSON(t, &plan, "plan"); code != 0 || len(plan.Actions)+len(plan.Drift) != 0 {
+				stderr, code := env.runJSON(t, &plan, "plan")
+				if code != 0 || len(plan.Actions)+len(plan.Drift) != 0 {
 					t.Errorf("plan by %s: exit %d, %d actions, %d drift\n%s", form, code, len(plan.Actions), len(plan.Drift), stderr)
 				}
 			}
 
 			configure("repo: github.com/acme/CamelCase")
-			if out, code := env.run(t, "sync"); code != 0 {
+			out, code := env.run(t, "sync")
+			if code != 0 {
 				t.Fatalf("sync exit %d:\n%s", code, out)
 			}
 			clone := filepath.Join(env.baseDir, "github.com", "acme", "CamelCase")
-			if got := gitCmd(t, clone, "config", "--local", "remote.origin.url"); got != url {
+			got := gitCmd(t, clone, "config", "--local", "remote.origin.url")
+			if got != url {
 				t.Errorf("origin = %q, want %q", got, url)
 			}
 			nothingToDo("key")
@@ -2256,50 +2564,63 @@ func TestE2E_ConfigPath(t *testing.T) {
 	run := func(env []string, args ...string) (string, int) {
 		cmd := exec.Command(bin, args...)
 		cmd.Env = append(slices.DeleteFunc(os.Environ(), func(kv string) bool {
-			return strings.HasPrefix(kv, "GITSTEAD_CONFIG=") || strings.HasPrefix(kv, "HOME=")
+			del := strings.HasPrefix(kv, "GITSTEAD_CONFIG=") || strings.HasPrefix(kv, "HOME=")
+			return del
 		}), append([]string{"HOME=" + home, "GITSTEAD_STATE=" + filepath.Join(home, "state.yaml")}, env...)...)
 		out, err := cmd.CombinedOutput()
 		var ee *exec.ExitError
 		if errors.As(err, &ee) {
-			return string(out), ee.ExitCode()
+			s := string(out)
+			exitCode := ee.ExitCode()
+			return s, exitCode
 		}
 		if err != nil {
 			t.Fatal(err)
 		}
-		return string(out), 0
+		s := string(out)
+		return s, 0
 	}
-	if out, code := run(nil, "config", "--validate"); code != 0 {
+	out, code := run(nil, "config", "--validate")
+	if code != 0 {
 		t.Errorf("no config named, none at the default path: exit %d\n%s", code, out)
 	}
 	defaultPath := filepath.Join(home, ".config", "gitstead", "config.yaml")
-	if out, code := run(nil, "--config", defaultPath, "config", "--validate"); code == 0 {
+	out, code = run(nil, "--config", defaultPath, "config", "--validate")
+	if code == 0 {
 		t.Errorf("a named config that's missing must fail, even at the default path:\n%s", out)
 	}
-	if out, code := run([]string{"GITSTEAD_CONFIG=" + defaultPath}, "config", "--validate"); code == 0 {
+	out, code = run([]string{"GITSTEAD_CONFIG=" + defaultPath}, "config", "--validate")
+	if code == 0 {
 		t.Errorf("$GITSTEAD_CONFIG naming a missing file must fail:\n%s", out)
 	}
 
 	dir := filepath.Join(t.TempDir(), "my configs $(touch pwned)")
-	if err := os.MkdirAll(dir, 0o755); err != nil {
+	err := os.MkdirAll(dir, 0o755)
+	if err != nil {
 		t.Fatal(err)
 	}
 	cfg := filepath.Join(dir, "config.yaml")
-	if err := os.WriteFile(cfg, []byte("concurrency: 2\n"), 0o600); err != nil {
+	err = os.WriteFile(cfg, []byte("concurrency: 2\n"), 0o600)
+	if err != nil {
 		t.Fatal(err)
 	}
 	got := filepath.Join(t.TempDir(), "args")
 	editor := filepath.Join(t.TempDir(), "editor")
 	script := fmt.Sprintf("#!/bin/sh\nprintf '%%s\\n' \"$#\" \"$1\" > %q\n", got)
-	if err := os.WriteFile(editor, []byte(script), 0o755); err != nil {
+	err = os.WriteFile(editor, []byte(script), 0o755)
+	if err != nil {
 		t.Fatal(err)
 	}
-	if out, code := run([]string{"EDITOR=" + editor, "VISUAL="}, "--config", cfg, "config", "--edit"); code != 0 {
+	out, code = run([]string{"EDITOR=" + editor, "VISUAL="}, "--config", cfg, "config", "--edit")
+	if code != 0 {
 		t.Fatalf("config --edit exit %d:\n%s", code, out)
 	}
-	if b, _ := os.ReadFile(got); string(b) != "1\n"+cfg+"\n" {
+	b, _ := os.ReadFile(got)
+	if string(b) != "1\n"+cfg+"\n" {
 		t.Errorf("the editor got %q, want the path as one argument", b)
 	}
-	if _, err := os.Stat(filepath.Join(dir, "pwned")); err == nil {
+	_, err = os.Stat(filepath.Join(dir, "pwned"))
+	if err == nil {
 		t.Error("the path was run as shell")
 	}
 }
@@ -2310,7 +2631,8 @@ func TestE2E_ConfigPath(t *testing.T) {
 // its text.
 func TestE2E_JSONErrors(t *testing.T) {
 	env := newLocalEnv(t)
-	if err := os.WriteFile(env.configFile, []byte("base_dir: "+env.baseDir+"\n"), 0o600); err != nil {
+	err := os.WriteFile(env.configFile, []byte("base_dir: "+env.baseDir+"\n"), 0o600)
+	if err != nil {
 		t.Fatal(err)
 	}
 	type errorDoc struct {
@@ -2337,8 +2659,9 @@ func TestE2E_JSONErrors(t *testing.T) {
 		}
 	})
 	t.Run("a config that doesn't load", func(t *testing.T) {
-		if err := os.WriteFile(env.configFile, []byte("unknown_key: true\n"), 0o600); err != nil {
-			t.Fatal(err)
+		writeFileErr := os.WriteFile(env.configFile, []byte("unknown_key: true\n"), 0o600)
+		if writeFileErr != nil {
+			t.Fatal(writeFileErr)
 		}
 		check(t, 1, "sync")
 	})
@@ -2362,10 +2685,12 @@ func TestE2E_SyncUpdate(t *testing.T) {
 	gitCmd(t, upstream, "commit", "-q", "--allow-empty", "-m", "first")
 	gitCmd(t, upstream, "push", "-q", "origin", "HEAD:main")
 	app := clone("app")
-	if err := os.WriteFile(env.configFile, []byte("base_dir: "+env.baseDir+"\nsync:\n  update: ff-only-clean\n"), 0o600); err != nil {
+	err := os.WriteFile(env.configFile, []byte("base_dir: "+env.baseDir+"\nsync:\n  update: ff-only-clean\n"), 0o600)
+	if err != nil {
 		t.Fatal(err)
 	}
-	if out, code := env.run(t, "adopt", app); code != 0 {
+	out, code := env.run(t, "adopt", app)
+	if code != 0 {
 		t.Fatalf("adopt exit %d:\n%s", code, out)
 	}
 	gitCmd(t, upstream, "commit", "-q", "--allow-empty", "-m", "second")
@@ -2378,16 +2703,19 @@ func TestE2E_SyncUpdate(t *testing.T) {
 			Updated bool   `json:"updated"`
 		} `json:"copies"`
 	}
-	if stderr, code := env.runJSON(t, &doc, "sync", "--force", "--no-discover"); code != 0 {
+	stderr, code := env.runJSON(t, &doc, "sync", "--force", "--no-discover")
+	if code != 0 {
 		t.Fatalf("sync exit %d:\n%s", code, stderr)
 	}
-	if doc.Updated != 1 || gitCmd(t, app, "rev-parse", "HEAD") != gitCmd(t, upstream, "rev-parse", "HEAD") {
+	unexpected := doc.Updated != 1 || gitCmd(t, app, "rev-parse", "HEAD") != gitCmd(t, upstream, "rev-parse", "HEAD")
+	if unexpected {
 		t.Fatalf("the clean clone wasn't fast-forwarded: %+v", doc)
 	}
 
 	gitCmd(t, upstream, "commit", "-q", "--allow-empty", "-m", "third")
 	gitCmd(t, upstream, "push", "-q", "origin", "HEAD:main")
-	if err := os.WriteFile(filepath.Join(app, "wip.txt"), []byte("staged\n"), 0o644); err != nil {
+	err = os.WriteFile(filepath.Join(app, "wip.txt"), []byte("staged\n"), 0o644)
+	if err != nil {
 		t.Fatal(err)
 	}
 	gitCmd(t, app, "add", "wip.txt")
@@ -2397,10 +2725,12 @@ func TestE2E_SyncUpdate(t *testing.T) {
 			UpdateSkipped string `json:"update_skipped"`
 		} `json:"copies"`
 	}
-	if stderr, code := env.runJSON(t, &again, "sync", "--force", "--no-discover"); code != 0 {
+	stderr, code = env.runJSON(t, &again, "sync", "--force", "--no-discover")
+	if code != 0 {
 		t.Fatalf("sync exit %d:\n%s", code, stderr)
 	}
-	if gitCmd(t, app, "rev-parse", "HEAD") != before || len(again.Copies) != 1 || !strings.Contains(again.Copies[0].UpdateSkipped, "uncommitted") {
+	cmd := gitCmd(t, app, "rev-parse", "HEAD")
+	if cmd != before || len(again.Copies) != 1 || !strings.Contains(again.Copies[0].UpdateSkipped, "uncommitted") {
 		t.Errorf("a clone with staged work must be left: %+v", again)
 	}
 }
@@ -2430,35 +2760,44 @@ accounts:
     owners: [me]
     git: {email: me@home.example}
 `, base)
-	if err := os.WriteFile(env.configFile, []byte(cfg), 0o600); err != nil {
+	err = os.WriteFile(env.configFile, []byte(cfg), 0o600)
+	if err != nil {
 		t.Fatal(err)
 	}
 	env.extraEnv = []string{"GIT_CONFIG_GLOBAL=" + global, "XDG_CONFIG_HOME=" + filepath.Join(tmp, `config #"\ dir`)}
-	if out, code := env.run(t, "accounts", "gitconfig", "--install"); code != 0 {
-		t.Fatalf("accounts gitconfig --install exit %d:\n%s", code, out)
+	envOut, code := env.run(t, "accounts", "gitconfig", "--install")
+	if code != 0 {
+		t.Fatalf("accounts gitconfig --install exit %d:\n%s", code, envOut)
 	}
-	if out, code := env.run(t, "accounts", "gitconfig", "--install"); code != 0 || strings.Count(mustRead(t, global), "include") != 1 {
-		t.Fatalf("a second --install must not include it twice (exit %d):\n%s\n%s", code, out, mustRead(t, global))
+	s, code := env.run(t, "accounts", "gitconfig", "--install")
+	unexpected := code != 0 || strings.Count(mustRead(t, global), "include") != 1
+	if unexpected {
+		t.Fatalf("a second --install must not include it twice (exit %d):\n%s\n%s", code, s, mustRead(t, global))
 	}
 
 	email := func(path string) string {
 		t.Helper()
-		if err := os.MkdirAll(path, 0o755); err != nil {
-			t.Fatal(err)
+		mkdirAllErr := os.MkdirAll(path, 0o755)
+		if mkdirAllErr != nil {
+			t.Fatal(mkdirAllErr)
 		}
 		gitCmd(t, path, "init", "-q")
 		cmd := exec.Command("git", "-C", path, "config", "user.email")
 		cmd.Env = append(os.Environ(), "GIT_CONFIG_GLOBAL="+global)
 		out, _ := cmd.Output()
-		return strings.TrimSpace(string(out))
+		email := strings.TrimSpace(string(out))
+		return email
 	}
-	if got := email(filepath.Join(base, "github.com", "acme", "api")); got != "me@acme.example" {
+	got := email(filepath.Join(base, "github.com", "acme", "api"))
+	if got != "me@acme.example" {
 		t.Errorf("a repo under acme's folder: user.email %q", got)
 	}
-	if got := email(filepath.Join(base, "github.com", "me", "dots")); got != "me@home.example" {
+	got = email(filepath.Join(base, "github.com", "me", "dots"))
+	if got != "me@home.example" {
 		t.Errorf("a repo under me's folder: user.email %q", got)
 	}
-	if got := email(filepath.Join(base, "gitlab.com", "x", "y")); got != "" {
+	got = email(filepath.Join(base, "gitlab.com", "x", "y"))
+	if got != "" {
 		t.Errorf("a repo no account covers: user.email %q", got)
 	}
 }
@@ -2474,7 +2813,7 @@ func TestE2E_SetupAnswers(t *testing.T) {
 	gitCmd(t, home, "init", "-q", "--bare", "-b", "main", filepath.Join(home, "remotes", "app.git"))
 	gitCmd(t, home, "clone", "-q", filepath.Join(home, "remotes", "app.git"), app)
 	answers := filepath.Join(home, "answers.yaml")
-	if err := os.WriteFile(answers, []byte(fmt.Sprintf(`base_dir: %s
+	err := os.WriteFile(answers, []byte(fmt.Sprintf(`base_dir: %s
 layout: owner/name
 accounts: []
 adopt: [%s]
@@ -2487,12 +2826,14 @@ cleanup: mark_stale
 shell: true
 git_includes: false
 clone: false
-`, filepath.Join(home, "repos"), app)), 0o600); err != nil {
+`, filepath.Join(home, "repos"), app)), 0o600)
+	if err != nil {
 		t.Fatal(err)
 	}
 	env.extraEnv = []string{"HOME=" + home, "SHELL=/bin/zsh", "ZDOTDIR="}
 	rc := filepath.Join(home, ".zshrc")
-	if err := os.WriteFile(rc, []byte("export EDITOR=vim\n"), 0o644); err != nil {
+	err = os.WriteFile(rc, []byte("export EDITOR=vim\n"), 0o644)
+	if err != nil {
 		t.Fatal(err)
 	}
 
@@ -2507,16 +2848,20 @@ clone: false
 		}
 	}
 	text := mustRead(t, rc)
-	if !strings.HasPrefix(text, "export EDITOR=vim\n") || strings.Count(text, "gitstead shell-init zsh") != 1 {
+	unexpected := !strings.HasPrefix(text, "export EDITOR=vim\n") || strings.Count(text, "gitstead shell-init zsh") != 1
+	if unexpected {
 		t.Errorf(".zshrc after two setups:\n%s", text)
 	}
-	if cfg := mustRead(t, env.configFile); !strings.Contains(cfg, "layout: owner/name") {
+	cfg := mustRead(t, env.configFile)
+	if !strings.Contains(cfg, "layout: owner/name") {
 		t.Errorf("config:\n%s", cfg)
 	}
-	if repos := env.statusJSON(t); len(repos) != 1 {
+	repos := env.statusJSON(t)
+	if len(repos) != 1 {
 		t.Errorf("tracked after setup: %v, want the adopted clone", repos)
 	}
-	if _, err := os.Stat(filepath.Join(home, "Library", "LaunchAgents")); err == nil {
+	_, err = os.Stat(filepath.Join(home, "Library", "LaunchAgents"))
+	if err == nil {
 		t.Error("setup installed a launchd agent with schedule: false")
 	}
 }
@@ -2527,7 +2872,8 @@ func mustRead(t *testing.T, path string) string {
 	if err != nil {
 		t.Fatal(err)
 	}
-	return string(b)
+	s := string(b)
+	return s
 }
 
 // plantTempPack leaves a temporary pack in repo's objects/pack as an
@@ -2535,11 +2881,13 @@ func mustRead(t *testing.T, path string) string {
 func plantTempPack(t *testing.T, repo, name string, age time.Duration) string {
 	t.Helper()
 	path := filepath.Join(repo, ".git", "objects", "pack", name)
-	if err := os.WriteFile(path, make([]byte, 4096), 0o644); err != nil {
+	err := os.WriteFile(path, make([]byte, 4096), 0o644)
+	if err != nil {
 		t.Fatal(err)
 	}
 	at := time.Now().Add(-age)
-	if err := os.Chtimes(path, at, at); err != nil {
+	err = os.Chtimes(path, at, at)
+	if err != nil {
 		t.Fatal(err)
 	}
 	return path
@@ -2559,7 +2907,8 @@ func TestE2E_MachinesAndUpkeep(t *testing.T) {
 	gitCmd(t, tmp, "clone", "-q", remote, seed)
 	gitCmd(t, seed, "config", "user.email", "e2e@test.local")
 	gitCmd(t, seed, "config", "user.name", "e2e")
-	if err := os.WriteFile(filepath.Join(seed, "README.md"), []byte("# app"), 0o644); err != nil {
+	err := os.WriteFile(filepath.Join(seed, "README.md"), []byte("# app"), 0o644)
+	if err != nil {
 		t.Fatal(err)
 	}
 	gitCmd(t, seed, "add", ".")
@@ -2580,7 +2929,8 @@ machines:
         repos: [local/remotes/app]
         isolation: clone
 `, filepath.Join(tmp, "elsewhere"), remote, env.baseDir, root)
-	if err := os.WriteFile(env.configFile, []byte(cfg), 0o600); err != nil {
+	err = os.WriteFile(env.configFile, []byte(cfg), 0o600)
+	if err != nil {
 		t.Fatal(err)
 	}
 
@@ -2588,17 +2938,21 @@ machines:
 	if code != 0 || !strings.Contains(out, `# Machine "e2e-box": its machines: section is applied below`) || !strings.Contains(out, "base_dir: "+env.baseDir) {
 		t.Fatalf("config exit %d:\n%s", code, out)
 	}
-	if out, _ := env.run(t, "--machine", "other-box", "config"); !strings.Contains(out, `# Machine "other-box" has no machines: section`) {
+	out, _ = env.run(t, "--machine", "other-box", "config")
+	if !strings.Contains(out, `# Machine "other-box" has no machines: section`) {
 		t.Errorf("config --machine other-box:\n%s", out)
 	}
-	if out, code := env.run(t, "sync"); code != 0 {
+	out, code = env.run(t, "sync")
+	if code != 0 {
 		t.Fatalf("sync exit %d:\n%s", code, out)
 	}
 	clone := filepath.Join(env.baseDir, "local", "remotes", "app")
-	if !gitOK(filepath.Join(clone, ".git")) {
+	s := filepath.Join(clone, ".git")
+	if !gitOK(s) {
 		t.Fatalf("the machine's base_dir should hold the clone, at %s", clone)
 	}
-	if out, code := env.run(t, "ws", "create", "app"); code != 0 {
+	out, code = env.run(t, "ws", "create", "app")
+	if code != 0 {
 		t.Fatalf("ws create exit %d:\n%s", code, out)
 	}
 	copyPath := filepath.Join(root, "app", "agent-1")
@@ -2613,7 +2967,8 @@ machines:
 		Path      string   `json:"path"`
 		TempPacks []string `json:"temp_packs"`
 	}
-	if stderr, code := env.runJSON(t, &listed, "maintain", "--dry-run"); code != 0 {
+	stderr, code := env.runJSON(t, &listed, "maintain", "--dry-run")
+	if code != 0 {
 		t.Fatalf("maintain --dry-run exit %d:\n%s", code, stderr)
 	}
 	found := 0
@@ -2624,7 +2979,8 @@ machines:
 		t.Errorf("maintain --dry-run listed %d temporary packs, want %d: %+v", found, len(old), listed)
 	}
 	for _, p := range append(old, young) {
-		if _, err := os.Stat(p); err != nil {
+		_, err = os.Stat(p)
+		if err != nil {
 			t.Errorf("a dry run removed %s", p)
 		}
 	}
@@ -2634,11 +2990,13 @@ machines:
 		t.Fatalf("sync exit %d:\n%s", code, out)
 	}
 	for _, p := range old {
-		if _, err := os.Stat(p); !os.IsNotExist(err) {
+		_, err = os.Stat(p)
+		if !os.IsNotExist(err) {
 			t.Errorf("sync left %s", p)
 		}
 	}
-	if _, err := os.Stat(young); err != nil {
+	_, err = os.Stat(young)
+	if err != nil {
 		t.Errorf("sync removed a temporary pack younger than temp_pack_age: %v", err)
 	}
 	gitCmd(t, clone, "fsck", "--no-progress")
@@ -2674,45 +3032,55 @@ machines:
 `, baseB),
 	}
 	for path, content := range files {
-		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		err := os.MkdirAll(filepath.Dir(path), 0o755)
+		if err != nil {
 			t.Fatal(err)
 		}
-		if err := os.WriteFile(path, []byte(content), 0o600); err != nil {
+		err = os.WriteFile(path, []byte(content), 0o600)
+		if err != nil {
 			t.Fatal(err)
 		}
 	}
 	wantFiles := []string{env.configFile, filepath.Join(fragments, "box-a.yaml"), filepath.Join(fragments, "box-b.yaml")}
 
 	out, code := env.run(t, "--machine", "box-a", "config")
-	if code != 0 || !strings.Contains(out, "# Files read, in merge order: "+strings.Join(wantFiles, ", ")+"\n") ||
+	unexpected := code != 0 || !strings.Contains(out, "# Files read, in merge order: "+strings.Join(wantFiles, ", ")+"\n") ||
 		!strings.Contains(out, `# Machine "box-a": its machines: section is applied below (sections: box-a, box-b).`) ||
-		!strings.Contains(out, "base_dir: "+baseA+"\n") || !strings.Contains(out, "retries: 4") {
+		!strings.Contains(out, "base_dir: "+baseA+"\n") || !strings.Contains(out, "retries: 4")
+	if unexpected {
 		t.Fatalf("config on box-a, exit %d:\n%s", code, out)
 	}
-	if out, _ := env.run(t, "--machine", "box-b", "config"); !strings.Contains(out, "base_dir: "+baseB+"\n") {
+	out, _ = env.run(t, "--machine", "box-b", "config")
+	if !strings.Contains(out, "base_dir: "+baseB+"\n") {
 		t.Errorf("config on box-b:\n%s", out)
 	}
 	var doc struct {
 		Files []string `json:"files"`
 	}
-	if stderr, code := env.runJSON(t, &doc, "--machine", "box-a", "config"); code != 0 || !slices.Equal(doc.Files, wantFiles) {
+	stderr, code := env.runJSON(t, &doc, "--machine", "box-a", "config")
+	if code != 0 || !slices.Equal(doc.Files, wantFiles) {
 		t.Errorf("config --json files = %v, want %v (exit %d)\n%s", doc.Files, wantFiles, code, stderr)
 	}
-	if out, _ := env.run(t, "--machine", "box-b", "doctor"); !strings.Contains(out, "config valid: "+strings.Join(wantFiles, ", ")) {
+	out, _ = env.run(t, "--machine", "box-b", "doctor")
+	joined := strings.Join(wantFiles, ", ")
+	if !strings.Contains(out, "config valid: "+joined) {
 		t.Errorf("doctor doesn't list the files read:\n%s", out)
 	}
 
 	out, code = env.run(t, "--machine", "box-a", "plan")
-	if code != 0 || !strings.Contains(out, "-> "+filepath.Join(baseA, "local", "remotes", "app")) || !strings.Contains(out, "-> "+filepath.Join(baseA, "local", "remotes", "tool")) {
+	unexpected = code != 0 || !strings.Contains(out, "-> "+filepath.Join(baseA, "local", "remotes", "app")) || !strings.Contains(out, "-> "+filepath.Join(baseA, "local", "remotes", "tool"))
+	if unexpected {
 		t.Errorf("plan on box-a, exit %d:\n%s", code, out)
 	}
 	out, code = env.run(t, "--machine", "box-b", "plan")
-	if code != 0 || !strings.Contains(out, "-> "+filepath.Join(baseB, "local", "remotes", "app")) || strings.Contains(out, "remotes/tool") {
+	unexpected = code != 0 || !strings.Contains(out, "-> "+filepath.Join(baseB, "local", "remotes", "app")) || strings.Contains(out, "remotes/tool")
+	if unexpected {
 		t.Errorf("plan on box-b, exit %d: want app under its base_dir and no tool:\n%s", code, out)
 	}
 
 	clash := filepath.Join(fragments, "clash.yaml")
-	if err := os.WriteFile(clash, []byte("sync:\n  retries: 2\n"), 0o600); err != nil {
+	err := os.WriteFile(clash, []byte("sync:\n  retries: 2\n"), 0o600)
+	if err != nil {
 		t.Fatal(err)
 	}
 	out, code = env.run(t, "config", "--validate")
@@ -2749,10 +3117,12 @@ func TestE2E_MachineAliases(t *testing.T) {
 `, filepath.Join(remotes, "tool.git")),
 	}
 	for path, content := range files {
-		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		err := os.MkdirAll(filepath.Dir(path), 0o755)
+		if err != nil {
 			t.Fatal(err)
 		}
-		if err := os.WriteFile(path, []byte(content), 0o600); err != nil {
+		err = os.WriteFile(path, []byte(content), 0o600)
+		if err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -2764,13 +3134,15 @@ func TestE2E_MachineAliases(t *testing.T) {
 			t.Fatalf("config on %s, exit %d:\n%s", machine, code, out)
 		}
 		out, code = env.run(t, "--machine", machine, "plan")
-		if code != 0 || !strings.Contains(out, "-> "+filepath.Join(base, "local", "remotes", "app")) || !strings.Contains(out, "-> "+filepath.Join(base, "local", "remotes", "tool")) {
+		unexpected := code != 0 || !strings.Contains(out, "-> "+filepath.Join(base, "local", "remotes", "app")) || !strings.Contains(out, "-> "+filepath.Join(base, "local", "remotes", "tool"))
+		if unexpected {
 			t.Errorf("plan on %s, exit %d: want app and the aliased section's tool under %s:\n%s", machine, code, base, out)
 		}
 	}
 
 	// The alias's section may not set what the machine's own sets.
-	if err := os.WriteFile(filepath.Join(fragments, "client.yaml"), []byte("machines:\n  desktop:\n    base_dir: /elsewhere\n"), 0o600); err != nil {
+	err := os.WriteFile(filepath.Join(fragments, "client.yaml"), []byte("machines:\n  desktop:\n    base_dir: /elsewhere\n"), 0o600)
+	if err != nil {
 		t.Fatal(err)
 	}
 	out, code := env.run(t, "config", "--validate")
@@ -2793,19 +3165,23 @@ func TestE2E_ArchivePrune(t *testing.T) {
 	gitCmd(t, tmp, "clone", "-q", remote, clone)
 	gitCmd(t, clone, "config", "user.email", "e2e@test.local")
 	gitCmd(t, clone, "config", "user.name", "e2e")
-	if err := os.WriteFile(filepath.Join(clone, "notes.txt"), []byte("notes"), 0o644); err != nil {
+	err := os.WriteFile(filepath.Join(clone, "notes.txt"), []byte("notes"), 0o644)
+	if err != nil {
 		t.Fatal(err)
 	}
 	// Every archive is past a nanosecond's retention by the time it is
 	// looked at.
 	cfg := fmt.Sprintf("base_dir: %s\nbackup:\n  archive_dir: %s\n  archive_retention: 1ns\n", env.baseDir, archiveDir)
-	if err := os.WriteFile(env.configFile, []byte(cfg), 0o600); err != nil {
+	err = os.WriteFile(env.configFile, []byte(cfg), 0o600)
+	if err != nil {
 		t.Fatal(err)
 	}
-	if out, code := env.run(t, "adopt", clone); code != 0 {
+	out, code := env.run(t, "adopt", clone)
+	if code != 0 {
 		t.Fatalf("adopt exit %d:\n%s", code, out)
 	}
-	if out, code := env.run(t, "remove", "local/remotes/app", "--archive", "--yes"); code != 0 {
+	out, code = env.run(t, "remove", "local/remotes/app", "--archive", "--yes")
+	if code != 0 {
 		t.Fatalf("remove --archive exit %d:\n%s", code, out)
 	}
 	entries, _ := os.ReadDir(archiveDir)
@@ -2818,20 +3194,24 @@ func TestE2E_ArchivePrune(t *testing.T) {
 			ID string `json:"id"`
 		} `json:"deleted"`
 	}
-	if stderr, code := env.runJSON(t, &dry, "archives", "prune", "--dry-run"); code != 0 || len(dry.Deleted) != 1 {
+	stderr, code := env.runJSON(t, &dry, "archives", "prune", "--dry-run")
+	if code != 0 || len(dry.Deleted) != 1 {
 		t.Fatalf("archives prune --dry-run exit %d, %+v:\n%s", code, dry, stderr)
 	}
-	if after, _ := os.ReadDir(archiveDir); len(after) != len(entries) {
+	after, _ := os.ReadDir(archiveDir)
+	if len(after) != len(entries) {
 		t.Errorf("a dry run deleted files: %d left of %d", len(after), len(entries))
 	}
-	out, code := env.run(t, "archives", "prune")
+	out, code = env.run(t, "archives", "prune")
 	if code != 0 || !strings.Contains(out, "Deleted "+dry.Deleted[0].ID) {
 		t.Fatalf("archives prune exit %d:\n%s", code, out)
 	}
-	if after, _ := os.ReadDir(archiveDir); len(after) != 0 {
+	after, _ = os.ReadDir(archiveDir)
+	if len(after) != 0 {
 		t.Errorf("archives prune left %d files behind", len(after))
 	}
-	if out, _ := env.run(t, "archives", "ls"); !strings.Contains(out, "No archives on record.") {
+	out, _ = env.run(t, "archives", "ls")
+	if !strings.Contains(out, "No archives on record.") {
 		t.Errorf("a pruned archive should leave the catalog:\n%s", out)
 	}
 }
@@ -2853,7 +3233,8 @@ func TestE2E_ClaimReplicas(t *testing.T) {
 	gitCmd(t, tmp, "clone", "-q", remote, seed)
 	commit := func(dir, file string) {
 		t.Helper()
-		if err := os.WriteFile(filepath.Join(dir, file), []byte(file), 0o644); err != nil {
+		err := os.WriteFile(filepath.Join(dir, file), []byte(file), 0o644)
+		if err != nil {
 			t.Fatal(err)
 		}
 		gitCmd(t, dir, "add", ".")
@@ -2865,7 +3246,8 @@ func TestE2E_ClaimReplicas(t *testing.T) {
 	root := filepath.Join(tmp, "workspaces")
 	wsDir := filepath.Join(root, "app")
 	notes := filepath.Join(tmp, "notes")
-	if err := os.MkdirAll(notes, 0o755); err != nil {
+	err := os.MkdirAll(notes, 0o755)
+	if err != nil {
 		t.Fatal(err)
 	}
 	cfg := fmt.Sprintf(`base_dir: %s
@@ -2889,21 +3271,28 @@ fleets:
     workspaces: [app]
     launcher: tmux
 `, env.baseDir, root, remote, notes)
-	if err := os.WriteFile(env.configFile, []byte(cfg), 0o600); err != nil {
+	err = os.WriteFile(env.configFile, []byte(cfg), 0o600)
+	if err != nil {
 		t.Fatal(err)
 	}
-	if out, code := env.run(t, "sync"); code != 0 {
-		t.Fatalf("sync exit %d:\n%s", code, out)
+	envOut, envCode := env.run(t, "sync")
+	if envCode != 0 {
+		t.Fatalf("sync exit %d:\n%s", envCode, envOut)
 	}
-	if out, code := env.run(t, "ws", "ensure"); code != 0 {
-		t.Fatalf("ws ensure exit %d:\n%s", code, out)
+	text, count := env.run(t, "ws", "ensure")
+	if count != 0 {
+		t.Fatalf("ws ensure exit %d:\n%s", count, text)
 	}
-	agent := func(n int) string { return filepath.Join(wsDir, fmt.Sprintf("agent-%d", n)) }
+	agent := func(n int) string {
+		agent := filepath.Join(wsDir, fmt.Sprintf("agent-%d", n))
+		return agent
+	}
 
 	// ws where tells a launcher which workspace, and agent, a folder is in.
 	for _, tt := range []struct{ dir, want string }{{wsDir, "app"}, {agent(1), "app agent-1"}, {tmp, ""}, {notes, ""}} {
 		out, code := env.run(t, "ws", "where", tt.dir)
-		if tt.want == "" && code == 0 || tt.want != "" && strings.TrimSpace(out) != tt.want {
+		unexpected := tt.want == "" && code == 0 || tt.want != "" && strings.TrimSpace(out) != tt.want
+		if unexpected {
 			t.Errorf("ws where %s = %q (exit %d), want %q", tt.dir, out, code, tt.want)
 		}
 	}
@@ -2913,7 +3302,8 @@ fleets:
 	// claim at the ceiling and one past it, and a release through
 	// WorktreeRemove.
 	results := filepath.Join(tmp, "results")
-	if err := os.MkdirAll(results, 0o755); err != nil {
+	err = os.MkdirAll(results, 0o755)
+	if err != nil {
 		t.Fatal(err)
 	}
 	script := filepath.Join(tmp, "agent.sh")
@@ -2931,42 +3321,56 @@ echo $? > "$R/claim3.code"
 printf '{"hook_event_name":"WorktreeRemove","worktree_path":"%%s"}' "$(cat "$R/hook")" | "$G" ws release --hook claude-worktree-remove > "$R/release" 2>&1
 echo $? > "$R/release.code"
 `, env.bin, results, wsDir, agent(3))
-	if err := os.WriteFile(script, []byte(body), 0o755); err != nil {
+	err = os.WriteFile(script, []byte(body), 0o755)
+	if err != nil {
 		t.Fatal(err)
 	}
-	if out, code := env.run(t, "ws", "run", "app", "agent-1", "--no-check", "--no-shell", "--command", "sh "+script); code != 0 {
+	out, code := env.run(t, "ws", "run", "app", "agent-1", "--no-check", "--no-shell", "--command", "sh "+script)
+	if code != 0 {
 		t.Fatalf("ws run exit %d:\n%s", code, out)
 	}
 	read := func(name string) string {
 		t.Helper()
 		b, _ := os.ReadFile(filepath.Join(results, name))
-		return strings.TrimSpace(string(b))
+		trimmed := strings.TrimSpace(string(b))
+		return trimmed
 	}
-	if read("run") == "" {
+	runID := read("run")
+	if runID == "" {
 		t.Error("the agent's command ran without GITSTEAD_RUN")
 	}
-	if got := read("hook"); read("hook.code") != "0" || got != agent(2) {
+	got := read("hook")
+	unexpected := read("hook.code") != "0" || got != agent(2)
+	if unexpected {
 		t.Errorf("WorktreeCreate answered %q (exit %s, %s); want %s alone on stdout", got, read("hook.code"), read("hook.err"), agent(2))
 	}
-	if s := read("status"); !strings.Contains(s, "claimed") || !strings.Contains(s, "for a subagent of agent-1") || !strings.Contains(s, "bold-oak") {
+	s := read("status")
+	if !strings.Contains(s, "claimed") || !strings.Contains(s, "for a subagent of agent-1") || !strings.Contains(s, "bold-oak") {
 		t.Errorf("ws status during the claim:\n%s", s)
 	}
-	if got := read("inner"); got != "agent-3" {
+	got = read("inner")
+	if got != "agent-3" {
 		t.Errorf("a run started in the workspace's folder ran in %q, want agent-3, made on demand:\n%s", got, read("inner.out"))
 	}
-	if read("inner.kept") == "" {
+	kept := read("inner.kept")
+	if kept == "" {
 		t.Error("agent-3, made on demand, should outlive its run for a resume or the next claim")
 	}
-	if got := read("claim2"); got != agent(3) {
+	got = read("claim2")
+	third := agent(3)
+	if got != third {
 		t.Errorf("a claim with agent-1 running and agent-2 claimed took %q (%s); want agent-3", got, read("claim2.err"))
 	}
-	if read("claim3.code") == "0" || !strings.Contains(read("claim3.err"), "all 3 replicas") {
+	unexpected = read("claim3.code") == "0" || !strings.Contains(read("claim3.err"), "all 3 replicas")
+	if unexpected {
 		t.Errorf("a claim past max_agents: exit %s, %s", read("claim3.code"), read("claim3.err"))
 	}
-	if read("release.code") != "0" {
-		t.Errorf("WorktreeRemove exit %s:\n%s", read("release.code"), read("release"))
+	releaseCode := read("release.code")
+	if releaseCode != "0" {
+		t.Errorf("WorktreeRemove exit %s:\n%s", releaseCode, read("release"))
 	}
-	if _, err := os.Stat(agent(2)); !os.IsNotExist(err) {
+	_, err = os.Stat(agent(2))
+	if !os.IsNotExist(err) {
 		t.Errorf("agent-2, released with nothing in it, should be gone: %v", err)
 	}
 
@@ -2977,16 +3381,20 @@ echo $? > "$R/release.code"
 			Agents []struct{ Name string } `json:"agents"`
 		} `json:"workspaces"`
 	}
-	if stderr, code := env.runJSON(t, &plan, "fleet", "plan", "f"); code != 0 || len(plan.Workspaces) != 1 || len(plan.Workspaces[0].Agents) != 1 || plan.Workspaces[0].Agents[0].Name != "agent-1" {
+	stderr, code := env.runJSON(t, &plan, "fleet", "plan", "f")
+	if code != 0 || len(plan.Workspaces) != 1 || len(plan.Workspaces[0].Agents) != 1 || plan.Workspaces[0].Agents[0].Name != "agent-1" {
 		t.Errorf("fleet plan = %+v (exit %d, %s); want agent-1 alone", plan, code, stderr)
 	}
-	if out, code := env.run(t, "ws", "prune", "app", "--yes"); code != 0 {
+	out, code = env.run(t, "ws", "prune", "app", "--yes")
+	if code != 0 {
 		t.Fatalf("ws prune exit %d:\n%s", code, out)
 	}
-	if _, err := os.Stat(agent(3)); !os.IsNotExist(err) {
+	_, err = os.Stat(agent(3))
+	if !os.IsNotExist(err) {
 		t.Errorf("prune should remove agent-3, made on demand and idle: %v", err)
 	}
-	if _, err := os.Stat(agent(1)); err != nil {
+	_, err = os.Stat(agent(1))
+	if err != nil {
 		t.Errorf("prune must keep agent-1, which the workspace always has: %v", err)
 	}
 
@@ -3003,24 +3411,30 @@ echo $? > "$R/release.code"
 	base := gitCmd(t, seed, "rev-parse", "HEAD")
 	where := filepath.Join(results, "where")
 	run := fmt.Sprintf(`echo "$GITSTEAD_AGENT $(git rev-parse --abbrev-ref HEAD) $(git rev-parse HEAD) $(git rev-parse --abbrev-ref @{u} 2>/dev/null || echo no-upstream)" > %q`, where)
-	if out, code := env.run(t, "ws", "run", "app", "--no-check", "--no-shell", "--command", run); code != 0 {
+	out, code = env.run(t, "ws", "run", "app", "--no-check", "--no-shell", "--command", run)
+	if code != 0 {
 		t.Fatalf("ws run exit %d:\n%s", code, out)
 	}
-	if got, want := read("where"), "agent-1 agents/app/agent-1 "+base+" no-upstream"; got != want {
+	got, want := read("where"), "agent-1 agents/app/agent-1 "+base+" no-upstream"
+	if got != want {
 		t.Errorf("a reused replica ran at %q, want %q", got, want)
 	}
 
 	// One holding work no one is running in is left for its agent.
-	if err := os.WriteFile(filepath.Join(agent(1), "notes.txt"), []byte("wip"), 0o644); err != nil {
+	err = os.WriteFile(filepath.Join(agent(1), "notes.txt"), []byte("wip"), 0o644)
+	if err != nil {
 		t.Fatal(err)
 	}
-	if out, code := env.run(t, "ws", "run", "app", "--no-check", "--no-shell", "--command", run); code != 0 {
+	out, code = env.run(t, "ws", "run", "app", "--no-check", "--no-shell", "--command", run)
+	if code != 0 {
 		t.Fatalf("ws run exit %d:\n%s", code, out)
 	}
-	if got := read("where"); !strings.HasPrefix(got, "agent-2 agents/app/agent-2 "+base) {
+	got = read("where")
+	if !strings.HasPrefix(got, "agent-2 agents/app/agent-2 "+base) {
 		t.Errorf("with agent-1 holding unfinished work the run took %q, want a new agent-2", got)
 	}
-	if b, err := os.ReadFile(filepath.Join(agent(1), "notes.txt")); err != nil || string(b) != "wip" {
+	b, err := os.ReadFile(filepath.Join(agent(1), "notes.txt"))
+	if err != nil || string(b) != "wip" {
 		t.Errorf("agent-1's unfinished work was touched: %q, %v", b, err)
 	}
 }
@@ -3038,7 +3452,8 @@ func TestE2E_ClaimKeepsBranchWork(t *testing.T) {
 	gitCmd(t, tmp, "init", "-q", "--bare", "-b", "main", remote)
 	seed := filepath.Join(tmp, "seed")
 	gitCmd(t, tmp, "clone", "-q", remote, seed)
-	if err := os.WriteFile(filepath.Join(seed, "README.md"), []byte("app"), 0o644); err != nil {
+	err := os.WriteFile(filepath.Join(seed, "README.md"), []byte("app"), 0o644)
+	if err != nil {
 		t.Fatal(err)
 	}
 	gitCmd(t, seed, "add", ".")
@@ -3061,32 +3476,38 @@ workspaces:
     agents: 1
     max_agents: 2
 `, env.baseDir, root, remote)
-	if err := os.WriteFile(env.configFile, []byte(cfg), 0o600); err != nil {
+	err = os.WriteFile(env.configFile, []byte(cfg), 0o600)
+	if err != nil {
 		t.Fatal(err)
 	}
 	for _, args := range [][]string{{"sync"}, {"ws", "ensure"}} {
-		if out, code := env.run(t, args...); code != 0 {
+		out, code := env.run(t, args...)
+		if code != 0 {
 			t.Fatalf("%v exit %d:\n%s", args, code, out)
 		}
 	}
 	agent2 := filepath.Join(root, "app", "agent-2")
 	results := filepath.Join(tmp, "results")
-	if err := os.MkdirAll(results, 0o755); err != nil {
+	err = os.MkdirAll(results, 0o755)
+	if err != nil {
 		t.Fatal(err)
 	}
 	read := func(name string) string {
 		t.Helper()
 		b, _ := os.ReadFile(filepath.Join(results, name))
-		return strings.TrimSpace(string(b))
+		trimmed := strings.TrimSpace(string(b))
+		return trimmed
 	}
 	inRun := func(script string) {
 		t.Helper()
 		file := filepath.Join(tmp, "agent.sh")
 		body := fmt.Sprintf("G=%q\nR=%q\n%s\n", env.bin, results, script)
-		if err := os.WriteFile(file, []byte(body), 0o755); err != nil {
-			t.Fatal(err)
+		writeFileErr := os.WriteFile(file, []byte(body), 0o755)
+		if writeFileErr != nil {
+			t.Fatal(writeFileErr)
 		}
-		if out, code := env.run(t, "ws", "run", "app", "agent-1", "--no-check", "--no-shell", "--command", "sh "+file); code != 0 {
+		out, code := env.run(t, "ws", "run", "app", "agent-1", "--no-check", "--no-shell", "--command", "sh "+file)
+		if code != 0 {
 			t.Fatalf("ws run exit %d:\n%s", code, out)
 		}
 	}
@@ -3098,31 +3519,38 @@ P=$("$G" ws claim --label sub) || exit 1
 cd "$P" && echo sub > sub.txt && git add . && git -c user.name=e2e -c user.email=e2e@test.local commit -qm sub && git rev-parse HEAD > "$R/sha"
 "$G" ws release "$P" > "$R/release" 2>&1
 "$G" ws claim --label next > "$R/next" 2> "$R/next.err"; echo $? > "$R/next.code"`)
-	if read("stale.code") == "0" || !strings.Contains(read("stale.err"), "has ended") {
+	unexpected := read("stale.code") == "0" || !strings.Contains(read("stale.err"), "has ended")
+	if unexpected {
 		t.Errorf("a claim from a run that has ended (GITSTEAD_RUN=1): exit %s, %s", read("stale.code"), read("stale.err"))
 	}
 	sha := read("sha")
-	if _, err := os.Stat(agent2); err != nil {
+	_, err = os.Stat(agent2)
+	if err != nil {
 		t.Errorf("release removed agent-2, whose branch holds the subagent's commit: %v", err)
 	}
-	if read("next.code") == "0" || !strings.Contains(read("next.err"), "holding unfinished work (agent-2)") {
+	unexpected = read("next.code") == "0" || !strings.Contains(read("next.err"), "holding unfinished work (agent-2)")
+	if unexpected {
 		t.Errorf("a claim with agent-2 holding a commit: exit %s, %s", read("next.code"), read("next.err"))
 	}
 
 	// Retired, the worktree goes and its branch stays in the repo. A
 	// replica made again under that name finds the commit there: kept,
 	// not started afresh over it.
-	if out, code := env.run(t, "ws", "retire", "app", "agent-2", "--yes"); code != 0 {
+	out, code := env.run(t, "ws", "retire", "app", "agent-2", "--yes")
+	if code != 0 {
 		t.Fatalf("ws retire exit %d:\n%s", code, out)
 	}
 	inRun(`"$G" ws claim --label again > "$R/again" 2> "$R/again.err"; echo $? > "$R/again.code"`)
-	if read("again.code") == "0" {
+	s := read("again.code")
+	if s == "0" {
 		t.Errorf("a claim took %s over the commit on agent-2's branch:\n%s", read("again"), read("again.err"))
 	}
-	if !strings.Contains(read("again.err"), "kept it for that work") {
+	text := read("again.err")
+	if !strings.Contains(text, "kept it for that work") {
 		t.Errorf("the claim didn't say why it kept agent-2:\n%s", read("again.err"))
 	}
-	if head := gitCmd(t, agent2, "rev-parse", "HEAD"); head != sha {
+	head := gitCmd(t, agent2, "rev-parse", "HEAD")
+	if head != sha {
 		t.Errorf("agent-2, made again, is at %s; want the subagent's commit %s", head, sha)
 	}
 }
@@ -3137,7 +3565,8 @@ func TestE2E_ClaimsDontCollide(t *testing.T) {
 	gitCmd(t, tmp, "init", "-q", "--bare", "-b", "main", remote)
 	seed := filepath.Join(tmp, "seed")
 	gitCmd(t, tmp, "clone", "-q", remote, seed)
-	if err := os.WriteFile(filepath.Join(seed, "README.md"), []byte("# app"), 0o644); err != nil {
+	err := os.WriteFile(filepath.Join(seed, "README.md"), []byte("# app"), 0o644)
+	if err != nil {
 		t.Fatal(err)
 	}
 	gitCmd(t, seed, "add", ".")
@@ -3156,21 +3585,25 @@ workspaces:
     agents: 1
     max_agents: 3
 `, env.baseDir, root, remote)
-	if err := os.WriteFile(env.configFile, []byte(cfg), 0o600); err != nil {
+	err = os.WriteFile(env.configFile, []byte(cfg), 0o600)
+	if err != nil {
 		t.Fatal(err)
 	}
-	if out, code := env.run(t, "sync"); code != 0 {
-		t.Fatalf("sync exit %d:\n%s", code, out)
+	envOut, envCode := env.run(t, "sync")
+	if envCode != 0 {
+		t.Fatalf("sync exit %d:\n%s", envCode, envOut)
 	}
-	if out, code := env.run(t, "ws", "ensure", "app"); code != 0 {
-		t.Fatalf("ws ensure exit %d:\n%s", code, out)
+	s, count := env.run(t, "ws", "ensure", "app")
+	if count != 0 {
+		t.Fatalf("ws ensure exit %d:\n%s", count, s)
 	}
 
 	// Each run waits until every one has started, so all hold their
 	// replicas at once.
 	const runs = 5
 	started := filepath.Join(tmp, "started")
-	if err := os.MkdirAll(started, 0o755); err != nil {
+	err = os.MkdirAll(started, 0o755)
+	if err != nil {
 		t.Fatal(err)
 	}
 	wait := fmt.Sprintf(`touch %[1]q/"$GITSTEAD_AGENT"; i=0; while [ "$(ls %[1]q | wc -l)" -lt 3 ] && [ $i -lt 100 ]; do sleep 0.1; i=$((i+1)); done; sleep 1`, started)
@@ -3224,8 +3657,9 @@ func TestE2E_ProfilesShareReplicas(t *testing.T) {
 	gitCmd(t, tmp, "init", "-q", "--bare", "-b", "main", remote)
 	seed := filepath.Join(tmp, "seed")
 	gitCmd(t, tmp, "clone", "-q", remote, seed)
-	if err := os.WriteFile(filepath.Join(seed, "README.md"), []byte("app"), 0o644); err != nil {
-		t.Fatal(err)
+	writeFileErr := os.WriteFile(filepath.Join(seed, "README.md"), []byte("app"), 0o644)
+	if writeFileErr != nil {
+		t.Fatal(writeFileErr)
 	}
 	gitCmd(t, seed, "add", ".")
 	gitCmd(t, seed, "-c", "user.name=e2e", "-c", "user.email=e2e@test.local", "commit", "-qm", "init")
@@ -3234,12 +3668,14 @@ func TestE2E_ProfilesShareReplicas(t *testing.T) {
 	// Launcher plugins that keep the plan they are given; the test runs
 	// each terminal's command itself.
 	bin := filepath.Join(tmp, "bin")
-	if err := os.MkdirAll(bin, 0o755); err != nil {
-		t.Fatal(err)
+	mkdirAllErr := os.MkdirAll(bin, 0o755)
+	if mkdirAllErr != nil {
+		t.Fatal(mkdirAllErr)
 	}
 	for _, name := range []string{"one", "two"} {
 		plugin := fmt.Sprintf("#!/bin/sh\ncat > %q\n", filepath.Join(tmp, "plan-"+name+".json"))
-		if err := os.WriteFile(filepath.Join(bin, "gitstead-launch-"+name), []byte(plugin), 0o755); err != nil {
+		err := os.WriteFile(filepath.Join(bin, "gitstead-launch-"+name), []byte(plugin), 0o755)
+		if err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -3264,19 +3700,22 @@ fleets:
       - {workspaces: [app], agent: claude, launcher: one}
       - {workspaces: [app, solo], agent: codex, launcher: two}
 `, env.baseDir, root, remote)
-	if err := os.WriteFile(env.configFile, []byte(cfg), 0o600); err != nil {
-		t.Fatal(err)
+	writeFileErr = os.WriteFile(env.configFile, []byte(cfg), 0o600)
+	if writeFileErr != nil {
+		t.Fatal(writeFileErr)
 	}
-	if out, code := env.run(t, "sync"); code != 0 {
-		t.Fatalf("sync exit %d:\n%s", code, out)
+	envOut, envCode := env.run(t, "sync")
+	if envCode != 0 {
+		t.Fatalf("sync exit %d:\n%s", envCode, envOut)
 	}
 	var opened struct {
 		Fleet  string
 		Agents int
 		Groups []struct{ Fleet, Group, Launcher string }
 	}
-	if stderr, code := env.runJSON(t, &opened, "fleet", "open", "everything"); code != 0 {
-		t.Fatalf("fleet open exit %d:\n%s", code, stderr)
+	stderr, runJSONCode := env.runJSON(t, &opened, "fleet", "open", "everything")
+	if runJSONCode != 0 {
+		t.Fatalf("fleet open exit %d:\n%s", runJSONCode, stderr)
 	}
 	if opened.Agents != 5 || len(opened.Groups) != 2 || opened.Groups[0].Fleet != "everything-claude" || opened.Groups[1].Launcher != "two" {
 		t.Errorf("fleet open = %+v; want everything-claude with one and everything-codex with two, 5 agents", opened)
@@ -3297,7 +3736,8 @@ fleets:
 		if err != nil {
 			t.Fatal(err)
 		}
-		if err := json.Unmarshal(data, &p); err != nil {
+		err = json.Unmarshal(data, &p)
+		if err != nil {
 			t.Fatal(err)
 		}
 		return p
@@ -3313,9 +3753,10 @@ fleets:
 	start := func(command string) {
 		t.Helper()
 		cmd := exec.Command("/bin/sh", "-c", command)
-		cmd.Env = binEnv("GITSTEAD_CONFIG="+env.configFile, "GITSTEAD_STATE="+env.stateFile)
+		cmd.Env = env.binEnv("GITSTEAD_CONFIG="+env.configFile, "GITSTEAD_STATE="+env.stateFile)
 		cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
-		if err := cmd.Start(); err != nil {
+		err := cmd.Start()
+		if err != nil {
 			t.Fatal(err)
 		}
 		terminals = append(terminals, cmd)
@@ -3340,8 +3781,9 @@ fleets:
 	running := func(name, agent string) []string {
 		t.Helper()
 		var rows []statusRow
-		if stderr, code := env.runJSON(t, &rows, "ws", "status", name); code != 0 {
-			t.Fatalf("ws status %s exit %d:\n%s", name, code, stderr)
+		runJSON, code := env.runJSON(t, &rows, "ws", "status", name)
+		if code != 0 {
+			t.Fatalf("ws status %s exit %d:\n%s", name, code, runJSON)
 		}
 		var profiles []string
 		for _, row := range rows {
@@ -3366,7 +3808,8 @@ fleets:
 			if slices.Equal(got, want) {
 				return
 			}
-			if time.Now().After(deadline) {
+			now := time.Now()
+			if now.After(deadline) {
 				t.Fatalf("%s/%s runs %v, want %v", name, agent, got, want)
 			}
 			time.Sleep(100 * time.Millisecond)
@@ -3389,17 +3832,21 @@ fleets:
 
 	// Each group's plan says what runs of its own profile, not the other's.
 	var claudePlan plan
-	if stderr, code := env.runJSON(t, &claudePlan, "fleet", "plan", "everything", "--group", "claude"); code != 0 {
+	stderr, code := env.runJSON(t, &claudePlan, "fleet", "plan", "everything", "--group", "claude")
+	if code != 0 {
 		t.Fatalf("fleet plan --group claude exit %d:\n%s", code, stderr)
 	}
-	if a := claudePlan.Workspaces[0].Agents[0]; claudePlan.Fleet != "everything-claude" || a.State != "running" || a.Profile != "claude" {
+	a := claudePlan.Workspaces[0].Agents[0]
+	if claudePlan.Fleet != "everything-claude" || a.State != "running" || a.Profile != "claude" {
 		t.Errorf("claude's plan while claude runs: %+v", claudePlan)
 	}
-	if stderr, code := env.runJSON(t, nil, "fleet", "plan", "everything"); code == 0 || !strings.Contains(stderr, "--group") {
+	stderr, code = env.runJSON(t, nil, "fleet", "plan", "everything")
+	if code == 0 || !strings.Contains(stderr, "--group") {
 		t.Errorf("fleet plan --json of a fleet of two groups: exit %d:\n%s", code, stderr)
 	}
 
-	if out, code := env.run(t, "ws", "stop", "app", "agent-1", "--profile", "codex"); code != 0 {
+	out, code := env.run(t, "ws", "stop", "app", "agent-1", "--profile", "codex")
+	if code != 0 {
 		t.Fatalf("ws stop --profile codex exit %d:\n%s", code, out)
 	}
 	waitRunning("app", "agent-1", "claude")
@@ -3407,10 +3854,12 @@ fleets:
 	// claude still runs in app/agent-1, but codex's plan has it stopped, so
 	// its launcher would start codex there again.
 	var codexPlan plan
-	if stderr, code := env.runJSON(t, &codexPlan, "fleet", "plan", "everything", "--group", "codex"); code != 0 {
+	stderr, code = env.runJSON(t, &codexPlan, "fleet", "plan", "everything", "--group", "codex")
+	if code != 0 {
 		t.Fatalf("fleet plan --group codex exit %d:\n%s", code, stderr)
 	}
-	if a := codexPlan.Workspaces[0].Agents[0]; codexPlan.Workspaces[0].Name != "app" || a.Name != "agent-1" || a.State != "stopped" {
+	a = codexPlan.Workspaces[0].Agents[0]
+	if codexPlan.Workspaces[0].Name != "app" || a.Name != "agent-1" || a.State != "stopped" {
 		t.Errorf("codex's plan once codex stopped beside claude: %+v", codexPlan.Workspaces[0])
 	}
 
@@ -3421,7 +3870,8 @@ fleets:
 		Groups   []listedGroup
 		Running  int
 	}
-	if stderr, code := env.runJSON(t, &fleets, "fleet", "ls"); code != 0 {
+	stderr, code = env.runJSON(t, &fleets, "fleet", "ls")
+	if code != 0 {
 		t.Fatalf("fleet ls exit %d:\n%s", code, stderr)
 	}
 	wantGroups := []listedGroup{{"claude", "one"}, {"codex", "two"}}
@@ -3429,7 +3879,8 @@ fleets:
 		t.Errorf("fleet ls = %+v", fleets)
 	}
 
-	if out, code := env.run(t, "fleet", "stop", "everything"); code != 0 {
+	out, code = env.run(t, "fleet", "stop", "everything")
+	if code != 0 {
 		t.Fatalf("fleet stop exit %d:\n%s", code, out)
 	}
 	waitRunning("app", "agent-1")

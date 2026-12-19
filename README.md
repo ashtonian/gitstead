@@ -124,8 +124,8 @@ Docker's implicit GitHub artifact upload is disabled; the build-record action
 exports the exact Buildx record with seven-day retention. Image publishing,
 attestations and build caches keep their existing contracts.
 
-The Artifact storage workflow checks repository access and a byte-for-byte
-upload/download round trip. Artifact summaries provide the manifest key and digest;
+After changing runner or storage settings, run `gh workflow run artifacts.yml`
+to check repository access and a byte-for-byte upload/download round trip. Artifact summaries provide the manifest key and digest;
 retrieve new artifacts with the shared download action or authenticated operator
 S3 access. `gh run download` applies only to older GitHub-stored artifacts. On an
 OIDC or upload failure, check the repository secret, job permissions and gateway
