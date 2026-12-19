@@ -21,7 +21,8 @@ type UniqueWork struct {
 	UnpushedCommits int // commits on local branches or HEAD that aren't pushed
 	DetachedCommits int // commits reachable only from a detached HEAD
 	// OtherRefCommits counts commits that only tags or other refs of the
-	// repository's own reach: no branch, HEAD, stash or remote does.
+	// repository's own reach: no branch, HEAD, stash or remote does, nor a tag
+	// of the repo it was made from.
 	OtherRefCommits int
 	InProgress      string // "rebase", "merge", "cherry-pick" or "revert" when one is under way
 	// Submodules holds, by path, the unique work of each checked-out
@@ -111,9 +112,12 @@ func InspectUniqueWork(ctx context.Context, repoPath, keeper string) (UniqueWork
 	if err != nil {
 		return u, err
 	}
+	if len(subs) == 0 {
+		return u, nil
+	}
+	keeper = Keeper(ctx, repoPath, keeper)
 	for _, sub := range subs {
-		// Git named its remote, and it is seldom given another.
-		w, err := inspectRepo(ctx, filepath.Join(repoPath, sub), elsewhere{remotes: "--remotes"})
+		w, err := inspectSubmodule(ctx, repoPath, keeper, sub)
 		if err != nil {
 			err = fmt.Errorf("submodule %s: %w", sub, err)
 			return u, err
@@ -126,6 +130,24 @@ func InspectUniqueWork(ctx context.Context, repoPath, keeper string) (UniqueWork
 		}
 	}
 	return u, nil
+}
+
+// inspectSubmodule reports the unique work in submodule sub of the repository
+// at repoPath. Git named its remote, and it is seldom given another. keeper's
+// tags are those of the same submodule checked out there.
+func inspectSubmodule(ctx context.Context, repoPath, keeper, sub string) (UniqueWork, error) {
+	path := filepath.Join(repoPath, sub)
+	if keeper != "" {
+		keeper = filepath.Join(keeper, sub)
+	}
+	safe := elsewhere{remotes: "--remotes"}
+	tagged, err := keptTags(ctx, keeper, path, safe)
+	if err != nil {
+		return UniqueWork{}, err
+	}
+	safe.commits = tagged
+	w, err := inspectRepo(ctx, path, safe)
+	return w, err
 }
 
 // Submodules lists the paths of the repository's checked-out submodules,
@@ -172,15 +194,21 @@ type elsewhere struct {
 // what e and without name. e's commits go on stdin: there can be more than a
 // command line holds.
 func (e elsewhere) revList(ctx context.Context, repoPath string, revs, without []string) (string, error) {
-	var left strings.Builder
-	for _, commit := range e.commits {
-		left.WriteString("^" + commit + "\n")
-	}
 	args := append([]string{"rev-list"}, revs...)
 	args = append(args, "--stdin", "--not", e.remotes)
 	args = append(args, without...)
-	out, err := gitWithStdin(ctx, repoPath, nil, []byte(left.String()), args...)
+	out, err := gitWithStdin(ctx, repoPath, nil, []byte(e.excluded()), args...)
 	return out, err
+}
+
+// excluded is e's commits as rev-list reads, on stdin, commits to leave out.
+func (e elsewhere) excluded() string {
+	var lines strings.Builder
+	for _, commit := range e.commits {
+		lines.WriteString("^" + commit + "\n")
+	}
+	excluded := lines.String()
+	return excluded
 }
 
 // count counts what revList lists.
@@ -200,10 +228,10 @@ func (e elsewhere) count(ctx context.Context, repoPath string, revs, without []s
 }
 
 // pushed returns what of the repository at repoPath is safe elsewhere: what is
-// on a branch of origin, as FetchPushed
-// and RefreshFromSource last saw it, or of keeper, the repo a workspace clone
-// was made from (see keptBy). A branch on any other remote, such as a fork an
-// agent added, doesn't count: nothing says when it is deleted there, and the
+// on a branch of origin, as FetchPushed and RefreshFromSource last saw it, or
+// of keeper, the repo a workspace clone was made from (see keptBy), or under a
+// tag of keeper's (see keptTags). A branch on any other remote, such as a fork
+// an agent added, doesn't count: nothing says when it is deleted there, and the
 // remote can be anything, the clone itself included.
 func pushed(ctx context.Context, repoPath, keeper string) (elsewhere, error) {
 	kept, err := keptBy(ctx, keeper, repoPath)
@@ -211,6 +239,11 @@ func pushed(ctx context.Context, repoPath, keeper string) (elsewhere, error) {
 		return elsewhere{}, err
 	}
 	safe := elsewhere{remotes: "--remotes=origin", commits: kept}
+	tagged, err := keptTags(ctx, keeper, repoPath, safe)
+	if err != nil {
+		return elsewhere{}, err
+	}
+	safe.commits = append(safe.commits, tagged...)
 	return safe, nil
 }
 
@@ -222,11 +255,7 @@ func pushed(ctx context.Context, repoPath, keeper string) (elsewhere, error) {
 // having all of it: one fetched from the clone comes without its LFS objects,
 // and without its history or files where keeper is shallow or partial.
 func keptBy(ctx context.Context, keeper, repoPath string) ([]string, error) {
-	if keeper == "" || !HasGitDir(keeper) {
-		return nil, nil
-	}
-	deleted := []string{repoPath, ResolveGitDirs(ctx, repoPath).CommonDir}
-	if !survives(ctx, keeper, deleted) {
+	if !outlives(ctx, keeper, repoPath) {
 		return nil, nil
 	}
 	// Seldom has keeper anything that origin doesn't.
@@ -241,7 +270,7 @@ func keptBy(ctx context.Context, keeper, repoPath string) ([]string, error) {
 	named := strings.Fields(out)
 	slices.Sort(named)
 	named = slices.Compact(named)
-	kept, err := onBranches(ctx, keeper, named)
+	kept, err := reachedFrom(ctx, keeper, "--branches", named)
 	if err != nil {
 		err = fmt.Errorf("looking in %s for what %s has from it: %w", keeper, repoPath, err)
 		return nil, err
@@ -249,12 +278,26 @@ func keptBy(ctx context.Context, keeper, repoPath string) ([]string, error) {
 	return kept, nil
 }
 
-// onBranches returns those of commits that a local branch of the repository at
-// repoPath reaches.
-func onBranches(ctx context.Context, repoPath string, commits []string) ([]string, error) {
-	noFetch := []string{"GIT_NO_LAZY_FETCH=1"}
+// outlives reports whether there is a repository at keeper that stays whole
+// when the one at repoPath is deleted (see survives).
+func outlives(ctx context.Context, keeper, repoPath string) bool {
+	if keeper == "" || !HasGitDir(keeper) {
+		return false
+	}
+	deleted := []string{repoPath, ResolveGitDirs(ctx, repoPath).CommonDir}
+	whole := survives(ctx, keeper, deleted)
+	return whole
+}
+
+// noLazyFetch keeps git from fetching into a partial clone what it is only
+// asked about.
+var noLazyFetch = []string{"GIT_NO_LAZY_FETCH=1"}
+
+// reachedFrom returns those of commits that refs, --branches or --tags, of the
+// repository at repoPath reach.
+func reachedFrom(ctx context.Context, repoPath, refs string, commits []string) ([]string, error) {
 	input := []byte(strings.Join(commits, "\n") + "\n")
-	out, err := gitWithStdin(ctx, repoPath, noFetch, input, "cat-file", "--batch-check=%(objectname) %(objecttype)")
+	out, err := gitWithStdin(ctx, repoPath, noLazyFetch, input, "cat-file", "--batch-check=%(objectname) %(objecttype)")
 	if err != nil {
 		return nil, err
 	}
@@ -269,7 +312,7 @@ func onBranches(ctx context.Context, repoPath string, commits []string) ([]strin
 		return nil, nil
 	}
 	input = []byte(strings.Join(present, "\n") + "\n")
-	out, err = gitWithStdin(ctx, repoPath, noFetch, input, "rev-list", "--stdin", "--not", "--branches")
+	out, err = gitWithStdin(ctx, repoPath, noLazyFetch, input, "rev-list", "--stdin", "--not", refs)
 	if err != nil {
 		return nil, err
 	}
@@ -314,7 +357,7 @@ func stashes(ctx context.Context, repoPath string) ([]string, error) {
 }
 
 // inspectRepo reports the unique work of one repository, not its submodules;
-// safe are the rev-list arguments for the commits that are safe elsewhere.
+// safe is what of its commits is kept elsewhere.
 func inspectRepo(ctx context.Context, repoPath string, safe elsewhere) (UniqueWork, error) {
 	var u UniqueWork
 

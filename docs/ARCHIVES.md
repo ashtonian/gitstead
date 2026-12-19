@@ -16,11 +16,15 @@ detached HEAD, a tag or any other ref of its own) and an unfinished rebase or
 merge. Pushed means on a branch of `origin`, or of the repo a workspace's clone
 was made from, unless deleting the copy takes that repo's history along (it is
 the tracked clone itself, or the repo borrows its objects); a branch on any
-other remote doesn't count, except in a submodule. If there is any, it is
-written to one git bundle in `backup.archive_dir`
-(default `~/.local/share/gitstead/archive/`) and verified before anything is
-deleted. Each checked-out submodule is inspected the same way, and gets its own
-bundle; a clone's Git LFS objects are kept beside its bundle (hardlinked).
+other remote doesn't count, except in a submodule. A workspace's clone starts
+with the tags of the repo it was made from; commits a tag that repo still has
+reaches aren't the clone's work, unless git prunes that repo's tags
+(`fetch.pruneTags`, or a fetch refspec into `refs/tags`), since a fetch can then
+delete them. If there is any, it is written to one git bundle in
+`backup.archive_dir` (default `~/.local/share/gitstead/archive/`) and verified
+before anything is deleted. Each checked-out submodule is inspected the same
+way, and gets its own bundle; a clone's Git LFS objects are kept beside its
+bundle (hardlinked).
 Every archive is recorded in the catalog, `gitstead archives ls`.
 
 A replica handed to a new run or subagent keeps its copies but starts their

@@ -149,13 +149,17 @@ a replica is claimed when no untouched one is free, before another is made.
 Its old commits are [archived](ARCHIVES.md) first, as a removed clone's are;
 a removed worktree leaves them on its branch, in the repo.
 
-Every local branch and tag of a clone is asked about by itself. One left on an
-experiment that was taken out before the merge still holds the replica, and
-so does a backup of lines that changed again: delete the ones you don't need.
-A branch merged only in part, or with conflicts resolved on the way or by a
-merge driver, still counts as unfinished too. Telling needs git 2.38 or later.
-For a clean copy level with its upstream, or of a replica made past `agents`,
-`ws prune --dry-run` says what work keeps it.
+Every local branch and tag of a clone with commits of its own is asked about by
+itself. Commits under a tag of the repo it was made from aren't its own, unless
+git prunes that repo's tags (`fetch.pruneTags`, or a fetch refspec into
+`refs/tags`): a fetch can then delete them, so every copy of a repo with a
+release on no branch is held. A tag or branch left on an experiment that was
+taken out before the merge still holds the replica, and so does a backup of
+lines that changed again: delete the ones you don't need. A branch merged only
+in part, or with conflicts resolved on the way or by a merge driver, still
+counts as unfinished too. Telling needs git 2.38 or later. For a clean copy level with its
+upstream, or of a replica made past `agents`, `ws prune --dry-run` says what
+work keeps it.
 
 A replica holding work that no one runs in is never handed on: it
 is its agent's to resume by name (`ws run <workspace> <agent>`), publish or

@@ -544,6 +544,22 @@ func TestFetchPushed(t *testing.T) {
 	}
 }
 
+// A tag made in a repo may be all that has its commits, so a fetch leaves it
+// though the user's git prunes tags.
+func TestFetch_KeepsTags(t *testing.T) {
+	_, clone := remoteAndClone(t)
+	mustGit(t, clone, "config", "fetch.pruneTags", "true")
+	mustGit(t, clone, "tag", "only-here")
+	err := gitops.Fetch(context.Background(), clone, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	tags := mustGit(t, clone, "tag")
+	if tags != "only-here" {
+		t.Errorf("tags after a fetch = %q, want only-here", tags)
+	}
+}
+
 // A base on another remote, such as the upstream of a fork, is brought up to
 // date too.
 func TestFetchPushed_BaseOnAnotherRemote(t *testing.T) {

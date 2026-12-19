@@ -225,3 +225,39 @@ func TestPickInterrupted(t *testing.T) {
 		t.Error("Vacant answered without looking")
 	}
 }
+
+// A copy made from a repo with a tag on no branch, as a release cut from a
+// deleted branch leaves, starts with that tag and is free all the same.
+func TestPickTakesAReplicaWithTheReposTags(t *testing.T) {
+	for _, isolation := range []string{config.IsolationWorktree, config.IsolationClone} {
+		t.Run(isolation, func(t *testing.T) {
+			root := t.TempDir()
+			remote := bareRemote(t, root, "app")
+			forge := filepath.Join(root, "forge")
+			mustGit(t, root, "clone", "-q", remote, forge)
+			mustGit(t, forge, "switch", "-q", "--detach")
+			writeFile(t, filepath.Join(forge, "release.txt"), "v1\n")
+			mustGit(t, forge, "add", ".")
+			mustGit(t, forge, "-c", "user.name=t", "-c", "user.email=t@example.com", "commit", "-qm", "v1")
+			mustGit(t, forge, "tag", "v1")
+			mustGit(t, forge, "push", "-q", "origin", "v1")
+			w := newWorld(t, root)
+			w.cfg.Repos = []config.ManualRepo{{URL: remote}}
+			w.cfg.Workspaces = []config.Workspace{{
+				Name: "app", Repos: []string{"local/remotes/app"}, Isolation: isolation, Agents: 1, MaxAgents: 1,
+			}}
+			w.converge()
+			ws := w.st.Workspaces["app"]
+			spec := workspace.FromState(w.cfg, w.st, ws)
+			a1 := ws.Replica("agent-1").Path
+			mustGit(t, a1, "rev-parse", "--verify", "refs/tags/v1")
+
+			holder := agents.Holder{PID: os.Getpid(), Started: time.Now()}
+			picked, err := workspace.Pick(context.Background(), spec, ws, w.st.Dir(), holder, nil)
+			if err != nil {
+				t.Fatalf("agent-1, holding only the repo's own tag, isn't free: %v", err)
+			}
+			picked.Release()
+		})
+	}
+}

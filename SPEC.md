@@ -2446,15 +2446,24 @@ branch on any other remote can be long gone, or the remote the clone itself, so
 it doesn't count and isn't fetched. Of the repo a clone was made from, what
 counts is the `gitstead/<branch>` commits the clone already has, from when it
 was made, a push or a fetch of its own, that a branch of that repo still reaches
-(`gitops.keptBy`). gitstead doesn't fetch its branches to find more: it can have taken a commit from the
-clone without its LFS objects, or without history or files where it is shallow
-or partial. It counts only while it is there and stays whole without the copy
+(`gitops.keptBy`). gitstead doesn't fetch its branches to find more: it can have
+taken a commit from the clone without its LFS objects, or without history or
+files where it is shallow or partial. It counts only while it is there and stays whole without the copy
 (`gitops.Keeper`): a tracked clone adopted as a copy is its own source, and its
 archive doesn't lean on it, and one that borrows the copy's objects
-(`git clone --reference`) loses them with it. In a submodule a
-branch on any of its remotes counts, as it was last fetched. Commits whose work
-the copy's base (`Spec.Base`) already has don't count either (`gitops.Landed`,
-below).
+(`git clone --reference`) loses them with it. On the same terms, commits a tag
+of that repo reaches aren't the copy's work (`gitops.keptTags`): a clone starts
+with all its tags, releases on no branch included, and git doesn't tell them
+from tags made in the clone. That repo can have taken a tag from the clone too,
+so its tags count only when it has every ancestor, file and LFS object the clone
+has of those commits, and a tag for every annotated tag in the clone that isn't
+on a commit of its own. Nor do they count where git prunes that repo's tags, by
+`fetch.pruneTags` or a fetch refspec into `refs/tags`: the next fetch can delete
+them. gitstead's own fetches pass `--no-prune-tags`, which such a refspec
+overrides. A submodule goes by the
+tags of the same submodule checked out there, and a branch on any of its remotes
+counts, as it was last fetched. Commits whose work the copy's base (`Spec.Base`)
+already has don't count either (`gitops.Landed`, below).
 `workspace.Pick` takes, for
 a run's holder or a claim's, the first free replica in name order -- one that
 holds nothing before one that is vacant because its work landed -- else the
@@ -2465,27 +2474,28 @@ and work begun without a lease still counts. Neither: a `NoneFreeError`
 naming the replicas running, claimed for subagents and holding unfinished
 work. A replica with unique work and no holder is never handed on.
 
-`gitops.Landed` takes the commits a clone's branches, tags, other refs and
-HEAD name that aren't pushed (a worktree's HEAD, or its agent branch: the repo
-keeps the rest) nor on the base when that is a remote's branch, and asks of each whether its work is
-on the base: whether some commit on the base's first-parent line since the
-two forked stays as it is when the named commit is merged into it (`git
-merge-tree --write-tree`, git 2.38). That holds for a squash, a rebase, a
-cherry-pick and a merge commit, whatever landed before or after. Each named
-commit is asked about though another is built on it, so a branch or tag left
-on work that later commits took out again holds the copy. What was taken out
-before the merge and no ref names doesn't: it is in the archive of the
-branch's commits. Commits that still have
-the fork's version of any file the branch changes are ruled out first, from
-one walk of the history. One branch left with none settles it, so each is
-asked that before any is merged. The rest are tried oldest first from the
-branch's last author date, then the earlier ones, at most 100 for a branch:
+`gitops.Landed` takes the commits a clone's branches, tags, other refs and HEAD
+name that aren't pushed, nor reached by a tag of the repo the clone was made
+from (a worktree's HEAD, or its agent branch: the repo keeps the rest) nor on
+the base when that is a remote's branch, and asks of each whether its work is on
+the base: whether some commit on the base's first-parent line since the two
+forked stays as it is when the named commit is merged into it (`git merge-tree
+--write-tree`, git 2.38). That holds for a squash, a rebase, a cherry-pick and a
+merge commit, whatever landed before or after. Each named commit is asked about
+though another is built on it, so a branch or tag left on work that later
+commits took out again holds the copy. What was taken out before the merge and
+no ref names doesn't: it is in the archive of the branch's commits. Commits that
+still have the fork's version of any file the branch changes are ruled out
+first, from one walk of the history. One branch left with none settles it, so
+each is asked that before any is merged. The rest are tried oldest first from
+the branch's last author date, then the earlier ones, at most 100 for a branch:
 one that landed costs about one merge, and that bounds one that didn't. Merges
-write to a temporary object directory, never to the repository, and every
-merge driver, git's `union` included, is replaced by one that conflicts: a driver may keep one side or both, so a merge it leaves unchanged
-proves nothing, and it is a command. Conflicts, a branch whose changes
-cancel out, unrelated histories, a file name with a line break and errors all
-count as not landed. A submodule's unpushed commits always hold its copy.
+write to a temporary object directory, never to the repository, and every merge
+driver, git's `union` included, is replaced by one that conflicts: a driver may
+keep one side or both, so a merge it leaves unchanged proves nothing, and it is
+a command. Conflicts, a branch whose changes cancel out, unrelated histories, a
+file name with a line break and errors all count as not landed. A submodule's
+own commits always hold its copy.
 
 Landed commits are archived before anything drops them: removing a clone
 archives all `UniqueWorkOf` counts, landed or not, and `gitops.StartAfresh`
