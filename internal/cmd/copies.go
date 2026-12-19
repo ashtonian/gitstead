@@ -102,7 +102,7 @@ func runCopy(ctx context.Context, log *slog.Logger, job copyJob) copyOutcome {
 	switch {
 	case job.fetch:
 		fctx, cancel := ctxutil.WithTimeout(ctx, job.sync.TimeoutPerRepo)
-		o.fetched, o.fetchErr = true, fetchWithRetry(fctx, job.path, job.sshKey, job.sync)
+		o.fetched, o.fetchErr = true, fetchWithRetry(fctx, gitops.Fetch, job.path, job.sshKey, job.sync)
 		o.fetchErr = ctxutil.TimedOut(fctx, o.fetchErr, "fetch", job.sync.TimeoutPerRepo, "sync.timeout_per_repo")
 		cancel()
 		if job.update && o.fetchErr == nil {
@@ -132,7 +132,8 @@ func runCopy(ctx context.Context, log *slog.Logger, job copyJob) copyOutcome {
 	}
 	if job.repoKey != "" {
 		sctx, cancel := ctxutil.WithTimeout(ctx, job.backupTimeout)
-		if rs, err := gitops.GetStatus(sctx, job.path); err == nil {
+		rs, err := gitops.GetStatus(sctx, job.path)
+		if err == nil {
 			o.status = rs
 		}
 		cancel()
@@ -171,9 +172,11 @@ func upkeep(ctx context.Context, path string, mc config.MaintenanceConfig, dryRu
 	defer cancel()
 	res, err = gitops.Maintain(mctx, path, gitops.MaintainOptions{TempPackAge: mc.TempPackAge, DryRun: dryRun})
 	if errors.Is(err, gitops.ErrBusy) || errors.Is(err, gitops.ErrRepoInUse) {
-		return res, err.Error(), nil
+		skipped = err.Error()
+		return res, skipped, nil
 	}
-	return res, "", ctxutil.TimedOut(mctx, err, "upkeep", mc.Timeout, "maintenance.timeout")
+	err = ctxutil.TimedOut(mctx, err, "upkeep", mc.Timeout, "maintenance.timeout")
+	return res, "", err
 }
 
 // recordCopies stores outcomes in st. Run it under the state lock. A copy
@@ -181,7 +184,8 @@ func upkeep(ctx context.Context, path string, mc config.MaintenanceConfig, dryRu
 func recordCopies(st *state.State, outcomes []copyOutcome) {
 	for _, o := range outcomes {
 		if o.job.repoKey == "" {
-			if c := st.CopyAt(o.job.workspace, o.job.agent, o.job.path); c != nil {
+			c := st.CopyAt(o.job.workspace, o.job.agent, o.job.path)
+			if c != nil {
 				if o.job.backup != nil {
 					c.RecordBackup(o.saved(), o.backupErr, o.at)
 				}
@@ -189,7 +193,8 @@ func recordCopies(st *state.State, outcomes []copyOutcome) {
 			}
 			continue
 		}
-		if repo := st.Repos[o.job.repoKey]; repo != nil && repo.LocalPath == o.job.path {
+		repo := st.Repos[o.job.repoKey]
+		if repo != nil && repo.LocalPath == o.job.path {
 			o.recordRepo(repo)
 		}
 	}
@@ -223,19 +228,27 @@ func (o copyOutcome) recordRepo(repo *state.RepoState) {
 }
 
 // saved reports that a backup holds the copy's current state.
-func (o copyOutcome) saved() bool { return o.backup != nil && o.backup.ID != "" }
+func (o copyOutcome) saved() bool {
+	saved := o.backup != nil && o.backup.ID != ""
+	return saved
+}
 
 // repoJob is the job for a tracked repo, backing up when backup is set.
 func repoJob(cfg *config.Config, key string, repo *state.RepoState, backup *gitops.BackupConfig) copyJob {
 	repoCfg := cfg.ResolveForRepo(key)
-	return copyJob{
+	job := copyJob{
 		label: key, repoKey: key, path: repo.LocalPath,
 		backup: backup, backupTimeout: repoCfg.Sync.BackupTimeout,
 		sshKey: cfg.ResolveSSHKey(key, repo.DiscoveredBy), sync: repoCfg.Sync,
 	}
+	return job
 }
 
-func fetchWithRetry(ctx context.Context, repoPath, sshKey string, cfg config.SyncConfig) error {
+type fetchFunc func(ctx context.Context, repoPath, sshKey string) error
+
+// fetchWithRetry runs fetch on the repo at repoPath, and again as cfg allows
+// when it fails.
+func fetchWithRetry(ctx context.Context, fetch fetchFunc, repoPath, sshKey string, cfg config.SyncConfig) error {
 	var lastErr error
 	for attempt := 0; attempt <= max(cfg.Retries, 0); attempt++ {
 		if attempt > 0 {
@@ -243,10 +256,11 @@ func fetchWithRetry(ctx context.Context, repoPath, sshKey string, cfg config.Syn
 			select {
 			case <-time.After(backoff):
 			case <-ctx.Done():
-				return ctx.Err()
+				interrupted := ctx.Err()
+				return interrupted
 			}
 		}
-		lastErr = gitops.Fetch(ctx, repoPath, sshKey)
+		lastErr = fetch(ctx, repoPath, sshKey)
 		if lastErr == nil {
 			return nil
 		}

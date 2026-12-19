@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"reflect"
 	"strings"
@@ -28,6 +29,7 @@ func remoteAndClone(t *testing.T) (remote, clone string) {
 	mustGit(t, clone, "add", ".")
 	mustGit(t, clone, "commit", "-qm", "initial")
 	mustGit(t, clone, "push", "-q", "origin", "HEAD:main")
+	mustGit(t, clone, "remote", "set-head", "origin", "main")
 	return remote, clone
 }
 
@@ -36,6 +38,235 @@ func commitFile(t *testing.T, dir, name, content string) {
 	writeFile(t, filepath.Join(dir, name), []byte(content))
 	mustGit(t, dir, "add", name)
 	mustGit(t, dir, "commit", "-qm", "add "+name)
+}
+
+// A branch of the repo a clone was made from keeps the clone's commits only
+// while that repo is there and is another one than the clone, which has no
+// more than a copy of its own branches otherwise.
+func TestInspectUniqueWork_Keeper(t *testing.T) {
+	ctx := context.Background()
+	tests := []struct {
+		name   string
+		keeper func(t *testing.T, root, clone string) string
+		// archive is what Keeper makes of keeper: whether an archive can lean
+		// on it.
+		archive  bool
+		unpushed int
+	}{
+		{"another repository", func(t *testing.T, root, _ string) string {
+			source := filepath.Join(root, "source")
+			mustGit(t, root, "init", "-q", source)
+			return source
+		}, true, 0},
+		{"none", func(*testing.T, string, string) string { return "" }, false, 1},
+		{"one that is gone", func(_ *testing.T, root, _ string) string {
+			return filepath.Join(root, "gone")
+		}, false, 1},
+		{"the clone itself", func(_ *testing.T, _, clone string) string { return clone }, false, 1},
+		{"the clone itself, through a symlink", func(t *testing.T, root, clone string) string {
+			link := filepath.Join(root, "link")
+			err := os.Symlink(clone, link)
+			if err != nil {
+				t.Fatal(err)
+			}
+			return link
+		}, false, 1},
+		{"one that borrows the clone's objects", func(t *testing.T, root, clone string) string {
+			borrower := filepath.Join(root, "borrower")
+			mustGit(t, root, "clone", "-q", "--reference", clone, filepath.Join(root, "remote.git"), borrower)
+			return borrower
+		}, false, 1},
+		{"one that borrows them through another", func(t *testing.T, root, clone string) string {
+			between := filepath.Join(root, "between")
+			mustGit(t, root, "clone", "-q", "--shared", clone, between)
+			borrower := filepath.Join(root, "borrower")
+			mustGit(t, root, "clone", "-q", "--shared", between, borrower)
+			return borrower
+		}, false, 1},
+		{"one that borrows another repository's", func(t *testing.T, root, _ string) string {
+			borrower := filepath.Join(root, "borrower")
+			mustGit(t, root, "clone", "-q", "--shared", filepath.Join(root, "remote.git"), borrower)
+			return borrower
+		}, true, 0},
+		{"one whose objects are the clone's, linked", func(t *testing.T, root, clone string) string {
+			source := filepath.Join(root, "source")
+			mustGit(t, root, "init", "-q", source)
+			objects := filepath.Join(source, ".git", "objects")
+			err := os.RemoveAll(objects)
+			if err != nil {
+				t.Fatal(err)
+			}
+			err = os.Symlink(filepath.Join(clone, ".git", "objects"), objects)
+			if err != nil {
+				t.Fatal(err)
+			}
+			return source
+		}, false, 1},
+		{"one inside the clone", func(t *testing.T, _, clone string) string {
+			source := filepath.Join(clone, ".cache", "source")
+			mustGit(t, clone, "init", "-q", source)
+			return source
+		}, false, 1},
+		{"a worktree of the clone", func(t *testing.T, root, clone string) string {
+			linked := filepath.Join(root, "linked")
+			mustGit(t, clone, "worktree", "add", "-q", "--detach", linked)
+			return linked
+		}, false, 1},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			_, clone := remoteAndClone(t)
+			commitFile(t, clone, "s.txt", "s\n")
+			mustGit(t, clone, "update-ref", "refs/remotes/"+gitops.SourceRemote+"/main", "HEAD")
+			keeper := tt.keeper(t, filepath.Dir(clone), clone)
+			if gitops.HasGitDir(keeper) {
+				mustGit(t, keeper, "fetch", "-q", clone, "HEAD:refs/heads/kept")
+			}
+
+			u, err := gitops.InspectUniqueWork(ctx, clone, keeper)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if u.UnpushedCommits != tt.unpushed {
+				t.Errorf("UnpushedCommits = %d, want %d", u.UnpushedCommits, tt.unpushed)
+			}
+			want := ""
+			if tt.archive {
+				want = keeper
+			}
+			got := gitops.Keeper(ctx, clone, keeper)
+			if got != want {
+				t.Errorf("Keeper = %q, want %q", got, want)
+			}
+		})
+	}
+}
+
+// The repo of a linked worktree keeps its history when the worktree goes, but
+// what that repo has of its own branches as a remote's keeps nothing more.
+func TestInspectUniqueWork_KeeperOfAWorktree(t *testing.T) {
+	ctx := context.Background()
+	_, clone := remoteAndClone(t)
+	linked := filepath.Join(filepath.Dir(clone), "linked")
+	mustGit(t, clone, "worktree", "add", "-q", "--detach", linked)
+	commitFile(t, linked, "s.txt", "s\n")
+	mustGit(t, linked, "update-ref", "refs/remotes/"+gitops.SourceRemote+"/agent", "HEAD")
+
+	got := gitops.Keeper(ctx, linked, clone)
+	if got != clone {
+		t.Errorf("Keeper = %q, want %q", got, clone)
+	}
+	got = gitops.Keeper(ctx, linked, linked)
+	if got != "" {
+		t.Errorf("Keeper of a worktree that is its own source = %q, want none", got)
+	}
+	u, err := gitops.InspectUniqueWork(ctx, linked, clone)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if u.DetachedCommits != 1 {
+		t.Errorf("DetachedCommits = %d, want 1", u.DetachedCommits)
+	}
+}
+
+// A commit on a branch of the repo a clone was made from isn't the clone's own
+// work while that repo has it. One the repo took from the clone still is: it
+// can have come without its LFS objects, its history or its files.
+func TestInspectUniqueWork_BranchesOfTheRepoItWasMadeFrom(t *testing.T) {
+	ctx := context.Background()
+	tests := []struct {
+		name     string
+		change   func(t *testing.T, source, clone string)
+		unpushed int
+	}{
+		{"one it started with", func(*testing.T, string, string) {}, 0},
+		{"one that moved on since", func(t *testing.T, source, _ string) {
+			commitFile(t, source, "next.txt", "next\n")
+		}, 0},
+		{"one merged and deleted since", func(t *testing.T, source, _ string) {
+			mustGit(t, source, "switch", "-q", "main")
+			mustGit(t, source, "merge", "-q", "--no-ff", "-m", "merge", "local")
+			mustGit(t, source, "branch", "-q", "-D", "local")
+		}, 0},
+		{"one deleted since", func(t *testing.T, source, _ string) {
+			mustGit(t, source, "switch", "-q", "main")
+			mustGit(t, source, "branch", "-q", "-D", "local")
+		}, 1},
+		{"one deleted and collected since", func(t *testing.T, source, _ string) {
+			mustGit(t, source, "switch", "-q", "main")
+			mustGit(t, source, "branch", "-q", "-D", "local")
+			mustGit(t, source, "reflog", "expire", "--expire=now", "--all")
+			mustGit(t, source, "gc", "-q", "--prune=now")
+		}, 1},
+		{"one rewritten since", func(t *testing.T, source, _ string) {
+			mustGit(t, source, "commit", "-q", "--amend", "-m", "rewritten")
+		}, 1},
+		{"one pushed to it", func(t *testing.T, _, clone string) {
+			commitFile(t, clone, "mine.txt", "mine\n")
+			mustGit(t, clone, "push", "-q", gitops.SourceRemote, "HEAD:refs/heads/mine")
+		}, 0},
+		{"one it fetched from the clone", func(t *testing.T, source, clone string) {
+			commitFile(t, clone, "mine.txt", "mine\n")
+			mustGit(t, source, "fetch", "-q", clone, "HEAD:refs/heads/mine")
+		}, 1},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			remote, source := remoteAndClone(t)
+			mustGit(t, source, "switch", "-qc", "local")
+			commitFile(t, source, "local.txt", "local\n")
+			clone := filepath.Join(t.TempDir(), "copy")
+			err := gitops.CloneFromSource(ctx, source, clone, remote, "agent", "local", false, gitops.CloneOptions{})
+			if err != nil {
+				t.Fatal(err)
+			}
+			mustGit(t, clone, "config", "user.email", "test@test.com")
+			mustGit(t, clone, "config", "user.name", "Test")
+			tt.change(t, source, clone)
+
+			u, err := gitops.InspectUniqueWork(ctx, clone, source)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if u.UnpushedCommits != tt.unpushed {
+				t.Errorf("UnpushedCommits = %d, want %d", u.UnpushedCommits, tt.unpushed)
+			}
+		})
+	}
+}
+
+// A repo can have more branches than a command line holds commits.
+func TestInspectUniqueWork_ManyBranchesInTheRepoItWasMadeFrom(t *testing.T) {
+	ctx := context.Background()
+	_, source := remoteAndClone(t)
+	const branches = 30000
+	var history strings.Builder
+	for i := range branches {
+		fmt.Fprintf(&history, "commit refs/heads/b%d\ncommitter t <t@example.com> %d +0000\ndata 0\nfrom refs/remotes/origin/main\n\n", i, i+1)
+	}
+	load := exec.Command("git", "-C", source, "fast-import", "--quiet")
+	load.Stdin = strings.NewReader(history.String())
+	out, err := load.CombinedOutput()
+	if err != nil {
+		t.Fatalf("%v\n%s", err, out)
+	}
+	mustGit(t, source, "pack-refs", "--all")
+	clone := filepath.Join(t.TempDir(), "copy")
+	err = gitops.CloneFromSource(ctx, source, clone, source, "agent", "b7", false, gitops.CloneOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	u, err := gitops.InspectUniqueWork(ctx, clone, source)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if u.LostWithClone() {
+		t.Errorf("unique work = %s, want none", u)
+	}
+	_, err = gitops.Landed(ctx, clone, source, "gitstead/b7", gitops.LocalWork())
+	if err != nil {
+		t.Fatal(err)
+	}
 }
 
 func TestInspectUniqueWork(t *testing.T) {
@@ -62,6 +293,16 @@ func TestInspectUniqueWork(t *testing.T) {
 			writeFile(t, filepath.Join(c, "a.txt"), []byte("stashed\n"))
 			mustGit(t, c, "stash", "-q")
 		}, func(u gitops.UniqueWork) bool { return u.Stashes == 1 && u.Changed == 0 }, true},
+		{"stash whose log is expired", func(t *testing.T, c string) {
+			writeFile(t, filepath.Join(c, "a.txt"), []byte("stashed\n"))
+			mustGit(t, c, "stash", "-q")
+			mustGit(t, c, "reflog", "expire", "--expire=now", "--all")
+		}, func(u gitops.UniqueWork) bool { return u.Stashes == 1 }, true},
+		{"commit pushed to a remote that is the clone itself", func(t *testing.T, c string) {
+			commitFile(t, c, "s.txt", "s\n")
+			mustGit(t, c, "remote", "add", "self", ".")
+			mustGit(t, c, "fetch", "-q", "self")
+		}, func(u gitops.UniqueWork) bool { return u.UnpushedCommits == 1 }, true},
 		{"commit only a tag reaches", func(t *testing.T, c string) {
 			commitFile(t, c, "t.txt", "t\n")
 			mustGit(t, c, "tag", "kept")
@@ -81,7 +322,7 @@ func TestInspectUniqueWork(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			_, clone := remoteAndClone(t)
 			tt.setup(t, clone)
-			u, err := gitops.InspectUniqueWork(ctx, clone)
+			u, err := gitops.InspectUniqueWork(ctx, clone, "")
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -96,7 +337,7 @@ func TestInspectUniqueWork(t *testing.T) {
 }
 
 func TestInspectUniqueWork_NoRemoteMeansEverythingIsUnique(t *testing.T) {
-	u, err := gitops.InspectUniqueWork(context.Background(), setupTestRepo(t))
+	u, err := gitops.InspectUniqueWork(context.Background(), setupTestRepo(t), "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -105,8 +346,31 @@ func TestInspectUniqueWork_NoRemoteMeansEverythingIsUnique(t *testing.T) {
 	}
 }
 
+// A crash can leave refs/stash empty with the stashes still in its log. That
+// is an error, never "no stashes"; a stash popped leaves nothing behind.
+func TestInspectUniqueWork_DamagedStashIsAnError(t *testing.T) {
+	ctx := context.Background()
+	_, clone := remoteAndClone(t)
+	stash := func() {
+		writeFile(t, filepath.Join(clone, "a.txt"), []byte("stashed\n"))
+		mustGit(t, clone, "stash", "-q")
+	}
+	stash()
+	mustGit(t, clone, "stash", "drop", "-q")
+	u, err := gitops.InspectUniqueWork(ctx, clone, "")
+	if err != nil || u.LostWithClone() {
+		t.Errorf("with its one stash dropped: %s, %v; want no work", u, err)
+	}
+	stash()
+	writeFile(t, filepath.Join(clone, ".git", "refs", "stash"), nil)
+	u, err = gitops.InspectUniqueWork(ctx, clone, "")
+	if err == nil {
+		t.Errorf("inspected a clone with a damaged stash as %s", u)
+	}
+}
+
 func TestInspectUniqueWork_NotARepoIsAnError(t *testing.T) {
-	if _, err := gitops.InspectUniqueWork(context.Background(), t.TempDir()); err == nil {
+	if _, err := gitops.InspectUniqueWork(context.Background(), t.TempDir(), ""); err == nil {
 		t.Fatal("a directory that is not a repo must be an error, never \"no unique work\"")
 	}
 }
@@ -162,6 +426,127 @@ func TestRemoveClone_ArchiveRestoresWithoutTheUpstream(t *testing.T) {
 	}
 	if refs := mustGit(t, restored, "for-each-ref", "refs/gitstead/archive/"); refs != "" {
 		t.Errorf("the archive's own refs are left in the restore:\n%s", refs)
+	}
+}
+
+// The history of a shallow clone stops short, so its bundle holds commits
+// whose parents it doesn't. Its archive restores all the same, with gitstead
+// and by hand, and the history can be completed from the remote then.
+func TestRemoveClone_ArchiveOfAShallowClone(t *testing.T) {
+	ctx := context.Background()
+	remote, seed := remoteAndClone(t)
+	commitFile(t, seed, "b.txt", "b\n")
+	mustGit(t, seed, "push", "-q", "origin", "HEAD:main")
+	root := t.TempDir()
+	clone := filepath.Join(root, "shallow")
+	mustGit(t, root, "clone", "-q", "--depth", "1", "file://"+remote, clone)
+	mustGit(t, clone, "config", "user.email", "test@test.com")
+	mustGit(t, clone, "config", "user.name", "Test")
+	commitFile(t, clone, "mine.txt", "mine\n")
+	writeFile(t, filepath.Join(clone, "draft.txt"), []byte("draft\n"))
+	head := mustGit(t, clone, "rev-parse", "HEAD")
+
+	bundle, err := gitops.RemoveClone(ctx, clone, filepath.Join(root, "archive"), "shallow", gitops.RemoveOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	meta, _, err := gitops.ReadArchive(bundle)
+	if err != nil {
+		t.Fatal(err)
+	}
+	byHand := exec.Command("sh", "-c", meta.Restore)
+	byHand.Dir = root
+	out, err := byHand.CombinedOutput()
+	if err != nil {
+		t.Errorf("%s: %v\n%s", meta.Restore, err, out)
+	} else {
+		mustGit(t, filepath.Join(root, "restored"), "cat-file", "-e", head+"^{tree}")
+	}
+
+	dest := filepath.Join(root, "again")
+	err = gitops.RestoreArchive(ctx, bundle, dest, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := mustGit(t, dest, "rev-parse", "HEAD")
+	if got != head {
+		t.Errorf("restored HEAD = %s, want %s", got, head)
+	}
+	mustGit(t, dest, "fsck", "--full")
+	_, err = os.Stat(filepath.Join(dest, "draft.txt"))
+	if err != nil {
+		t.Errorf("the untracked file isn't restored: %v", err)
+	}
+	mustGit(t, dest, "fetch", "-q", "--unshallow", "origin")
+	commits := mustGit(t, dest, "rev-list", "--count", "HEAD")
+	if commits != "3" {
+		t.Errorf("after completing the history HEAD has %s commits, want 3", commits)
+	}
+}
+
+// A stash outlives its entry in the log, which reflog commands drop without
+// it. Those the log still lists are archived with it.
+func TestRemoveClone_ArchivesAStashItsLogLacks(t *testing.T) {
+	tests := []struct {
+		name string
+		drop []string
+		want []string // the stashes' content, latest first
+	}{
+		{"the whole log expired", []string{"reflog", "expire", "--expire=now", "--all"}, []string{"third"}},
+		{"its entry deleted", []string{"reflog", "delete", "stash@{0}"}, []string{"third", "second", "first"}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			ctx := context.Background()
+			_, clone := remoteAndClone(t)
+			for _, content := range []string{"first", "second", "third"} {
+				writeFile(t, filepath.Join(clone, "a.txt"), []byte(content+"\n"))
+				mustGit(t, clone, "stash", "-q")
+			}
+			mustGit(t, clone, tt.drop...)
+
+			bundle, err := gitops.RemoveClone(ctx, clone, t.TempDir(), "app", gitops.RemoveOptions{})
+			if err != nil {
+				t.Fatal(err)
+			}
+			restored := filepath.Join(t.TempDir(), "restored")
+			err = gitops.RestoreArchive(ctx, bundle, restored, "")
+			if err != nil {
+				t.Fatal(err)
+			}
+			listed := strings.Fields(mustGit(t, restored, "rev-list", "--walk-reflogs", "refs/stash"))
+			var got []string
+			for _, stash := range listed {
+				got = append(got, mustGit(t, restored, "show", stash+":a.txt"))
+			}
+			if !reflect.DeepEqual(got, tt.want) {
+				t.Errorf("restored stashes hold %q, want %q", got, tt.want)
+			}
+		})
+	}
+}
+
+// Git names a submodule's remote, as clone.defaultRemoteName has it: what any
+// remote of it has is pushed.
+func TestInspectUniqueWork_SubmoduleRemoteOfAnyName(t *testing.T) {
+	ctx := context.Background()
+	remote, clone := remoteAndClone(t)
+	mustGit(t, clone, "-c", "protocol.file.allow=always", "submodule", "--quiet", "add", remote, "sub")
+	mustGit(t, clone, "commit", "-qm", "add sub")
+	mustGit(t, clone, "push", "-q", "origin", "HEAD:main")
+	sub := filepath.Join(clone, "sub")
+	mustGit(t, sub, "remote", "rename", "origin", "upstream")
+
+	u, err := gitops.InspectUniqueWork(ctx, clone, "")
+	if err != nil || u.LostWithClone() {
+		t.Errorf("a submodule as it was checked out: %s, %v; want no work", u, err)
+	}
+	mustGit(t, sub, "config", "user.email", "test@test.com")
+	mustGit(t, sub, "config", "user.name", "Test")
+	commitFile(t, sub, "one.txt", "1\n")
+	u, err = gitops.InspectUniqueWork(ctx, clone, "")
+	if err != nil || u.Submodules["sub"].UnpushedCommits != 1 {
+		t.Errorf("a submodule with a commit of its own: %s, %v; want it to count", u, err)
 	}
 }
 
@@ -223,9 +608,9 @@ func TestRemoveClone_KeepsAcloneGitIsBusyIn(t *testing.T) {
 	}
 }
 
-// A workspace copy's bundle leans on the repo it was made from, which keeps
-// the history the copy shares with its remotes; when that repo lacks some of
-// it, the bundle holds everything instead.
+// A workspace copy's bundle leans on the default branch of the repo it was
+// made from, and holds what that lacks; when the repo names no default
+// branch, it holds everything.
 func TestRemoveClone_BundleLeansOnItsBase(t *testing.T) {
 	ctx := context.Background()
 	remote, base := remoteAndClone(t)
@@ -264,7 +649,7 @@ func TestRemoveClone_BundleLeansOnItsBase(t *testing.T) {
 		}
 	})
 
-	t.Run("base lacks some of it", func(t *testing.T) {
+	t.Run("base is behind the copy", func(t *testing.T) {
 		copyPath := newCopy(t)
 		other := filepath.Join(t.TempDir(), "other")
 		mustGit(t, base, "clone", "-q", remote, other)
@@ -272,13 +657,58 @@ func TestRemoveClone_BundleLeansOnItsBase(t *testing.T) {
 		mustGit(t, other, "push", "-q", "origin", "HEAD:main")
 		mustGit(t, copyPath, "pull", "-q", "--ff-only")
 		commitFile(t, copyPath, "agent.txt", "work\n")
+		tip := mustGit(t, copyPath, "rev-parse", "HEAD")
 
 		bundle, err := gitops.RemoveClone(ctx, copyPath, t.TempDir(), "copy", gitops.RemoveOptions{Base: base})
 		if err != nil {
 			t.Fatal(err)
 		}
-		if meta := readMeta(t, bundle); !meta.Complete {
-			t.Fatalf("meta = %+v, want a complete bundle", meta)
+		meta := readMeta(t, bundle)
+		if meta.Complete {
+			t.Error("the bundle holds history its base has")
+		}
+		restored := filepath.Join(t.TempDir(), "restored")
+		err = gitops.RestoreArchive(ctx, bundle, restored, "")
+		if err != nil {
+			t.Fatal(err)
+		}
+		head := mustGit(t, restored, "rev-parse", "HEAD")
+		if head != tip {
+			t.Errorf("HEAD = %s, want %s", head, tip)
+		}
+	})
+
+	// The branch base has checked out tracks a branch of its own, which the
+	// copy has one of by the same name.
+	t.Run("base names no default branch", func(t *testing.T) {
+		copyPath := newCopy(t)
+		commitFile(t, copyPath, "agent.txt", "work on main\n")
+		onMain := mustGit(t, copyPath, "rev-parse", "HEAD")
+		mustGit(t, copyPath, "switch", "-q", "-c", "feature", "origin/main")
+		commitFile(t, copyPath, "feature.txt", "work\n")
+		_, unnamed := remoteAndClone(t)
+		mustGit(t, unnamed, "remote", "set-url", "origin", remote)
+		mustGit(t, unnamed, "fetch", "-q", "origin")
+		mustGit(t, unnamed, "reset", "-q", "--hard", "origin/main")
+		mustGit(t, unnamed, "remote", "set-head", "origin", "--delete")
+		mustGit(t, unnamed, "switch", "-q", "-c", "topic", "--track", "main")
+
+		bundle, err := gitops.RemoveClone(ctx, copyPath, t.TempDir(), "copy", gitops.RemoveOptions{Base: unnamed})
+		if err != nil {
+			t.Fatal(err)
+		}
+		meta := readMeta(t, bundle)
+		if !meta.Complete {
+			t.Errorf("meta = %+v, want a complete bundle", meta)
+		}
+		restored := filepath.Join(t.TempDir(), "restored")
+		err = gitops.RestoreArchive(ctx, bundle, restored, "")
+		if err != nil {
+			t.Fatal(err)
+		}
+		got := mustGit(t, restored, "rev-parse", "main")
+		if got != onMain {
+			t.Errorf("main = %s, want its unpushed commit %s", got, onMain)
 		}
 	})
 }
@@ -404,8 +834,13 @@ func TestRemoveWorktree_KeepsBranchAndArchivesWorkingTree(t *testing.T) {
 		t.Errorf("restored worktree file = %q", got)
 	}
 
-	// Its branch commit is in no remote, only in the repository it was a
-	// worktree of, which the archive records as its base.
+	// Its branch commit is in no remote, and in the repository it was a
+	// worktree of, the archive's base, only until the branch goes.
+	for _, ref := range append(strings.Split(refs, "\n"), "refs/heads/agents/app/agent-1") {
+		mustGit(t, source, "update-ref", "-d", ref)
+	}
+	mustGit(t, source, "reflog", "expire", "--expire=now", "--all")
+	mustGit(t, source, "gc", "-q", "--prune=now")
 	restored := filepath.Join(t.TempDir(), "restored")
 	if err := gitops.RestoreArchive(ctx, bundle, restored, ""); err != nil {
 		t.Fatalf("restoring the worktree's archive: %v", err)
@@ -440,7 +875,7 @@ func TestRemoveClone_ArchivesSubmoduleWork(t *testing.T) {
 	mustGit(t, sub, "-c", "user.email=t@t", "-c", "user.name=t", "commit", "-q", "--allow-empty", "-m", "unpushed")
 	writeFile(t, filepath.Join(sub, "wip.txt"), []byte("wip\n"))
 
-	work, err := gitops.InspectUniqueWork(ctx, clone)
+	work, err := gitops.InspectUniqueWork(ctx, clone, "")
 	if err != nil {
 		t.Fatal(err)
 	}

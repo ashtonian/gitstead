@@ -5,6 +5,7 @@ import (
 	"context"
 	"fmt"
 	"maps"
+	"os"
 	"path/filepath"
 	"slices"
 	"strconv"
@@ -17,7 +18,7 @@ type UniqueWork struct {
 	Changed         int // tracked files with staged or unstaged changes
 	Untracked       int // untracked files; ignored files don't count
 	Stashes         int // stash entries
-	UnpushedCommits int // commits on local branches or HEAD that no remote-tracking ref reaches
+	UnpushedCommits int // commits on local branches or HEAD that aren't pushed
 	DetachedCommits int // commits reachable only from a detached HEAD
 	// OtherRefCommits counts commits that only tags or other refs of the
 	// repository's own reach: no branch, HEAD, stash or remote does.
@@ -27,6 +28,22 @@ type UniqueWork struct {
 	// submodule that has some. A submodule's repository goes with the copy
 	// that checked it out, so all of it is lost.
 	Submodules map[string]UniqueWork
+}
+
+// notWork are refs that hold no work of their own: what remotes have, and
+// gitstead's backups of work counted where it is. Stashes are counted apart.
+var notWork = []string{"refs/remotes/*", "refs/stash", "refs/gitstead/*", "refs/prefetch/*"}
+
+// LocalWork returns the rev-list arguments for all a clone's commits that
+// could be work: what HEAD, its branches, tags and any other ref but notWork
+// reach.
+func LocalWork() []string {
+	revs := make([]string, 0, len(notWork)+1)
+	for _, ref := range notWork {
+		revs = append(revs, "--exclude="+ref)
+	}
+	revs = append(revs, "--all")
+	return revs
 }
 
 // LostWithClone reports whether deleting a whole clone would lose work.
@@ -71,14 +88,22 @@ func (u UniqueWork) String() string {
 	if len(parts) == 0 {
 		return "no unique work"
 	}
-	return strings.Join(parts, ", ")
+	work := strings.Join(parts, ", ")
+	return work
 }
 
 // InspectUniqueWork reports the unique work in the repository at repoPath and
-// in its checked-out submodules. Any git failure is returned as an error: a
-// caller deciding whether to delete must treat "could not tell" as unsafe.
-func InspectUniqueWork(ctx context.Context, repoPath string) (UniqueWork, error) {
-	u, err := inspectRepo(ctx, repoPath)
+// in its checked-out submodules. keeper is the repository it was made from,
+// which keeps its own branches, or "" (see Keeper). Any git failure is
+// returned as an error: a caller deciding whether to delete must treat "could
+// not tell" as unsafe.
+func InspectUniqueWork(ctx context.Context, repoPath, keeper string) (UniqueWork, error) {
+	safe, err := pushed(ctx, repoPath, keeper)
+	if err != nil {
+		err = fmt.Errorf("looking for what is pushed from %s: %w", repoPath, err)
+		return UniqueWork{}, err
+	}
+	u, err := inspectRepo(ctx, repoPath, safe)
 	if err != nil {
 		return u, err
 	}
@@ -87,9 +112,11 @@ func InspectUniqueWork(ctx context.Context, repoPath string) (UniqueWork, error)
 		return u, err
 	}
 	for _, sub := range subs {
-		w, err := inspectRepo(ctx, filepath.Join(repoPath, sub))
+		// Git named its remote, and it is seldom given another.
+		w, err := inspectRepo(ctx, filepath.Join(repoPath, sub), elsewhere{remotes: "--remotes"})
 		if err != nil {
-			return u, fmt.Errorf("submodule %s: %w", sub, err)
+			err = fmt.Errorf("submodule %s: %w", sub, err)
+			return u, err
 		}
 		if w.LostWithClone() {
 			if u.Submodules == nil {
@@ -104,7 +131,8 @@ func InspectUniqueWork(ctx context.Context, repoPath string) (UniqueWork, error)
 // Submodules lists the paths of the repository's checked-out submodules,
 // nested ones included, relative to it.
 func Submodules(ctx context.Context, repoPath string) ([]string, error) {
-	return submodulePaths(ctx, repoPath, true)
+	paths, err := submodulePaths(ctx, repoPath, true)
+	return paths, err
 }
 
 // submodulePaths lists the repository's checked-out submodules, relative to
@@ -119,9 +147,11 @@ func submodulePaths(ctx context.Context, repoPath string, recursive bool) ([]str
 	}
 	// foreach visits only checked-out submodules; NUL-separated paths survive
 	// spaces and newlines.
-	out, err := GitOutput(ctx, repoPath, append(args, `printf '%s\0' "$displaypath"`)...)
+	args = append(args, `printf '%s\0' "$displaypath"`)
+	out, err := GitOutput(ctx, repoPath, args...)
 	if err != nil {
-		return nil, fmt.Errorf("listing submodules of %s: %w", repoPath, err)
+		err = fmt.Errorf("listing submodules of %s: %w", repoPath, err)
+		return nil, err
 	}
 	var paths []string
 	for _, p := range strings.Split(string(out), "\x00") {
@@ -132,54 +162,208 @@ func submodulePaths(ctx context.Context, repoPath string, recursive bool) ([]str
 	return paths, nil
 }
 
-// inspectRepo reports the unique work of one repository, not its
-// submodules.
-func inspectRepo(ctx context.Context, repoPath string) (UniqueWork, error) {
+// elsewhere is what of a repository's history is safe outside it.
+type elsewhere struct {
+	remotes string   // the rev-list option for the remotes whose branches keep it
+	commits []string // more commits, each with its ancestors
+}
+
+// revList runs rev-list with revs in the repository at repoPath, leaving out
+// what e and without name. e's commits go on stdin: there can be more than a
+// command line holds.
+func (e elsewhere) revList(ctx context.Context, repoPath string, revs, without []string) (string, error) {
+	var left strings.Builder
+	for _, commit := range e.commits {
+		left.WriteString("^" + commit + "\n")
+	}
+	args := append([]string{"rev-list"}, revs...)
+	args = append(args, "--stdin", "--not", e.remotes)
+	args = append(args, without...)
+	out, err := gitWithStdin(ctx, repoPath, nil, []byte(left.String()), args...)
+	return out, err
+}
+
+// count counts what revList lists.
+func (e elsewhere) count(ctx context.Context, repoPath string, revs, without []string) (int, error) {
+	revs = append([]string{"--count"}, revs...)
+	out, err := e.revList(ctx, repoPath, revs, without)
+	if err != nil {
+		return 0, err
+	}
+	n, err := strconv.Atoi(out)
+	if err != nil {
+		command := strings.Join(revs, " ")
+		err = fmt.Errorf("git rev-list %s: unexpected output %q", command, out)
+		return 0, err
+	}
+	return n, nil
+}
+
+// pushed returns what of the repository at repoPath is safe elsewhere: what is
+// on a branch of origin, as FetchPushed
+// and RefreshFromSource last saw it, or of keeper, the repo a workspace clone
+// was made from (see keptBy). A branch on any other remote, such as a fork an
+// agent added, doesn't count: nothing says when it is deleted there, and the
+// remote can be anything, the clone itself included.
+func pushed(ctx context.Context, repoPath, keeper string) (elsewhere, error) {
+	kept, err := keptBy(ctx, keeper, repoPath)
+	if err != nil {
+		return elsewhere{}, err
+	}
+	safe := elsewhere{remotes: "--remotes=origin", commits: kept}
+	return safe, nil
+}
+
+// keptBy returns the commits SourceRemote's branches name in the workspace
+// clone at repoPath that keeper, the repo it was made from, still has on a
+// branch: those the clone started with, pushed there or fetched. None when keeper isn't
+// there or isn't whole without the clone (see survives). What keeper has of
+// the clone's besides isn't looked for, since having a commit doesn't mean
+// having all of it: one fetched from the clone comes without its LFS objects,
+// and without its history or files where keeper is shallow or partial.
+func keptBy(ctx context.Context, keeper, repoPath string) ([]string, error) {
+	if keeper == "" || !HasGitDir(keeper) {
+		return nil, nil
+	}
+	deleted := []string{repoPath, ResolveGitDirs(ctx, repoPath).CommonDir}
+	if !survives(ctx, keeper, deleted) {
+		return nil, nil
+	}
+	// Seldom has keeper anything that origin doesn't.
+	beyond, err := Git(ctx, repoPath, "rev-list", "--max-count=1", "--remotes="+SourceRemote, "--not", "--remotes=origin")
+	if err != nil || beyond == "" {
+		return nil, err
+	}
+	out, err := Git(ctx, repoPath, "for-each-ref", "--format=%(objectname)", "refs/remotes/"+SourceRemote)
+	if err != nil {
+		return nil, err
+	}
+	named := strings.Fields(out)
+	slices.Sort(named)
+	named = slices.Compact(named)
+	kept, err := onBranches(ctx, keeper, named)
+	if err != nil {
+		err = fmt.Errorf("looking in %s for what %s has from it: %w", keeper, repoPath, err)
+		return nil, err
+	}
+	return kept, nil
+}
+
+// onBranches returns those of commits that a local branch of the repository at
+// repoPath reaches.
+func onBranches(ctx context.Context, repoPath string, commits []string) ([]string, error) {
+	noFetch := []string{"GIT_NO_LAZY_FETCH=1"}
+	input := []byte(strings.Join(commits, "\n") + "\n")
+	out, err := gitWithStdin(ctx, repoPath, noFetch, input, "cat-file", "--batch-check=%(objectname) %(objecttype)")
+	if err != nil {
+		return nil, err
+	}
+	var present []string
+	for _, line := range strings.Split(out, "\n") {
+		commit, found := strings.CutSuffix(line, " commit")
+		if found {
+			present = append(present, commit)
+		}
+	}
+	if len(present) == 0 {
+		return nil, nil
+	}
+	input = []byte(strings.Join(present, "\n") + "\n")
+	out, err = gitWithStdin(ctx, repoPath, noFetch, input, "rev-list", "--stdin", "--not", "--branches")
+	if err != nil {
+		return nil, err
+	}
+	unreached := make(map[string]bool)
+	for _, commit := range strings.Fields(out) {
+		unreached[commit] = true
+	}
+	reached := slices.DeleteFunc(present, func(commit string) bool { return unreached[commit] })
+	return reached, nil
+}
+
+// stashes returns the commits of the stash entries of the repository at
+// repoPath, latest first. The latest is refs/stash itself, which the log the
+// others are in may not list, as after 'git reflog expire'.
+func stashes(ctx context.Context, repoPath string) ([]string, error) {
+	exists, err := hasRef(ctx, repoPath, "refs/stash")
+	if err != nil {
+		return nil, err
+	}
+	if !exists {
+		if fileHasContent(filepath.Join(ResolveGitDirs(ctx, repoPath).CommonDir, "logs", "refs", "stash")) {
+			err = fmt.Errorf("%s has stashes git can't list: refs/stash is damaged", repoPath)
+			return nil, err
+		}
+		return nil, nil
+	}
+	latest, err := Git(ctx, repoPath, "rev-parse", "--verify", "refs/stash")
+	if err != nil {
+		err = fmt.Errorf("reading refs/stash of %s: %w", repoPath, err)
+		return nil, err
+	}
+	logged, err := Git(ctx, repoPath, "rev-list", "--walk-reflogs", "refs/stash")
+	if err != nil {
+		err = fmt.Errorf("listing stashes of %s: %w", repoPath, err)
+		return nil, err
+	}
+	entries := strings.Fields(logged)
+	if !slices.Contains(entries, latest) {
+		entries = append([]string{latest}, entries...)
+	}
+	return entries, nil
+}
+
+// inspectRepo reports the unique work of one repository, not its submodules;
+// safe are the rev-list arguments for the commits that are safe elsewhere.
+func inspectRepo(ctx context.Context, repoPath string, safe elsewhere) (UniqueWork, error) {
 	var u UniqueWork
 
 	status, err := GitOutput(ctx, repoPath, "status", "--porcelain=v1", "-z", "--untracked-files=all")
 	if err != nil {
-		return u, fmt.Errorf("reading status of %s: %w", repoPath, err)
+		err = fmt.Errorf("reading status of %s: %w", repoPath, err)
+		return u, err
 	}
 	u.Changed, u.Untracked = countStatus(status)
 
-	if GitExitCode(ctx, repoPath, "rev-parse", "--verify", "-q", "refs/stash") == 0 {
-		out, err := Git(ctx, repoPath, "rev-list", "--walk-reflogs", "refs/stash")
-		if err != nil {
-			return u, fmt.Errorf("listing stashes of %s: %w", repoPath, err)
-		}
-		u.Stashes = countLines(out)
-	}
-
-	hasHead := GitExitCode(ctx, repoPath, "rev-parse", "--verify", "-q", "HEAD") == 0
-	unpushed := []string{"rev-list", "--count", "--branches"}
-	if hasHead {
-		unpushed = append(unpushed, "HEAD")
-	}
-	if u.UnpushedCommits, err = gitCount(ctx, repoPath, append(unpushed, "--not", "--remotes")...); err != nil {
+	stashed, err := stashes(ctx, repoPath)
+	if err != nil {
 		return u, err
 	}
-	// gitstead's own refs hold backups of work counted here already, and
-	// refs/prefetch holds copies of remote branches.
-	others := []string{"rev-list", "--count"}
-	for _, ref := range []string{"refs/heads/*", "refs/remotes/*", "refs/stash", "refs/gitstead/*", "refs/prefetch/*"} {
-		others = append(others, "--exclude="+ref)
+	u.Stashes = len(stashed)
+
+	hasHead, err := hasRef(ctx, repoPath, "HEAD")
+	if err != nil {
+		return u, err
 	}
-	others = append(others, "--all", "--not", "--branches", "--remotes")
+	var head []string
 	if hasHead {
-		others = append(others, "HEAD")
+		head = []string{"HEAD"}
 	}
-	if u.OtherRefCommits, err = gitCount(ctx, repoPath, others...); err != nil {
+	checkedOut := append([]string{"--branches"}, head...)
+	u.UnpushedCommits, err = safe.count(ctx, repoPath, checkedOut, nil)
+	if err != nil {
+		return u, err
+	}
+	u.OtherRefCommits, err = safe.count(ctx, repoPath, LocalWork(), checkedOut)
+	if err != nil {
 		return u, err
 	}
 	if hasHead && GitExitCode(ctx, repoPath, "symbolic-ref", "-q", "HEAD") != 0 {
-		if u.DetachedCommits, err = gitCount(ctx, repoPath, "rev-list", "--count", "HEAD", "--not", "--branches", "--remotes"); err != nil {
+		u.DetachedCommits, err = safe.count(ctx, repoPath, head, []string{"--branches"})
+		if err != nil {
 			return u, err
 		}
 	}
 
 	u.InProgress = operationInProgress(ResolveGitDirs(ctx, repoPath).GitDir)
 	return u, nil
+}
+
+// fileHasContent reports whether the file at path exists and isn't empty.
+func fileHasContent(path string) bool {
+	info, err := os.Stat(path)
+	found := err == nil && info.Size() > 0
+	return found
 }
 
 // countStatus counts changed and untracked entries in `git status
@@ -202,23 +386,4 @@ func countStatus(out []byte) (changed, untracked int) {
 		}
 	}
 	return changed, untracked
-}
-
-func gitCount(ctx context.Context, repoPath string, args ...string) (int, error) {
-	out, err := Git(ctx, repoPath, args...)
-	if err != nil {
-		return 0, err
-	}
-	n, err := strconv.Atoi(out)
-	if err != nil {
-		return 0, fmt.Errorf("git %s: unexpected output %q", strings.Join(args, " "), out)
-	}
-	return n, nil
-}
-
-func countLines(s string) int {
-	if s == "" {
-		return 0
-	}
-	return strings.Count(s, "\n") + 1
 }

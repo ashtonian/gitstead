@@ -2434,11 +2434,30 @@ A replica is free for a claim when no run or claim holds it (`Holders`: whole,
 or any profile's run sharing it), it isn't being
 retired, and it is vacant (`workspace.Vacant`): every copy is on disk, a full
 inspection finds nothing removing it would lose (`UniqueWorkOf`), and no
-commit only its agent branch reaches (`gitops.CommitsOnlyOn`: what no other
-branch, remote-tracking branch, tag or stash reaches), which resetting the
-branch would orphan -- under worktree isolation removal keeps the branch, so
-`UniqueWorkOf` doesn't count those. `workspace.Pick` takes, for
-a run's holder or a claim's, the first free replica in name order, else the
+commit only its agent branch reaches (`gitops.CommitsOnlyOn`: what isn't pushed
+and no other branch or tag reaches), which resetting the branch
+would orphan -- under worktree isolation removal keeps the branch, so
+`UniqueWorkOf` doesn't count those. Pushed, here and wherever gitstead asks what
+deleting a copy or a repo would lose, means on a branch of `origin` or of the
+repo a clone was made from (its `gitstead` remote). A claim, `ws release` and
+`ws prune` bring origin's up to date (`gitops.FetchPushed`,
+`RefreshFromSource`), with the remote `base_ref` names a branch of, if any; a
+branch on any other remote can be long gone, or the remote the clone itself, so
+it doesn't count and isn't fetched. Of the repo a clone was made from, what
+counts is the `gitstead/<branch>` commits the clone already has, from when it
+was made, a push or a fetch of its own, that a branch of that repo still reaches
+(`gitops.keptBy`). gitstead doesn't fetch its branches to find more: it can have taken a commit from the
+clone without its LFS objects, or without history or files where it is shallow
+or partial. It counts only while it is there and stays whole without the copy
+(`gitops.Keeper`): a tracked clone adopted as a copy is its own source, and its
+archive doesn't lean on it, and one that borrows the copy's objects
+(`git clone --reference`) loses them with it. In a submodule a
+branch on any of its remotes counts, as it was last fetched. Commits whose work
+the copy's base (`Spec.Base`) already has don't count either (`gitops.Landed`,
+below).
+`workspace.Pick` takes, for
+a run's holder or a claim's, the first free replica in name order -- one that
+holds nothing before one that is vacant because its work landed -- else the
 first name among `agent_name` 1..`max_agents` with no replica, recorded or
 being made; for each it takes the lease first and, for an existing replica,
 inspects it again under the lease, so concurrent claims never share a replica
@@ -2446,17 +2465,67 @@ and work begun without a lease still counts. Neither: a `NoneFreeError`
 naming the replicas running, claimed for subagents and holding unfinished
 work. A replica with unique work and no holder is never handed on.
 
+`gitops.Landed` takes the commits a clone's branches, tags, other refs and
+HEAD name that aren't pushed (a worktree's HEAD, or its agent branch: the repo
+keeps the rest) nor on the base when that is a remote's branch, and asks of each whether its work is
+on the base: whether some commit on the base's first-parent line since the
+two forked stays as it is when the named commit is merged into it (`git
+merge-tree --write-tree`, git 2.38). That holds for a squash, a rebase, a
+cherry-pick and a merge commit, whatever landed before or after. Each named
+commit is asked about though another is built on it, so a branch or tag left
+on work that later commits took out again holds the copy. What was taken out
+before the merge and no ref names doesn't: it is in the archive of the
+branch's commits. Commits that still have
+the fork's version of any file the branch changes are ruled out first, from
+one walk of the history. One branch left with none settles it, so each is
+asked that before any is merged. The rest are tried oldest first from the
+branch's last author date, then the earlier ones, at most 100 for a branch:
+one that landed costs about one merge, and that bounds one that didn't. Merges
+write to a temporary object directory, never to the repository, and every
+merge driver, git's `union` included, is replaced by one that conflicts: a driver may keep one side or both, so a merge it leaves unchanged
+proves nothing, and it is a command. Conflicts, a branch whose changes
+cancel out, unrelated histories, a file name with a line break and errors all
+count as not landed. A submodule's unpushed commits always hold its copy.
+
+Landed commits are archived before anything drops them: removing a clone
+archives all `UniqueWorkOf` counts, landed or not, and `gitops.StartAfresh`
+archives the commits only the agent's branch and HEAD have before it resets
+the branch, failing, with the copy as it was, when it can't. A worktree that
+is removed leaves its branch, and so its commits, in the repo. Every bundle
+leans on `origin`'s default branch in the repo the copy was made from and
+nothing else of it: its other remote-tracking branches go when the remote's
+do, and an agent's branch is started afresh. One whose repo records no default
+branch (`origin/HEAD`), shares none of it with the copy, or wouldn't outlive the
+copy, holds all of the history. A shallow repository's archive records the
+commits its history stops at (`shallow`), which a restored repository needs
+before git fetches the bundle into it.
+
 A new replica's copies are made by the workspace plan with `Scope.Grow`
 naming it, applying only that agent's safe actions. They can come with the
 name's last agent's branch (a worktree's local branch, or a clone tracking
-origin's): a new replica that isn't vacant is kept, recorded, holding that
-work, the claim given up and `Pick` run again, which passes it over; each
-pass makes one more replica, so `max_agents` bounds them. A vacant replica,
-new or reused, is fetched as `ws fetch` fetches and each copy put back on its
-agent's branch at its base (`git switch --no-track --force-create <branch>
-<base>`, then `git branch --unset-upstream` when it has one, then its
-submodules), which orphans nothing since it is vacant; its copies' recorded
-`pr` and `published` are cleared. On failure the lease or claim is given up.
+origin's). The replica, new or reused, is fetched, then
+asked again whether it is vacant: the fetch drops remote branches deleted
+since the last one, which may be all that showed its commits were pushed. `ws
+release` and `ws prune` fetch what they may remove for the same reason, and
+keep what they can't fetch. One that isn't vacant is kept, recorded, holding
+that work, the claim given up and `Pick` run again, which passes it over, so
+the replicas there are and `max_agents` bound the passes. When only replicas
+holding work are left, those only commits hold are fetched, within 30 s
+altogether, and all are asked once more, from the state file as it is by then,
+before the claim refuses: their work may have landed after their last fetch. A
+vacant one has each copy put back on its
+agent's branch at its base (its landed commits archived and catalogued, `git
+switch --no-track --force-create <branch> <base>`, then `git branch
+--unset-upstream` when it has one, then its submodules); its copies' recorded
+`pr` and `published` are cleared. A replica that can't be readied for a reason
+of its own, such as git being busy in it (its index, HEAD or branch is locked,
+the branch is checked out elsewhere, a rebase is under way), is passed over,
+saying why, and the claim goes on to the next. The claim fails, its lease or
+claim given up, when the repo can't be fetched or the state lock taken, which
+every replica needs, when the submodules its base records can't be checked out,
+which would leave each replica tried with changes holding it, and when the
+replica it couldn't ready is one it just made. Each repo's fetch and each
+clone's has `sync.timeout_per_repo`.
 Only declared workspaces grow; one made from flags has the replicas it has.
 
 `ws claim` takes a claim for a subagent of a running agent: `--for
@@ -2633,7 +2702,7 @@ recorded as the copy's `pr`.
    starts. Held by a run: with `--stop`, `agent.Stop` it and take the lease;
    otherwise keep every copy.
 2. Per copy, `RemoveCopy`: `gitops.InspectUniqueWork` (working tree, index,
-   untracked files, stashes, commits no remote has, detached commits, an
+   untracked files, stashes, unpushed commits, detached commits, an
    operation in progress, and each checked-out submodule from `git submodule
    status --recursive`); if anything would be lost, archive it (a verified
    bundle, one per submodule with work, the clone's `lfs/objects` hardlinked
@@ -2663,9 +2732,10 @@ made again.
   verified git bundle in `backup.archive_dir` before the copy is removed;
   `--force` discards it instead. A copy that can't be inspected, archived or
   removed stays on disk and in state. **`ws prune`** removes only copies a full
-  inspection finds free of unique work: of a replica the workspace always
+  inspection finds free of unique work, landed commits aside (see
+  [Claims](#claims)): of a replica the workspace always
   has, one level with an upstream; of one made past `agents`, one with no
-  commit only its agent branch has. **`ws pull --backup-first`** (default
+  other commit only its agent branch has. **`ws pull --backup-first`** (default
   on) snapshots dirty copies first, and `ws pull` leaves a copy it can't
   fast-forward or rebase cleanly as it was (see [Pull](#pull)).
 - A tracked repo with workspace copies, or with linked worktrees, is never

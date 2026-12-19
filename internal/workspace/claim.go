@@ -4,7 +4,9 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
+	"time"
 
 	agents "github.com/ashtonian/gitstead/internal/agent"
 	"github.com/ashtonian/gitstead/internal/gitops"
@@ -15,14 +17,18 @@ import (
 // room to make another.
 var ErrNoneFree = errors.New("no replica is free")
 
+// errHolding reports a replica that holds an agent's work.
+var errHolding = errors.New("the replica holds work")
+
 // NoneFreeError says why a claim found no replica: what each one is doing.
 type NoneFreeError struct {
 	Workspace string
 	Max       int
 	// Running, Claimed and Unfinished name the replicas runs hold, that
 	// subagents' claims hold, and that hold unique work no one is running
-	// in: someone's to resume, publish or retire.
-	Running, Claimed, Unfinished []string
+	// in: someone's to resume, publish or retire. Unready names those the
+	// claim couldn't ready, and why each is said when it passes one over.
+	Running, Claimed, Unfinished, Unready []string
 }
 
 func (e *NoneFreeError) Error() string {
@@ -35,10 +41,36 @@ func (e *NoneFreeError) Error() string {
 	add("running", e.Running)
 	add("claimed for subagents", e.Claimed)
 	add("holding unfinished work", e.Unfinished)
-	return fmt.Sprintf("%s: all %d replicas max_agents allows are in use: %s", e.Workspace, e.Max, strings.Join(parts, "; "))
+	add("not ready to start afresh", e.Unready)
+	uses := strings.Join(parts, "; ")
+	msg := fmt.Sprintf("%s: all %d replicas max_agents allows are in use: %s", e.Workspace, e.Max, uses)
+	return msg
 }
 
 func (e *NoneFreeError) Unwrap() error { return ErrNoneFree }
+
+// addHeld notes agent's replica, whose lease is at path, under what holds
+// it, and reports whether anything does.
+func (e *NoneFreeError) addHeld(agent, path string) bool {
+	held := agents.Holders(path)
+	switch {
+	case len(held) == 0:
+		return false
+	case held[0].Claim():
+		e.Claimed = append(e.Claimed, agent)
+	default:
+		e.Running = append(e.Running, agent)
+	}
+	return true
+}
+
+// addTaken notes agent's replica, whose lease at path another run or claim
+// took first, though it may have let go since.
+func (e *NoneFreeError) addTaken(agent, path string) {
+	if !e.addHeld(agent, path) {
+		e.Running = append(e.Running, agent)
+	}
+}
 
 // Picked is the replica a claim took.
 type Picked struct {
@@ -67,7 +99,12 @@ func (p *Picked) Release() {
 // profile's run sharing it -- that isn't being retired and that is vacant
 // (see Vacant), else the first name spec can
 // claim that has no replica yet. It returns a *NoneFreeError when there is
-// neither. ws is the workspace as recorded, stateDir where leases are.
+// neither. ws is the workspace as recorded, stateDir where leases are, and
+// unready names the replicas this claim took before and couldn't ready.
+//
+// A replica with nothing of its own comes before one that is vacant because
+// its work has landed: telling that takes merges, which a claim with a
+// plainly free replica needn't wait for.
 //
 // A replica holding work and no one in it is passed over, never handed on:
 // it is its last agent's to resume by name, publish or retire. Each lease
@@ -77,43 +114,65 @@ func (p *Picked) Release() {
 // repo); the claimer checks the replica it makes with Vacant too. What Pick
 // takes it holds whole, whatever runs_per_replica says: it starts the
 // replica afresh.
-func Pick(ctx context.Context, spec *Spec, ws *state.WorkspaceState, stateDir string, holder agents.Holder) (*Picked, error) {
+func Pick(ctx context.Context, spec *Spec, ws *state.WorkspaceState, stateDir string, holder agents.Holder, unready []string) (*Picked, error) {
 	none := &NoneFreeError{Workspace: spec.Name, Max: len(spec.Claimable)}
+	var holding []Replica
 	for _, r := range spec.Replicas {
 		path := agents.LeasePath(stateDir, spec.Name, r.Agent)
-		held := agents.Holders(path)
+		if none.addHeld(r.Agent, path) {
+			continue
+		}
+		if retiring(ws, r.Agent) {
+			none.Unfinished = append(none.Unfinished, r.Agent)
+			continue
+		}
+		if slices.Contains(unready, r.Agent) {
+			none.Unready = append(none.Unready, r.Agent)
+			continue
+		}
+		picked, err := takeIf(ctx, spec.untouched, r, path, holder)
 		switch {
-		case len(held) > 0 && held[0].Claim():
-			none.Claimed = append(none.Claimed, r.Agent)
+		case errors.Is(err, errHolding):
+			holding = append(holding, r)
+		case errors.Is(err, agents.ErrRunEnded):
+			return nil, err
+		case err != nil:
+			none.addTaken(r.Agent, path)
+		default:
+			return picked, nil
+		}
+	}
+	for _, r := range holding {
+		path := agents.LeasePath(stateDir, spec.Name, r.Agent)
+		// Telling takes time, in which another run or claim may have taken it.
+		if none.addHeld(r.Agent, path) {
 			continue
-		case len(held) > 0:
-			none.Running = append(none.Running, r.Agent)
-			continue
-		case retiring(ws, r.Agent):
+		}
+		picked, err := takeIf(ctx, spec.vacant, r, path, holder)
+		switch {
+		case errors.Is(err, errHolding):
 			none.Unfinished = append(none.Unfinished, r.Agent)
-			continue
+		case errors.Is(err, agents.ErrRunEnded):
+			return nil, err
+		case err != nil:
+			none.addTaken(r.Agent, path)
+		default:
+			return picked, nil
 		}
-		if !vacant(ctx, spec.Isolation, r) {
-			none.Unfinished = append(none.Unfinished, r.Agent)
-			continue
-		}
-		picked, err := take(path, r.Agent, holder)
-		if err != nil {
-			none.Running = append(none.Running, r.Agent)
-			continue
-		}
-		if !vacant(ctx, spec.Isolation, r) {
-			picked.Release()
-			none.Unfinished = append(none.Unfinished, r.Agent)
-			continue
-		}
-		return picked, nil
+	}
+	// Interrupted, the checks above fail and say nothing of the replicas.
+	interrupted := ctx.Err()
+	if interrupted != nil {
+		return nil, interrupted
 	}
 	for _, name := range spec.Claimable {
 		if spec.Replica(name) != nil || ws.Replica(name) != nil {
 			continue
 		}
 		picked, err := take(agents.LeasePath(stateDir, spec.Name, name), name, holder)
+		if errors.Is(err, agents.ErrRunEnded) {
+			return nil, err
+		}
 		if err != nil {
 			// Another claim is making it.
 			none.Running = append(none.Running, name)
@@ -123,6 +182,26 @@ func Pick(ctx context.Context, spec *Spec, ws *state.WorkspaceState, stateDir st
 		return picked, nil
 	}
 	return nil, none
+}
+
+// takeIf takes replica r, whose lease is at path, for holder when free says
+// it holds nothing, asked again under the lease; errHolding when it does, or
+// when that can't be told.
+func takeIf(ctx context.Context, free func(context.Context, Replica) (bool, error), r Replica, path string, holder agents.Holder) (*Picked, error) {
+	isFree, err := free(ctx, r)
+	if err != nil || !isFree {
+		return nil, errHolding
+	}
+	picked, err := take(path, r.Agent, holder)
+	if err != nil {
+		return nil, err
+	}
+	isFree, err = free(ctx, r)
+	if err != nil || !isFree {
+		picked.Release()
+		return nil, errHolding
+	}
+	return picked, nil
 }
 
 // take takes the lease at path for holder: a run's, which it keeps, or a
@@ -149,56 +228,109 @@ func retiring(ws *state.WorkspaceState, agent string) bool {
 	return r != nil && !r.Retiring.IsZero()
 }
 
-// vacant reports whether every copy of r is there and holds nothing of an
-// agent's: nothing removing it would lose, and no commit only its agent
+// untouched reports whether every copy of r is there and holds nothing of
+// an agent's: nothing removing it would lose, and no commit only its agent
 // branch reaches, which starting it afresh would orphan -- under worktree
 // isolation the branch lives on in the repo, so removal alone doesn't count
-// it. Anything that can't be told counts as held.
-func vacant(ctx context.Context, isolation string, r Replica) bool {
+// it.
+func (s *Spec) untouched(ctx context.Context, r Replica) (bool, error) {
 	for _, c := range r.Copies {
 		if !gitops.HasGitDir(c.Path) {
-			return false
+			return false, nil
 		}
-		_, lost, err := UniqueWorkOf(ctx, isolation, c)
+		_, lost, err := UniqueWorkOf(ctx, s.Isolation, c)
 		if err != nil || lost {
-			return false
+			return false, err
 		}
-		only, err := gitops.CommitsOnlyOn(ctx, c.Path, c.Branch)
+		only, err := gitops.CommitsOnlyOn(ctx, c.Path, KeeperOf(ctx, c), c.Branch)
 		if err != nil || only > 0 {
-			return false
+			return false, err
 		}
 	}
-	return true
+	return true, nil
 }
 
-// Vacant reports whether replica agent of spec holds nothing of an agent's,
-// so starting it afresh or removing it loses and hides nothing.
-func Vacant(ctx context.Context, spec *Spec, agent string) bool {
+// vacant is untouched, but for commits whose work each copy's base has.
+func (s *Spec) vacant(ctx context.Context, r Replica) (bool, error) {
+	for _, c := range r.Copies {
+		if !gitops.HasGitDir(c.Path) {
+			return false, nil
+		}
+		l := Located{Workspace: s.Name, Agent: r.Agent, Copy: c}
+		_, lost, err := s.UnfinishedWork(ctx, l)
+		if err != nil || lost {
+			return false, err
+		}
+		only, err := s.UnfinishedOnBranch(ctx, l)
+		if err != nil || only > 0 {
+			return false, err
+		}
+	}
+	return true, nil
+}
+
+// Vacant reports whether replica agent of spec holds nothing an agent still
+// has to finish: no work of its own but commits whose work has landed in its
+// base, merged there by squash or rebase. It goes by what the last fetch saw
+// of the remotes: before starting the replica afresh or removing it, fetch.
+func Vacant(ctx context.Context, spec *Spec, agent string) (bool, error) {
 	r := spec.Replica(agent)
-	return r != nil && vacant(ctx, spec.Isolation, *r)
+	if r == nil {
+		return false, nil
+	}
+	vacant, err := spec.vacant(ctx, *r)
+	if err != nil {
+		err = fmt.Errorf("telling whether %s/%s holds work: %w", spec.Name, agent, err)
+		return false, err
+	}
+	return vacant, nil
 }
 
 // StartAfresh puts each copy of agent's replica, which is vacant, back on
 // the agent's own branch at its base with no upstream, as a new copy
-// starts: what a replica handed to a new run or subagent gets. Fetching,
-// and forgetting the pull request the last agent published, are the
-// caller's.
-func (s *Spec) StartAfresh(ctx context.Context, agent string) error {
+// starts: what a replica handed to a new run or subagent gets. Commits that
+// leaves on no branch, landed ones, are archived in archiveDir first; it
+// returns their archives' catalog entries, for the caller to record even
+// when it fails. Fetching, and forgetting the pull request the last agent
+// published, are the caller's. ws is the workspace as recorded.
+func (s *Spec) StartAfresh(ctx context.Context, ws *state.WorkspaceState, agent, archiveDir string) ([]state.ArchiveEntry, error) {
 	r := s.Replica(agent)
 	if r == nil {
-		return fmt.Errorf("%s has no replica %s", s.Name, agent)
+		err := fmt.Errorf("%s has no replica %s", s.Name, agent)
+		return nil, err
 	}
+	var entries []state.ArchiveEntry
 	var errs []error
 	for _, c := range r.Copies {
-		t := Located{Workspace: s.Name, Agent: agent, Copy: c}
-		base := s.Base(ctx, t)
+		l := Located{Workspace: s.Name, Agent: agent, Copy: c}
+		base := s.Base(ctx, l)
 		if base == "" {
-			errs = append(errs, fmt.Errorf("%s: its repo names no default branch to start from", t.Label(s)))
+			errs = append(errs, fmt.Errorf("%s: its repo names no default branch to start from", l.Label(s)))
 			continue
 		}
-		if err := gitops.StartAfresh(ctx, c.Path, c.Branch, base); err != nil {
-			errs = append(errs, fmt.Errorf("%s: %w", t.Label(s), err))
+		opts := gitops.FreshStart{Branch: c.Branch, Ref: base, ArchiveDir: archiveDir, ArchiveName: ArchiveName(l), Base: KeeperOf(ctx, c), Repo: c.Repo}
+		archived, err := gitops.StartAfresh(ctx, c.Path, opts)
+		if archived != "" {
+			entry := archiveEntry(l, archived, recordedCopyID(ws, l), time.Now())
+			entries = append(entries, entry)
+		}
+		if err != nil {
+			errs = append(errs, fmt.Errorf("%s: %w", l.Label(s), err))
 		}
 	}
-	return errors.Join(errs...)
+	err := errors.Join(errs...)
+	return entries, err
+}
+
+// recordedCopyID is the ID state has for copy l, "" when it has none.
+func recordedCopyID(ws *state.WorkspaceState, l Located) string {
+	r := ws.Replica(l.Agent)
+	if r == nil {
+		return ""
+	}
+	c := r.CopyAt(l.Path)
+	if c == nil {
+		return ""
+	}
+	return c.CopyID
 }

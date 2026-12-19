@@ -233,7 +233,7 @@ Every path that deletes a working copy -- `remove --delete`, stale cleanup,
 take the repo lock, exclusive  --> wait up to lock_timeout, else keep it (exit 75)
 re-read state                  --> a copy made from it meanwhile, or it moved? keep it
 check git is idle              --> index.lock, a ref lock, gc, rebase/merge under way? keep it
-inspect unique work            --> uncommitted, untracked, stash, refs no remote has,
+inspect unique work            --> uncommitted, untracked, stash, unpushed refs,
                                    submodules', LFS objects
   nothing unique               --> delete
   something unique             --> bundle it, then verify the bundle; write its .json
@@ -243,9 +243,10 @@ record the archive             --> catalog in state; `archives ls` also finds an
 ```
 
 A **complete** bundle holds the repo's whole history and restores from
-itself alone. A workspace copy's bundle is **thin**: only what the repo it
-was made from lacks, checked against that repo, falling back to complete
-when the repo lacks something. A repo that thin bundles lean on -- on record
+itself alone. A workspace copy's bundle is **thin**: only what the default
+branch of the repo it was made from lacks, checked against that repo, falling
+back to complete when the repo records no default branch or shares none of it.
+A repo that thin bundles lean on -- on record
 or found on disk -- is bundled whole when it is deleted, so they stay
 restorable. `remove --archive` and `cleanup.policy: archive` move the whole
 clone into the archive instead.
@@ -290,7 +291,9 @@ one never chains. A lease file is unlinked only under its lock, and a locker
 checks it locked the file still at the path, so no lease is ever held on a
 file no one else can see. A run started without an agent, or a claim, takes the
 first free replica that is vacant -- no unique work, and no commit only its
-agent branch has, which starting it afresh would orphan -- else the next name
+agent branch has, which starting it afresh would orphan, other than commits
+whose work its base already has (`gitops.Landed`), which are archived before
+they are dropped -- else the next name
 up to `max_agents` (`workspace.Pick`); it takes each lease before checking the
 replica again, so concurrent claims never share one, and a new replica's
 copies are made by the ordinary plan, scoped to that agent (`Scope.Grow`). **Retiring** an
@@ -421,7 +424,7 @@ The ones that shape the code most:
 | `internal/discovery` | Provider clients (GitHub, GitLab, Gitea/Forgejo), rule filtering, stale detection. |
 | `internal/reconcile` | Desired vs recorded vs on-disk for tracked repos, and the plan engine: applies changes, several repos at once, then serial ones. |
 | `internal/state` | The state file: schema, migrations, locking, atomic writes, and `GroupCommit`, which saves concurrent changes in one write. |
-| `internal/gitops` | Everything that runs git: clone, fetch, status, snapshots, backups, restore, archives, upkeep (`maintain.go`), copy IDs, worktrees. |
+| `internal/gitops` | Everything that runs git: clone, fetch, status, snapshots, backups, restore, archives, upkeep (`maintain.go`), copy IDs, worktrees, and telling work merged by squash or rebase from work that isn't (`landed.go`). |
 | `internal/workspace` | Workspaces: resolving config into replicas and copies, planning their changes on the reconcile engine, making, moving and removing copies, health and what a copy is compared with (which `ws pull` brings it up to). Depends on the inventory, never the reverse. |
 | `internal/hook` | Running `post_clone` and `post_create` hooks: environment, timeouts, logs. |
 | `internal/agent` | Running agents: profile commands, the lease that marks an agent running, subagents' claims, and `ws run` itself. |

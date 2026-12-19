@@ -1,11 +1,11 @@
 package cmd
 
 import (
+	"errors"
 	"fmt"
 	"maps"
 	"slices"
 
-	"github.com/ashtonian/gitstead/internal/gitops"
 	"github.com/ashtonian/gitstead/internal/workspace"
 )
 
@@ -22,7 +22,7 @@ type WSPruneCmd struct {
 // present, clean, nothing under way, and nothing beyond an upstream it has.
 // A copy of a replica made past the workspace's agents needn't have an
 // upstream: no one resumes it by name, so it goes once the full inspection
-// and its agent branch (CommitsOnlyOn) show nothing only it holds.
+// and its agent branch (UnfinishedOnBranch) show no work left in it.
 func reapable(h workspace.CopyHealth, onDemand bool) bool {
 	if !h.Present || h.Dirty || h.Untracked || h.Stuck != "" {
 		return false
@@ -32,7 +32,8 @@ func reapable(h workspace.CopyHealth, onDemand bool) bool {
 
 func (c *WSPruneCmd) Run(ctx *Context) error {
 	if c.Name == "" && !c.All {
-		return fmt.Errorf("give a workspace name or --all")
+		err := errors.New("give a workspace name or --all")
+		return err
 	}
 	cfg, err := ctx.LoadConfig()
 	if err != nil {
@@ -50,7 +51,8 @@ func (c *WSPruneCmd) Run(ctx *Context) error {
 	}
 
 	if !c.Yes && !c.DryRun && ctx.JSON {
-		return errNeedsYes("ws prune")
+		err = errNeedsYes("ws prune")
+		return err
 	}
 	reaped, failedRemovals := 0, 0
 	var doc retiredJSON
@@ -65,29 +67,49 @@ func (c *WSPruneCmd) Run(ctx *Context) error {
 		if spec.Shared() {
 			continue
 		}
-		var reap []workspace.Located
+		onDemand := func(agent string) bool {
+			r := spec.Replica(agent)
+			extra := r != nil && r.OnDemand
+			return extra
+		}
+		var candidates []workspace.CopyHealth
+		var targets []workspace.Located
 		for _, h := range workspace.Health(ctx.GoCtx(), spec, spec.Copies()) {
-			r := spec.Replica(h.Agent)
-			onDemand := r != nil && r.OnDemand
-			if !reapable(h, onDemand) {
+			if reapable(h, onDemand(h.Agent)) {
+				candidates = append(candidates, h)
+				targets = append(targets, h.Located)
+			}
+		}
+		// A remote branch deleted since the last fetch no longer keeps the
+		// commits it had, so each is fetched before it is asked about.
+		fetched := fetchCopies(ctx.GoCtx(), cfg, st, spec, targets, fetchPushed(spec))
+		var reap []workspace.Located
+		for i, h := range candidates {
+			if fetched[i].Err != nil {
+				fmt.Printf("  keeping %s: can't tell what its remote still has: %v\n", h.Label(spec), fetched[i].Err)
 				continue
 			}
 			// Health is a summary; deletion needs the full inspection, and
 			// anything it can't vouch for is kept.
-			if work, lost, werr := workspace.UniqueWorkOf(ctx.GoCtx(), spec.Isolation, h.Copy); werr != nil || lost {
-				if werr == nil {
-					fmt.Printf("  keeping %s: %s\n", h.Label(spec), work)
-				}
+			work, lost, werr := spec.UnfinishedWork(ctx.GoCtx(), h.Located)
+			if werr != nil {
+				fmt.Printf("  keeping %s: %s, and can't tell whether it can go: %v\n", h.Label(spec), work, werr)
 				continue
 			}
-			if onDemand {
+			if lost {
+				fmt.Printf("  keeping %s: %s\n", h.Label(spec), work)
+				continue
+			}
+			if onDemand(h.Agent) {
 				// A worktree's branch outlives it, where the next replica of
 				// this name would pick it up; keep the replica that shows it.
-				only, oerr := gitops.CommitsOnlyOn(ctx.GoCtx(), h.Path, h.Branch)
-				if oerr != nil || only > 0 {
-					if oerr == nil {
-						fmt.Printf("  keeping %s: %d commits only %s has\n", h.Label(spec), only, h.Branch)
-					}
+				only, oerr := spec.UnfinishedOnBranch(ctx.GoCtx(), h.Located)
+				if oerr != nil {
+					fmt.Printf("  keeping %s: can't tell whether %s's commits can go: %v\n", h.Label(spec), h.Branch, oerr)
+					continue
+				}
+				if only > 0 {
+					fmt.Printf("  keeping %s: %d commits only %s has\n", h.Label(spec), only, h.Branch)
 					continue
 				}
 			}
@@ -104,7 +126,8 @@ func (c *WSPruneCmd) Run(ctx *Context) error {
 			reaped += len(reap)
 			continue
 		}
-		if !c.Yes && !confirm(fmt.Sprintf("Remove %d copies of %q (clean, nothing beyond upstream)?", len(reap), name)) {
+		question := fmt.Sprintf("Remove %d copies of %q (no unfinished work; merged commits are archived)?", len(reap), name)
+		if !c.Yes && !confirm(question) {
 			fmt.Println("Skipped.")
 			continue
 		}
@@ -123,8 +146,10 @@ func (c *WSPruneCmd) Run(ctx *Context) error {
 			reportRetired(spec, r, ctx.Quiet)
 			doc.add(spec, r)
 		}
-		if err := recordRetired(cfg, st, name, retired, true); err != nil {
-			return fmt.Errorf("recording %s's removed copies: %w", name, err)
+		err = recordRetired(cfg, st, name, retired, true)
+		if err != nil {
+			err = fmt.Errorf("recording %s's removed copies: %w", name, err)
+			return err
 		}
 	}
 
@@ -133,11 +158,15 @@ func (c *WSPruneCmd) Run(ctx *Context) error {
 		if would == nil {
 			would = []copyRefJSON{}
 		}
-		return ctx.finish(map[string][]copyRefJSON{"would_remove": would}, nil)
+		wouldRemove := map[string][]copyRefJSON{"would_remove": would}
+		err = ctx.finish(wouldRemove, nil)
+		return err
 	}
 	fmt.Printf("Removed %d copies.\n", reaped)
 	if doc.Removed == nil {
 		doc.Removed = []copyRefJSON{}
 	}
-	return ctx.finish(doc, outcome(failedRemovals, reaped+failedRemovals, "copies could not be removed"))
+	failed := outcome(failedRemovals, reaped+failedRemovals, "copies could not be removed")
+	err = ctx.finish(doc, failed)
+	return err
 }
