@@ -2,6 +2,7 @@ package gitops_test
 
 import (
 	"context"
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
@@ -245,7 +246,7 @@ func TestRebase(t *testing.T) {
 }
 
 // CommitsOnlyOn counts what moving a branch would orphan: commits no other
-// branch, remote-tracking branch, tag or stash reaches.
+// branch, remote-tracking branch or tag reaches.
 func TestCommitsOnlyOn(t *testing.T) {
 	ctx := context.Background()
 	tests := []struct {
@@ -275,12 +276,18 @@ func TestCommitsOnlyOn(t *testing.T) {
 			commitFile(t, c, "one.txt", "1\n")
 			mustGit(t, c, "tag", "kept")
 		}, 0},
+		{"a stash on top, which popping lets go", func(t *testing.T, c string) {
+			mustGit(t, c, "switch", "-q", "-c", "agent")
+			commitFile(t, c, "one.txt", "1\n")
+			writeFile(t, filepath.Join(c, "one.txt"), []byte("2\n"))
+			mustGit(t, c, "stash", "push", "-q")
+		}, 1},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			_, clone := remoteAndClone(t)
 			tt.prepare(t, clone)
-			got, err := gitops.CommitsOnlyOn(ctx, clone, "agent")
+			got, err := gitops.CommitsOnlyOn(ctx, clone, "", "agent")
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -300,22 +307,351 @@ func TestStartAfreshDropsUpstream(t *testing.T) {
 	mustGit(t, clone, "switch", "-q", "-c", "agent")
 	commitFile(t, clone, "published.txt", "pr\n")
 	mustGit(t, clone, "push", "-q", "-u", "origin", "agent")
+	archives := t.TempDir()
+	opts := gitops.FreshStart{Branch: "agent", Ref: base, ArchiveDir: archives, ArchiveName: "app-agent-1"}
 
-	err := gitops.StartAfresh(ctx, clone, "agent", base)
+	// Twice: the second time there is no upstream to drop.
+	for range 2 {
+		archived, err := gitops.StartAfresh(ctx, clone, opts)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if archived != "" {
+			t.Errorf("archived pushed commits to %s", archived)
+		}
+		got := mustGit(t, clone, "rev-parse", "HEAD")
+		if got != base {
+			t.Errorf("HEAD = %s, want the base %s", got, base)
+		}
+		upstream := gitops.Upstream(ctx, clone)
+		if upstream != "" {
+			t.Errorf("the branch still follows %s", upstream)
+		}
+	}
+}
+
+// What starting a copy afresh leaves on no branch is archived first, once,
+// and restores: in a clone, in a worktree, and with HEAD detached past the
+// branch.
+func TestStartAfreshArchivesWhatItDrops(t *testing.T) {
+	ctx := context.Background()
+	tests := []struct {
+		name    string
+		prepare func(t *testing.T, source, remote string) (copyPath string)
+	}{
+		{"clone", func(t *testing.T, source, remote string) string {
+			path := filepath.Join(t.TempDir(), "copy")
+			mustGit(t, t.TempDir(), "clone", "-q", remote, path)
+			mustGit(t, path, "switch", "-q", "-c", "agent")
+			return path
+		}},
+		{"worktree", func(t *testing.T, source, remote string) string {
+			path := filepath.Join(t.TempDir(), "copy")
+			mustGit(t, source, "worktree", "add", "-q", "-b", "agent", path)
+			return path
+		}},
+		{"detached", func(t *testing.T, source, remote string) string {
+			path := filepath.Join(t.TempDir(), "copy")
+			mustGit(t, t.TempDir(), "clone", "-q", remote, path)
+			mustGit(t, path, "switch", "-q", "--detach")
+			return path
+		}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			remote, source := remoteAndClone(t)
+			path := tt.prepare(t, source, remote)
+			base := mustGit(t, path, "rev-parse", "HEAD")
+			commitFile(t, path, "one.txt", "1\n")
+			commitFile(t, path, "two.txt", "2\n")
+			work := mustGit(t, path, "rev-parse", "HEAD")
+
+			// An archive that can't be written leaves the copy as it is.
+			blocked := filepath.Join(t.TempDir(), "a-file")
+			writeFile(t, blocked, nil)
+			opts := gitops.FreshStart{Branch: "agent", Ref: base, ArchiveDir: blocked, ArchiveName: "app-agent-1", Base: source}
+			_, err := gitops.StartAfresh(ctx, path, opts)
+			if err == nil {
+				t.Error("StartAfresh dropped commits it couldn't archive")
+			}
+			head := mustGit(t, path, "rev-parse", "HEAD")
+			if head != work {
+				t.Fatalf("HEAD = %s after the archive failed, want the work at %s", head, work)
+			}
+
+			opts.ArchiveDir = t.TempDir()
+			archived, err := gitops.StartAfresh(ctx, path, opts)
+			if err != nil {
+				t.Fatal(err)
+			}
+			head = mustGit(t, path, "rev-parse", "HEAD")
+			if head != base {
+				t.Errorf("HEAD = %s, want the base %s", head, base)
+			}
+			refs := mustGit(t, path, "for-each-ref", "refs/gitstead")
+			if refs != "" {
+				t.Errorf("archiving left refs behind:\n%s", refs)
+			}
+			restored := filepath.Join(t.TempDir(), "restored")
+			err = gitops.RestoreArchive(ctx, archived, restored, "")
+			if err != nil {
+				t.Fatalf("restoring %q: %v", archived, err)
+			}
+			head = mustGit(t, restored, "rev-parse", "HEAD")
+			if head != work {
+				t.Errorf("the archive restores %s, want the work at %s", head, work)
+			}
+
+			again, err := gitops.StartAfresh(ctx, path, opts)
+			if err != nil || again != "" {
+				t.Errorf("starting afresh again = %q, %v; want nothing left to archive", again, err)
+			}
+		})
+	}
+}
+
+// A copy git is busy in is left alone, with nothing archived: each try would
+// write the same archive again. What git does elsewhere in a repository
+// other agents' worktrees share is no reason to.
+func TestStartAfreshLeavesABusyCopy(t *testing.T) {
+	ctx := context.Background()
+	tests := []struct {
+		name, file string // file is below the git dir, the shared one for refs/ and gc.pid
+		busy       bool
+	}{
+		{"index", "index.lock", true},
+		{"HEAD", "HEAD.lock", true},
+		{"its branch", "refs/heads/agent.lock", true},
+		{"a rebase", "rebase-merge/onto", true},
+		{"another agent's branch", "refs/heads/other.lock", false},
+		{"garbage collection, or one that crashed", "gc.pid", false},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			_, source := remoteAndClone(t)
+			base := mustGit(t, source, "rev-parse", "HEAD")
+			worktree := filepath.Join(t.TempDir(), "agent-1")
+			mustGit(t, source, "worktree", "add", "-q", "-b", "agent", worktree)
+			commitFile(t, worktree, "one.txt", "1\n")
+			work := mustGit(t, worktree, "rev-parse", "HEAD")
+			dirs := gitops.ResolveGitDirs(ctx, worktree)
+			held := filepath.Join(dirs.GitDir, tt.file)
+			if strings.HasPrefix(tt.file, "refs/") || tt.file == "gc.pid" {
+				held = filepath.Join(dirs.CommonDir, tt.file)
+			}
+			err := os.MkdirAll(filepath.Dir(held), 0o755)
+			if err != nil {
+				t.Fatal(err)
+			}
+			writeFile(t, held, []byte("1 host"))
+			archives := t.TempDir()
+
+			opts := gitops.FreshStart{Branch: "agent", Ref: base, ArchiveDir: archives, ArchiveName: "app-agent-1", Base: source}
+			_, err = gitops.StartAfresh(ctx, worktree, opts)
+			want, wantArchives := base, 2 // a bundle and its description
+			if tt.busy {
+				want, wantArchives = work, 0
+				if !errors.Is(err, gitops.ErrBusy) {
+					t.Errorf("StartAfresh = %v, want ErrBusy", err)
+				}
+			} else if err != nil {
+				t.Errorf("StartAfresh: %v", err)
+			}
+			head := mustGit(t, worktree, "rev-parse", "HEAD")
+			if head != want {
+				t.Errorf("HEAD = %s, want %s", head, want)
+			}
+			written, err := os.ReadDir(archives)
+			if err != nil || len(written) != wantArchives {
+				t.Errorf("archived %v (%v), want %d files", written, err, wantArchives)
+			}
+		})
+	}
+}
+
+// Git refuses to switch to a branch another worktree has checked out, so the
+// copy is left alone before its commits are archived, not after.
+func TestStartAfreshLeavesABranchCheckedOutElsewhere(t *testing.T) {
+	ctx := context.Background()
+	_, source := remoteAndClone(t)
+	base := mustGit(t, source, "rev-parse", "HEAD")
+	worktree := filepath.Join(t.TempDir(), "agent-1")
+	mustGit(t, source, "worktree", "add", "-q", "--detach", worktree)
+	commitFile(t, worktree, "one.txt", "1\n")
+	mustGit(t, source, "worktree", "add", "-q", "-b", "agent", filepath.Join(t.TempDir(), "elsewhere"))
+	archives := t.TempDir()
+
+	opts := gitops.FreshStart{Branch: "agent", Ref: base, ArchiveDir: archives, ArchiveName: "app-agent-1", Base: source}
+	_, err := gitops.StartAfresh(ctx, worktree, opts)
+	if !errors.Is(err, gitops.ErrBusy) {
+		t.Errorf("StartAfresh = %v, want ErrBusy", err)
+	}
+	written, err := os.ReadDir(archives)
+	if err != nil || len(written) != 0 {
+		t.Errorf("archived %v (%v) from a copy it left alone", written, err)
+	}
+}
+
+// What decides whether commits are pushed depends on origin and the base's
+// remote alone, so nothing an agent did to the repo's other remotes fails it
+// or is carried out by it.
+func TestFetchPushed(t *testing.T) {
+	tests := []struct {
+		name  string
+		setup func(t *testing.T, remote, clone string)
+	}{
+		{"no other remote", func(t *testing.T, remote, clone string) {}},
+		{"another remote is gone", func(t *testing.T, remote, clone string) {
+			mustGit(t, clone, "remote", "add", "fork", filepath.Join(t.TempDir(), "gone.git"))
+		}},
+		{"another remote mirrors over the clone's branches", func(t *testing.T, remote, clone string) {
+			empty := filepath.Join(t.TempDir(), "empty.git")
+			mustGit(t, clone, "init", "-q", "--bare", empty)
+			mustGit(t, clone, "remote", "add", "--mirror=fetch", "backup", empty)
+		}},
+		{"a tag moved on origin", func(t *testing.T, remote, clone string) {
+			mustGit(t, clone, "tag", "latest", "agent")
+			mustGit(t, remote, "tag", "latest", "main")
+		}},
+		{"the user's git prunes tags", func(t *testing.T, remote, clone string) {
+			mustGit(t, clone, "config", "fetch.pruneTags", "true")
+			mustGit(t, clone, "tag", "only-here", "agent")
+		}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			remote, clone := remoteAndClone(t)
+			mustGit(t, clone, "switch", "-q", "-c", "agent")
+			commitFile(t, clone, "one.txt", "1\n")
+			mustGit(t, clone, "push", "-q", "origin", "agent")
+			mustGit(t, remote, "update-ref", "-d", "refs/heads/agent")
+			tt.setup(t, remote, clone)
+			before := mustGit(t, clone, "for-each-ref", "refs/heads", "refs/tags")
+
+			err := gitops.FetchPushed(context.Background(), clone, "", "main")
+			if err != nil {
+				t.Fatal(err)
+			}
+			after := mustGit(t, clone, "for-each-ref", "refs/heads", "refs/tags")
+			if after != before {
+				t.Errorf("the clone's branches and tags were\n%s\nand are now\n%s", before, after)
+			}
+			deleted := mustGit(t, clone, "for-each-ref", "refs/remotes/origin/agent")
+			if deleted != "" {
+				t.Errorf("a branch deleted on origin still looks pushed: %s", deleted)
+			}
+		})
+	}
+}
+
+// A base on another remote, such as the upstream of a fork, is brought up to
+// date too.
+func TestFetchPushed_BaseOnAnotherRemote(t *testing.T) {
+	remote, clone := remoteAndClone(t)
+	upstream := filepath.Join(t.TempDir(), "upstream.git")
+	mustGit(t, clone, "clone", "-q", "--bare", remote, upstream)
+	mustGit(t, clone, "remote", "add", "upstream", upstream)
+	mustGit(t, clone, "fetch", "-q", "upstream")
+	commitFile(t, clone, "one.txt", "1\n")
+	mustGit(t, clone, "push", "-q", upstream, "HEAD:main")
+	head := mustGit(t, clone, "rev-parse", "HEAD")
+
+	err := gitops.FetchPushed(context.Background(), clone, "", "upstream/main")
 	if err != nil {
 		t.Fatal(err)
 	}
-	got := mustGit(t, clone, "rev-parse", "HEAD")
-	if got != base {
-		t.Errorf("HEAD = %s, want the base %s", got, base)
+	base := mustGit(t, clone, "rev-parse", "upstream/main")
+	if base != head {
+		t.Errorf("upstream/main = %s, want its new commit %s", base, head)
 	}
-	upstream := gitops.Upstream(ctx, clone)
-	if upstream != "" {
-		t.Errorf("the branch still follows %s", upstream)
+}
+
+func TestFetchPushed_NoOriginToFetch(t *testing.T) {
+	ctx := context.Background()
+	err := gitops.FetchPushed(ctx, setupTestRepo(t), "", "")
+	if err != nil {
+		t.Errorf("FetchPushed = %v for a local repo, want nothing to do", err)
 	}
-	// Again with no upstream to drop.
-	err = gitops.StartAfresh(ctx, clone, "agent", base)
+	_, clone := remoteAndClone(t)
+	mustGit(t, clone, "config", "--unset", "remote.origin.url")
+	err = gitops.FetchPushed(ctx, clone, "", "")
+	if err == nil {
+		t.Error("FetchPushed vouched for branches of an origin it can't fetch")
+	}
+}
+
+// Git failing is not an answer: no commits, or no branch, would let the copy
+// be started afresh over them.
+func TestCommitsOnlyOnReportsAFailure(t *testing.T) {
+	_, clone := remoteAndClone(t)
+	commitFile(t, clone, "one.txt", "1\n")
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	n, err := gitops.CommitsOnlyOn(ctx, clone, "", "main")
+	if err == nil {
+		t.Errorf("CommitsOnlyOn = %d with git unable to run", n)
+	}
+}
+
+// An unborn branch, as 'git switch --orphan' leaves, has no commit to save
+// and doesn't stop the copy from starting afresh.
+func TestStartAfreshFromAnUnbornBranch(t *testing.T) {
+	ctx := context.Background()
+	_, clone := remoteAndClone(t)
+	base := mustGit(t, clone, "rev-parse", "HEAD")
+	mustGit(t, clone, "switch", "-q", "--orphan", "blank")
+
+	opts := gitops.FreshStart{Branch: "agent", Ref: base, ArchiveDir: t.TempDir(), ArchiveName: "app-agent-1"}
+	archived, err := gitops.StartAfresh(ctx, clone, opts)
+	if err != nil || archived != "" {
+		t.Fatalf("StartAfresh = %q, %v; want nothing archived", archived, err)
+	}
+	head := mustGit(t, clone, "rev-parse", "HEAD")
+	if head != base {
+		t.Errorf("HEAD = %s, want the base %s", head, base)
+	}
+}
+
+// An archive leans on the base repository's default branch alone: one of a
+// branch stacked on another, whose remote branch is deleted afterwards and
+// its commits collected, still restores.
+func TestStartAfreshArchiveOutlivesRemoteBranches(t *testing.T) {
+	ctx := context.Background()
+	remote, source := remoteAndClone(t)
+	copyPath := filepath.Join(t.TempDir(), "copy")
+	mustGit(t, t.TempDir(), "clone", "-q", remote, copyPath)
+	base := mustGit(t, copyPath, "rev-parse", "HEAD")
+	mustGit(t, copyPath, "switch", "-q", "-c", "agent")
+	commitFile(t, copyPath, "parent.txt", "1\n")
+	mustGit(t, copyPath, "push", "-q", "origin", "HEAD:refs/heads/parent")
+	commitFile(t, copyPath, "child.txt", "2\n")
+	work := mustGit(t, copyPath, "rev-parse", "HEAD")
+	mustGit(t, source, "fetch", "-q")
+
+	opts := gitops.FreshStart{Branch: "agent", Ref: base, ArchiveDir: t.TempDir(), ArchiveName: "app-agent-1", Base: source}
+	archived, err := gitops.StartAfresh(ctx, copyPath, opts)
 	if err != nil {
 		t.Fatal(err)
+	}
+	meta, _, err := gitops.ReadArchive(archived)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if meta.Complete {
+		t.Error("the archive holds all of the history, though its base keeps the default branch's")
+	}
+
+	mustGit(t, source, "push", "-q", "origin", ":refs/heads/parent")
+	mustGit(t, source, "fetch", "-q", "--prune")
+	mustGit(t, source, "reflog", "expire", "--expire=now", "--all")
+	mustGit(t, source, "gc", "-q", "--prune=now")
+	restored := filepath.Join(t.TempDir(), "restored")
+	err = gitops.RestoreArchive(ctx, archived, restored, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	head := mustGit(t, restored, "rev-parse", "HEAD")
+	if head != work {
+		t.Errorf("the archive restores %s, want the work at %s", head, work)
 	}
 }

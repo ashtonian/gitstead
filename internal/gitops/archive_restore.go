@@ -57,6 +57,13 @@ func restoreArchiveInto(ctx context.Context, meta ArchiveMeta, id, dest, base st
 		if err != nil {
 			return err
 		}
+		if len(meta.Shallow) > 0 {
+			commits := strings.Join(meta.Shallow, "\n") + "\n"
+			err = os.WriteFile(filepath.Join(dest, ".git", shallowFile), []byte(commits), 0o644)
+			if err != nil {
+				return err
+			}
+		}
 	} else {
 		source := meta.Base
 		if base != "" {

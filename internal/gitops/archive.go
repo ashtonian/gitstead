@@ -40,8 +40,12 @@ type ArchiveMeta struct {
 	// Complete marks a bundle holding all of the repository's history, so it
 	// restores with nothing else. Otherwise the bundle holds only what Base
 	// lacks, and restores into a clone of Base or of the repository's remote.
-	Complete bool   `json:"complete,omitempty"`
-	Base     string `json:"base,omitempty"`
+	Complete bool `json:"complete,omitempty"`
+	// Shallow lists the commits a shallow repository's history stops at, whose
+	// parents a complete bundle of it lacks; git fetches the bundle only into
+	// a repository whose shallow file has them.
+	Shallow []string `json:"shallow,omitempty"`
+	Base    string   `json:"base,omitempty"`
 	// Repo is the tracked repo the archived clone was, or was a copy of: a
 	// deletion of that repo finds the archives leaning on it by Repo or Base.
 	Repo    string `json:"repo,omitempty"`
@@ -88,6 +92,9 @@ const (
 // archiveOptions says what archive saves and what its bundle may lean on.
 type archiveOptions struct {
 	scope archiveScope
+	// branch limits the archive to what starting that branch afresh at ref
+	// drops: the commits only it and HEAD have. "" saves all that scope says.
+	branch, ref string
 	// base keeps the history a clone shares with its remotes; see
 	// RemoveOptions.Base. A worktree's base is its own repository.
 	base string
@@ -107,13 +114,9 @@ type archiveOptions struct {
 // beside the bundle. When only submodules had work, the JSON file's path is
 // returned.
 func archive(ctx context.Context, repoPath, dir, name string, opts archiveOptions) (string, error) {
-	work, err := InspectUniqueWork(ctx, repoPath)
+	work, lost, err := workToArchive(ctx, repoPath, opts)
 	if err != nil {
 		return "", err
-	}
-	lost := work.LostWithClone()
-	if opts.scope == scopeWorktree {
-		lost = work.LostWithWorktree()
 	}
 	if !lost && !opts.keepHistory {
 		return "", nil
@@ -129,7 +132,17 @@ func archive(ctx context.Context, repoPath, dir, name string, opts archiveOption
 	metaPath := filepath.Join(dir, id+".json")
 	meta := ArchiveMeta{Source: repoPath, Remotes: remoteURLs(ctx, repoPath), Work: work.String(), Created: time.Now().UTC(), Repo: opts.repo}
 	meta.Branch, _ = Git(ctx, repoPath, "symbolic-ref", "-q", "--short", "HEAD")
-	meta.Head, _ = Git(ctx, repoPath, "rev-parse", "--verify", "-q", "HEAD^{commit}")
+	hasHead, err := hasRef(ctx, repoPath, "HEAD")
+	if err != nil {
+		return "", err
+	}
+	if hasHead {
+		meta.Head, err = Git(ctx, repoPath, "rev-parse", "--verify", "HEAD^{commit}")
+		if err != nil {
+			err = fmt.Errorf("reading HEAD: %w", err)
+			return "", err
+		}
+	}
 	if !lost {
 		meta.Work = "its whole history, which other archives lean on"
 	}
@@ -166,7 +179,7 @@ func archive(ctx context.Context, repoPath, dir, name string, opts archiveOption
 	own := work
 	own.Submodules = nil
 	ownLost := own.LostWithClone() || opts.keepHistory
-	if opts.scope == scopeWorktree {
+	if opts.scope == scopeWorktree && opts.branch == "" {
 		ownLost = own.LostWithWorktree()
 	}
 	if opts.scope == scopeClone {
@@ -223,42 +236,59 @@ func archive(ctx context.Context, repoPath, dir, name string, opts archiveOption
 		}
 	}
 	if opts.scope == scopeClone {
-		for i := 0; i < work.Stashes; i++ {
-			number := strconv.Itoa(i)
-			oid, err := Git(ctx, repoPath, "rev-parse", "stash@{"+number+"}")
-			if err != nil {
-				err = fmt.Errorf("reading stash %d: %w", i, err)
-				return "", err
-			}
-			err = setRef("stash-"+number, oid)
+		stashed, err := stashes(ctx, repoPath)
+		if err != nil {
+			return "", err
+		}
+		for i, oid := range stashed {
+			err = setRef("stash-"+strconv.Itoa(i), oid)
 			if err != nil {
 				return "", err
 			}
 		}
 	}
 
-	switch {
-	case opts.scope == scopeWorktree:
-		// Branch commits survive in the shared repository, the base it is
-		// restored into.
-		err = writeArchiveBundle(ctx, repoPath, opts.base, bundle, "--glob="+refs+"*", "--not", "--remotes", "--branches")
-		meta.Base = opts.base
-	case opts.base != "":
-		err = writeArchiveBundle(ctx, repoPath, opts.base, bundle, thinBundleRevs...)
-		if err != nil && ctx.Err() == nil {
-			// The base lacks some of what the bundle would lean on: keep
-			// all of it instead.
-			err = writeArchiveBundle(ctx, repoPath, "", bundle, completeBundleRevs...)
-			meta.Complete = true
-		} else {
-			meta.Base = opts.base
-		}
-	default:
-		err = writeArchiveBundle(ctx, repoPath, "", bundle, completeBundleRevs...)
-		meta.Complete = true
+	thin, complete := thinBundleRevs, completeBundleRevs
+	if opts.branch != "" || opts.scope == scopeWorktree {
+		complete = []string{"--glob=" + refs + "*"}
+		thin = complete
 	}
-	if err != nil {
-		return "", err
+	if opts.branch != "" {
+		branch := "refs/heads/" + opts.branch
+		exists, err := hasRef(ctx, repoPath, branch)
+		if err != nil {
+			return "", err
+		}
+		if exists {
+			complete = append(complete, branch)
+			thin = complete
+		}
+	}
+	shared := ""
+	if opts.base != "" {
+		shared = sharedWithBase(ctx, repoPath, opts.base)
+	}
+	if shared != "" {
+		leaning := append(slices.Clone(thin), "--not", shared)
+		err = writeArchiveBundle(ctx, repoPath, opts.base, bundle, leaning...)
+		if err == nil {
+			meta.Base = opts.base
+		} else if ctx.Err() != nil {
+			return "", err
+		}
+	}
+	if meta.Base == "" {
+		// There is nothing sure to stay for it to lean on.
+		err = writeArchiveBundle(ctx, repoPath, "", bundle, complete...)
+		if err != nil {
+			return "", err
+		}
+		meta.Complete = true
+		meta.Shallow, err = shallowCommits(ctx, repoPath)
+		if err != nil {
+			os.Remove(bundle)
+			return "", err
+		}
 	}
 
 	meta.Bundle = bundle
@@ -271,11 +301,62 @@ func archive(ctx context.Context, repoPath, dir, name string, opts archiveOption
 	return bundle, nil
 }
 
-// The refs a clone's bundle holds: all of the repository's own, and with
-// completeBundleRevs its remote-tracking refs too. refs/prefetch holds copies
-// of remote branches.
+// sharedWithBase returns a commit on origin's default branch in the
+// repository at base that the one at repoPath has too, whose history a bundle
+// can leave out because base keeps it; "" when there is none. Any other
+// branch there can be deleted, and base then collects the commits an archive
+// would need back. It is a commit rather than a ref's name, which could be a
+// branch of repoPath's own: rev-list drops a ref it is told to leave out.
+func sharedWithBase(ctx context.Context, repoPath, base string) string {
+	const defaultBranch = "refs/remotes/origin/HEAD"
+	tip := commitOf(ctx, base, defaultBranch)
+	if tip == "" {
+		return ""
+	}
+	if commitOf(ctx, repoPath, tip) != "" {
+		return tip
+	}
+	// base has fetched since: what repoPath last saw, if base still has it.
+	seen := commitOf(ctx, repoPath, defaultBranch)
+	if seen != "" && GitExitCode(ctx, base, "merge-base", "--is-ancestor", seen, tip) == 0 {
+		return seen
+	}
+	return ""
+}
+
+// workToArchive returns the work opts says to save, and whether there is any.
+func workToArchive(ctx context.Context, repoPath string, opts archiveOptions) (work UniqueWork, lost bool, err error) {
+	if opts.branch != "" {
+		revs := []string{"^" + opts.ref}
+		for _, ref := range []string{"HEAD", "refs/heads/" + opts.branch} {
+			exists, err := hasRef(ctx, repoPath, ref)
+			if err != nil {
+				return work, false, err
+			}
+			if exists {
+				revs = append(revs, ref)
+			}
+		}
+		work.UnpushedCommits, err = countOnlyOn(ctx, repoPath, opts.base, opts.branch, revs)
+		lost = work.UnpushedCommits > 0
+		return work, lost, err
+	}
+	work, err = InspectUniqueWork(ctx, repoPath, opts.base)
+	if err != nil {
+		return work, false, err
+	}
+	lost = work.LostWithClone()
+	if opts.scope == scopeWorktree {
+		lost = work.LostWithWorktree()
+	}
+	return work, lost, nil
+}
+
+// The refs a clone's bundle holds: all of the repository's own, less what is
+// sharedWithBase, and with completeBundleRevs its remote-tracking refs too.
+// refs/prefetch holds copies of remote branches.
 var (
-	thinBundleRevs     = []string{"--exclude=refs/remotes/*", "--exclude=refs/prefetch/*", "--all", "--not", "--remotes"}
+	thinBundleRevs     = []string{"--exclude=refs/remotes/*", "--exclude=refs/prefetch/*", "--all"}
 	completeBundleRevs = []string{"--exclude=refs/prefetch/*", "--all"}
 )
 
@@ -310,6 +391,25 @@ func writeArchiveBundle(ctx context.Context, repoPath, base, path string, revs .
 	// On disk before anything is deleted against it.
 	err = pathutil.SyncFile(path)
 	return err
+}
+
+// shallowFile is where, in its git directory, a shallow repository lists the
+// commits its history stops at.
+const shallowFile = "shallow"
+
+// shallowCommits lists the commits the history of the repository at repoPath
+// stops at: none when it isn't shallow.
+func shallowCommits(ctx context.Context, repoPath string) ([]string, error) {
+	data, err := os.ReadFile(filepath.Join(ResolveGitDirs(ctx, repoPath).CommonDir, shallowFile))
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil, nil
+	}
+	if err != nil {
+		err = fmt.Errorf("reading where the history of %s stops: %w", repoPath, err)
+		return nil, err
+	}
+	commits := strings.Fields(string(data))
+	return commits, nil
 }
 
 // bundlePrerequisites lists the commits the bundle at path needs a
@@ -349,6 +449,8 @@ func bundlePrerequisites(path string) ([]string, error) {
 func restoreCommand(meta ArchiveMeta, bundle, refs string) string {
 	start := "git clone <remote> restored"
 	switch {
+	case len(meta.Shallow) > 0:
+		start = "git init restored && printf '%s\\n' " + strings.Join(meta.Shallow, " ") + " > restored/.git/" + shallowFile
 	case meta.Complete:
 		start = "git init restored"
 	case meta.Base != "":
@@ -659,7 +761,7 @@ func ArchiveClone(ctx context.Context, repoPath, dir, name string) (string, erro
 		Restore: "gitstead archives restore " + id,
 	}
 	meta.Branch, _ = Git(ctx, repoPath, "symbolic-ref", "-q", "--short", "HEAD")
-	work, err := InspectUniqueWork(ctx, repoPath)
+	work, err := InspectUniqueWork(ctx, repoPath, "")
 	switch {
 	case err != nil:
 		meta.Work += fmt.Sprintf(" (its work couldn't be inspected: %v)", err)
@@ -705,7 +807,7 @@ func RemoveWorktree(ctx context.Context, source, path, archiveDir, name string, 
 	var archived string
 	if !opts.Discard {
 		var err error
-		aopts := archiveOptions{scope: scopeWorktree, base: source, repo: opts.Repo}
+		aopts := archiveOptions{scope: scopeWorktree, base: Keeper(ctx, path, source), repo: opts.Repo}
 		archived, err = archive(ctx, path, archiveDir, name, aopts)
 		if err != nil {
 			err = fmt.Errorf("keeping %s: %w", path, err)

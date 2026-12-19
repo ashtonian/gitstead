@@ -11,13 +11,23 @@
 Every command that deletes a clone or worktree — `remove --delete`,
 `ws rm --delete`, `ws retire`, `ws prune` and the `remove_and_delete`
 stale-cleanup policy — first inspects it for work that exists nowhere else:
-changed or untracked files, stashes, commits no remote has (on a branch, a
+changed or untracked files, stashes, commits that aren't pushed (on a branch, a
 detached HEAD, a tag or any other ref of its own) and an unfinished rebase or
-merge. If there is any, it is written to one git bundle in `backup.archive_dir`
+merge. Pushed means on a branch of `origin`, or of the repo a workspace's clone
+was made from, unless deleting the copy takes that repo's history along (it is
+the tracked clone itself, or the repo borrows its objects); a branch on any
+other remote doesn't count, except in a submodule. If there is any, it is
+written to one git bundle in `backup.archive_dir`
 (default `~/.local/share/gitstead/archive/`) and verified before anything is
 deleted. Each checked-out submodule is inspected the same way, and gets its own
 bundle; a clone's Git LFS objects are kept beside its bundle (hardlinked).
 Every archive is recorded in the catalog, `gitstead archives ls`.
+
+A replica handed to a new run or subagent keeps its copies but starts their
+branch over. Commits only that branch has, which is how work merged by squash
+or rebase looks once its remote branch is gone
+([Claiming replicas](WORKSPACES.md#claiming-replicas-runs-and-subagents)), are
+archived the same way first.
 
 What a bundle holds depends on what else keeps the history it shares with its
 remotes:
@@ -25,8 +35,9 @@ remotes:
 | Deleting | The bundle holds | Restores from |
 | --- | --- | --- |
 | A tracked repo's clone | All of its history: branches, tags, remote-tracking refs, stashes, the working tree | The bundle alone. A clone deleted because its repo went upstream may be the last copy of it. |
-| A workspace copy that is a clone | What the repo it was made from lacks, checked against that repo; all of its history when the repo lacks some of it | A clone of that repo, or of origin when it is gone |
-| A workspace copy that is a worktree | The working tree, index and detached commits; its branches stay in the repo | The repo |
+| A workspace copy that is a clone | What the default branch of the repo it was made from lacks, checked against that repo; all of its history when the repo records no default branch or shares none of it, or is the copy itself (a tracked clone that `ws adopt` made a copy) | A clone of that repo, or of origin when it is gone; the bundle alone when it has all of the history |
+| A workspace copy that is a worktree | The working tree, index and HEAD, less what the repo's default branch has; its branches stay in the repo | The repo |
+| Nothing: a copy started afresh for a new run or subagent | Its agent branch and HEAD, less what that default branch has; their whole history when the repo records none or shares none of it | A clone of the repo it was made from, or of origin when it is gone |
 
 A tracked repo that workspace copies' archives lean on is bundled whole when it
 is deleted, unique work or not, so those archives stay restorable. That counts

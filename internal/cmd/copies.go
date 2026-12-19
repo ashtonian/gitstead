@@ -102,7 +102,7 @@ func runCopy(ctx context.Context, log *slog.Logger, job copyJob) copyOutcome {
 	switch {
 	case job.fetch:
 		fctx, cancel := ctxutil.WithTimeout(ctx, job.sync.TimeoutPerRepo)
-		o.fetched, o.fetchErr = true, fetchWithRetry(fctx, job.path, job.sshKey, job.sync)
+		o.fetched, o.fetchErr = true, fetchWithRetry(fctx, gitops.Fetch, job.path, job.sshKey, job.sync)
 		o.fetchErr = ctxutil.TimedOut(fctx, o.fetchErr, "fetch", job.sync.TimeoutPerRepo, "sync.timeout_per_repo")
 		cancel()
 		if job.update && o.fetchErr == nil {
@@ -244,7 +244,11 @@ func repoJob(cfg *config.Config, key string, repo *state.RepoState, backup *gito
 	return job
 }
 
-func fetchWithRetry(ctx context.Context, repoPath, sshKey string, cfg config.SyncConfig) error {
+type fetchFunc func(ctx context.Context, repoPath, sshKey string) error
+
+// fetchWithRetry runs fetch on the repo at repoPath, and again as cfg allows
+// when it fails.
+func fetchWithRetry(ctx context.Context, fetch fetchFunc, repoPath, sshKey string, cfg config.SyncConfig) error {
 	var lastErr error
 	for attempt := 0; attempt <= max(cfg.Retries, 0); attempt++ {
 		if attempt > 0 {
@@ -256,7 +260,7 @@ func fetchWithRetry(ctx context.Context, repoPath, sshKey string, cfg config.Syn
 				return interrupted
 			}
 		}
-		lastErr = gitops.Fetch(ctx, repoPath, sshKey)
+		lastErr = fetch(ctx, repoPath, sshKey)
 		if lastErr == nil {
 			return nil
 		}

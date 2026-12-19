@@ -13,6 +13,8 @@ import (
 	"text/tabwriter"
 	"time"
 
+	"golang.org/x/sync/errgroup"
+
 	agents "github.com/ashtonian/gitstead/internal/agent"
 	"github.com/ashtonian/gitstead/internal/config"
 	"github.com/ashtonian/gitstead/internal/ctxutil"
@@ -173,48 +175,107 @@ func (c *WSFetchCmd) Run(ctx *Context) error {
 	if err != nil {
 		return err
 	}
-	results := fetchCopies(ctx.GoCtx(), cfg, st, spec, spec.Targets())
+	results := fetchCopies(ctx.GoCtx(), cfg, st, spec, spec.Targets(), gitops.Fetch)
 	err = reportOps(ctx, spec, "fetched", results)
 	return err
 }
 
-// fetchCopies fetches the repos targets are copies of, each once -- worktrees
-// share their repo's fetch -- then brings each clone up to date from its
-// repo's clone. A copy of a repo gitstead can't find fetches on its own.
-func fetchCopies(ctx context.Context, cfg *config.Config, st *state.State, spec *workspace.Spec, targets []workspace.Located) []workspace.OpResult {
-	sources := map[string]error{}
+// errRepoUnfetched reports a copy whose repo couldn't be fetched, as none of
+// the repo's copies then can.
+var errRepoUnfetched = errors.New("fetching its repo")
+
+// fetchPushed returns the fetch that says which commits of spec's copies are
+// pushed and where their base is: all that deciding whether a copy can be
+// started afresh or removed needs.
+func fetchPushed(spec *workspace.Spec) fetchFunc {
+	fetch := func(ctx context.Context, repoPath, sshKey string) error {
+		base := spec.BaseRef
+		if base == "" {
+			base = gitops.DefaultBase(ctx, repoPath)
+		}
+		err := gitops.FetchPushed(ctx, repoPath, sshKey, base)
+		return err
+	}
+	return fetch
+}
+
+// fetchCopies runs fetch, gitops.Fetch or fetchPushed's, on the repos targets
+// are copies of, each once -- worktrees share their repo's fetch -- then
+// brings each clone up to date from its repo's clone. A copy of a repo
+// gitstead can't find is fetched on its own. Each repo and each copy has
+// sync.timeout_per_repo. A repo's fetch is retried as sync retries it: one
+// that another command is fetching too can fail on a ref both update.
+func fetchCopies(ctx context.Context, cfg *config.Config, st *state.State, spec *workspace.Spec, targets []workspace.Located, fetch fetchFunc) []workspace.OpResult {
+	sourceOf := make(map[string]string, len(targets)) // by the copy's path
+	var sources []string
 	for _, t := range targets {
 		src := workspace.SourceOf(ctx, t.Copy)
-		if src != "" {
-			sources[src] = nil
+		sourceOf[t.Path] = src
+		if src != "" && !slices.Contains(sources, src) {
+			sources = append(sources, src)
 		}
 	}
-	for src := range sources {
-		key, rule := "", ""
-		for k, r := range st.Repos {
-			if r.LocalPath == src {
-				key, rule = k, r.DiscoveredBy
-			}
-		}
-		sources[src] = gitops.Fetch(ctx, src, cfg.ResolveSSHKey(key, rule))
+	errs := make([]error, len(sources))
+	var g errgroup.Group
+	g.SetLimit(max(cfg.Concurrency, 1))
+	for i, src := range sources {
+		g.Go(func() error {
+			key, rule := repoAt(st, src)
+			sync := cfg.ResolveForRepo(key).Sync
+			errs[i] = fetchWithin(ctx, sync.TimeoutPerRepo, func(ctx context.Context) error {
+				err := fetchWithRetry(ctx, fetch, src, cfg.ResolveSSHKey(key, rule), sync)
+				return err
+			})
+			return nil
+		})
+	}
+	_ = g.Wait()
+	fetched := make(map[string]error, len(sources))
+	for i, src := range sources {
+		fetched[src] = errs[i]
 	}
 	results := workspace.ForEach(ctx, targets, cfg.Concurrency, func(ctx context.Context, t workspace.Located) (string, bool, error) {
-		src := workspace.SourceOf(ctx, t.Copy)
-		switch {
-		case src == "":
-			err := gitops.Fetch(ctx, t.Path, t.SSHKey)
-			return "", false, err
-		case sources[src] != nil:
-			err := fmt.Errorf("fetching its repo at %s: %w", src, sources[src])
-			return "", false, err
-		case spec.Isolation == config.IsolationWorktree || spec.Shared():
-			return "", false, nil
-		default:
-			err := gitops.RefreshFromSource(ctx, t.Path, src)
+		src := sourceOf[t.Path]
+		if src != "" && fetched[src] != nil {
+			err := fmt.Errorf("%w at %s: %w", errRepoUnfetched, src, fetched[src])
 			return "", false, err
 		}
+		// A worktree has what its repo just fetched.
+		worktree := spec.Isolation == config.IsolationWorktree || spec.Shared()
+		if src != "" && worktree {
+			return "", false, nil
+		}
+		err := fetchWithin(ctx, cfg.ResolveForRepo(t.Repo).Sync.TimeoutPerRepo, func(ctx context.Context) error {
+			if src == "" {
+				err := fetch(ctx, t.Path, t.SSHKey)
+				return err
+			}
+			err := gitops.RefreshFromSource(ctx, t.Path, src)
+			return err
+		})
+		return "", false, err
 	})
 	return results
+}
+
+// fetchWithin runs fetch within limit, sync.timeout_per_repo's.
+func fetchWithin(ctx context.Context, limit time.Duration, fetch func(context.Context) error) error {
+	fctx, cancel := ctxutil.WithTimeout(ctx, limit)
+	defer cancel()
+	err := fetch(fctx)
+	err = ctxutil.TimedOut(fctx, err, "fetch", limit, "sync.timeout_per_repo")
+	return err
+}
+
+// repoAt is the key of the tracked repo whose clone is at path, and the rule
+// that discovered it; "" when there is none.
+func repoAt(st *state.State, path string) (key, rule string) {
+	for k, r := range st.Repos {
+		if r.LocalPath == path {
+			return k, r.DiscoveredBy
+		}
+	}
+	return "", ""
 }
 
 // WSCommitCmd commits changes in every copy.
@@ -292,7 +353,7 @@ func (c *WSPullCmd) Run(ctx *Context) error {
 		}
 	}
 	unfetched := map[string]error{}
-	for _, r := range fetchCopies(gctx, cfg, st, spec, fromBase) {
+	for _, r := range fetchCopies(gctx, cfg, st, spec, fromBase, gitops.Fetch) {
 		if r.Err != nil {
 			unfetched[r.Path] = r.Err
 		}

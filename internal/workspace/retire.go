@@ -99,21 +99,29 @@ func Retire(ctx context.Context, spec *Spec, ws *state.WorkspaceState, agent str
 			}
 		}
 		if archived != "" {
-			entry := state.ArchiveEntry{Path: archived, Repo: l.Repo, Workspace: spec.Name, Agent: agent,
-				Source: l.Path, Branch: l.Branch, CopyID: tomb.CopyID, Created: now}
-			meta, id, err := gitops.ReadArchive(archived)
-			if err == nil {
-				entry.ID, entry.Work, entry.Created = id, meta.Work, meta.Created
-				if meta.Branch != "" {
-					entry.Branch = meta.Branch
-				}
-			}
+			entry := archiveEntry(l, archived, tomb.CopyID, now)
 			tomb.Archive = entry.ID
 			out.Archives = append(out.Archives, entry)
 		}
 		out.Tombstones = append(out.Tombstones, tomb)
 	}
 	return out
+}
+
+// archiveEntry is the catalog entry of the archive of copy l at path, made
+// at about now.
+func archiveEntry(l Located, path, copyID string, now time.Time) state.ArchiveEntry {
+	entry := state.ArchiveEntry{Path: path, Repo: l.Repo, Workspace: l.Workspace, Agent: l.Agent,
+		Source: l.Path, Branch: l.Branch, CopyID: copyID, Created: now}
+	meta, id, err := gitops.ReadArchive(path)
+	if err != nil {
+		return entry
+	}
+	entry.ID, entry.Work, entry.Created = id, meta.Work, meta.Created
+	if meta.Branch != "" {
+		entry.Branch = meta.Branch
+	}
+	return entry
 }
 
 // takeLease takes the agent's replica whole for a retirement, stopping its

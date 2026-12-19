@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 )
 
@@ -277,7 +278,7 @@ func remoteBranchExists(ctx context.Context, repo, branch string) bool {
 // RefreshFromSource updates the copy's view of origin from its source
 // without the network: whatever the source last fetched.
 func RefreshFromSource(ctx context.Context, copyPath, source string) error {
-	_, err := Git(ctx, copyPath, "fetch", "--quiet", "--prune", "--no-tags", source, sourceRefspec)
+	_, err := Git(ctx, copyPath, "fetch", "--quiet", "--prune", "--no-tags", "--no-recurse-submodules", source, sourceRefspec)
 	return err
 }
 
@@ -346,4 +347,116 @@ func Source(ctx context.Context, path string) string {
 		return ""
 	}
 	return url
+}
+
+// Keeper returns source, where the repo of the checkout at repoPath is, when
+// that keeps its own history once the checkout is deleted. It returns "" when
+// no repository is there, and when deleting the checkout takes it or objects
+// of its along (see survives): a tracked clone can be a workspace's copy too.
+func Keeper(ctx context.Context, repoPath, source string) string {
+	if source == "" || !HasGitDir(source) {
+		return ""
+	}
+	deleted := []string{repoPath}
+	dirs := ResolveGitDirs(ctx, repoPath)
+	if dirs.GitDir == dirs.CommonDir {
+		deleted = append(deleted, dirs.CommonDir)
+	}
+	if !survives(ctx, source, deleted) {
+		return ""
+	}
+	return source
+}
+
+// survives reports whether the repository at repoPath is whole without the
+// directories deleted: neither it nor an object directory it reads, its own or
+// one it borrows from, is one of them or inside one. Failing to tell counts as
+// no.
+func survives(ctx context.Context, repoPath string, deleted []string) bool {
+	var gone []os.FileInfo
+	for _, dir := range deleted {
+		info, err := os.Stat(dir)
+		if err != nil || !info.IsDir() {
+			return false
+		}
+		gone = append(gone, info)
+	}
+	common := ResolveGitDirs(ctx, repoPath).CommonDir
+	stores, err := objectDirs(common)
+	if err != nil {
+		return false
+	}
+	needed := append([]string{repoPath, common}, stores...)
+	for _, path := range needed {
+		inside, err := isInside(path, gone)
+		if err != nil || inside {
+			return false
+		}
+	}
+	return true
+}
+
+// isInside reports whether path is one of dirs or below one, wherever
+// symlinks lead and however the paths are written.
+func isInside(path string, dirs []os.FileInfo) (bool, error) {
+	path, err := filepath.EvalSymlinks(path)
+	if err != nil {
+		return false, err
+	}
+	for {
+		info, err := os.Stat(path)
+		if err != nil {
+			return false, err
+		}
+		for _, dir := range dirs {
+			if os.SameFile(info, dir) {
+				return true, nil
+			}
+		}
+		parent := filepath.Dir(path)
+		if parent == path {
+			return false, nil
+		}
+		path = parent
+	}
+}
+
+// objectDirs lists the object directories the repository with the common git
+// directory commonDir reads: its own, and those it and they borrow from
+// through git's alternates. One that is gone is left out, as git passes over
+// it.
+func objectDirs(commonDir string) ([]string, error) {
+	own := filepath.Join(commonDir, "objects")
+	dirs := []string{own}
+	for i := 0; i < len(dirs); i++ {
+		data, err := os.ReadFile(filepath.Join(dirs[i], "info", "alternates"))
+		if errors.Is(err, fs.ErrNotExist) {
+			continue
+		}
+		if err != nil {
+			return nil, err
+		}
+		for _, line := range strings.Split(string(data), "\n") {
+			if line == "" || strings.HasPrefix(line, "#") {
+				continue
+			}
+			// Git quotes a path with unusual characters as C does.
+			if strings.HasPrefix(line, `"`) {
+				line, err = strconv.Unquote(line)
+				if err != nil {
+					err = fmt.Errorf("reading the alternates of %s: %w", dirs[i], err)
+					return nil, err
+				}
+			}
+			if !filepath.IsAbs(line) {
+				line = filepath.Join(dirs[i], line)
+			}
+			_, err = os.Stat(line)
+			if errors.Is(err, fs.ErrNotExist) || slices.Contains(dirs, line) {
+				continue
+			}
+			dirs = append(dirs, line)
+		}
+	}
+	return dirs, nil
 }

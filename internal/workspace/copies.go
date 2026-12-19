@@ -64,6 +64,14 @@ func SourceOf(ctx context.Context, c Copy) string {
 	return source
 }
 
+// KeeperOf returns the repo that keeps its own history once copy c is gone:
+// its source, unless that is missing or is the copy itself, as when a tracked
+// clone was adopted as one. "" when there is none.
+func KeeperOf(ctx context.Context, c Copy) string {
+	keeper := gitops.Keeper(ctx, c.Path, SourceOf(ctx, c))
+	return keeper
+}
+
 // UniqueWorkOf reports the work removing copy c would lose: a worktree's
 // working tree and detached commits (its branch stays in the repo), all of a
 // clone's unique work. A copy missing from disk has none.
@@ -72,7 +80,7 @@ func UniqueWorkOf(ctx context.Context, isolation string, c Copy) (work gitops.Un
 	if errors.Is(statErr, fs.ErrNotExist) {
 		return work, false, nil
 	}
-	work, err = gitops.InspectUniqueWork(ctx, c.Path)
+	work, err = gitops.InspectUniqueWork(ctx, c.Path, KeeperOf(ctx, c))
 	if err != nil {
 		return work, false, err
 	}
@@ -81,6 +89,91 @@ func UniqueWorkOf(ctx context.Context, isolation string, c Copy) (work gitops.Un
 		lost = work.LostWithWorktree()
 	}
 	return work, lost, nil
+}
+
+// UnfinishedWork is UniqueWorkOf without the commits whose work the copy's
+// base already has, merged there as other commits (gitops.Landed): what
+// still needs someone. lost is whether there is any. Removing the copy
+// archives those commits all the same.
+func (s *Spec) UnfinishedWork(ctx context.Context, l Located) (work gitops.UniqueWork, lost bool, err error) {
+	work, lost, err = UniqueWorkOf(ctx, s.Isolation, l.Copy)
+	if err != nil || !lost {
+		return work, lost, err
+	}
+	rest, lost := s.besidesCommits(work)
+	if lost {
+		return work, true, nil
+	}
+	revs := gitops.LocalWork()
+	if s.Isolation == config.IsolationWorktree {
+		// The repo keeps the branches of a worktree that is removed.
+		revs = []string{"HEAD"}
+	}
+	landed, err := s.landed(ctx, l, revs)
+	if err != nil || !landed {
+		return work, true, err
+	}
+	return rest, false, nil
+}
+
+// besidesCommits is work without its commits, and whether removing the copy
+// would still lose some of it.
+func (s *Spec) besidesCommits(work gitops.UniqueWork) (rest gitops.UniqueWork, lost bool) {
+	rest = work
+	rest.UnpushedCommits, rest.DetachedCommits, rest.OtherRefCommits = 0, 0, 0
+	lost = rest.LostWithClone()
+	if s.Isolation == config.IsolationWorktree {
+		lost = rest.LostWithWorktree()
+	}
+	return rest, lost
+}
+
+// HeldByCommits reports whether commits alone hold agent's replica, so that a
+// fetch can show it vacant: no copy of it is missing or holds other work, such
+// as uncommitted files.
+func (s *Spec) HeldByCommits(ctx context.Context, agent string) (bool, error) {
+	for _, l := range OfAgent(s.Targets(), agent) {
+		if !gitops.HasGitDir(l.Path) {
+			return false, nil
+		}
+		work, _, err := UniqueWorkOf(ctx, s.Isolation, l.Copy)
+		if err != nil {
+			return false, err
+		}
+		_, lost := s.besidesCommits(work)
+		if lost {
+			return false, nil
+		}
+	}
+	return true, nil
+}
+
+// UnfinishedOnBranch counts the commits only copy l's agent branch has
+// (gitops.CommitsOnlyOn): none when the copy's base has their work.
+func (s *Spec) UnfinishedOnBranch(ctx context.Context, l Located) (int, error) {
+	only, err := gitops.CommitsOnlyOn(ctx, l.Path, KeeperOf(ctx, l.Copy), l.Branch)
+	if err != nil || only == 0 {
+		return only, err
+	}
+	landed, err := s.landed(ctx, l, []string{"refs/heads/" + l.Branch})
+	if err != nil {
+		return only, err
+	}
+	if landed {
+		return 0, nil
+	}
+	return only, nil
+}
+
+// landed reports whether copy l's base has the work of every commit revs
+// reach that no remote does.
+func (s *Spec) landed(ctx context.Context, l Located, revs []string) (bool, error) {
+	base := s.Base(ctx, l)
+	if base == "" {
+		return false, nil
+	}
+	landed, err := gitops.Landed(ctx, l.Path, KeeperOf(ctx, l.Copy), base, revs)
+	return landed, err
 }
 
 // RemoveCopy deletes copy c from disk: a worktree from its repo, where its
@@ -112,10 +205,7 @@ func RemoveCopy(ctx context.Context, isolation string, c Copy, archiveDir, name 
 	}
 	// The repo the copy was made from keeps what the copy shares with its
 	// remotes, so its bundle needn't hold that again.
-	base := SourceOf(ctx, c)
-	if gitops.HasGitDir(base) {
-		opts.Base = base
-	}
+	opts.Base = KeeperOf(ctx, c)
 	archived, err := gitops.RemoveClone(ctx, c.Path, archiveDir, name, opts)
 	return archived, err
 }

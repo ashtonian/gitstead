@@ -137,16 +137,48 @@ func onBranch(ctx context.Context, repoPath string) bool {
 	return err == nil
 }
 
-// StartAfresh puts the clean copy at repoPath on branch, started over at
-// ref with no upstream, and brings its submodules to what ref records: a
-// copy handed to a new agent starts where a new copy would. Everything the
-// branch held before must be reachable elsewhere (CommitsOnlyOn is 0); git
-// refuses, and leaves the copy as it was, when a change is in the way.
-func StartAfresh(ctx context.Context, repoPath, branch, ref string) error {
-	_, err := Git(ctx, repoPath, "switch", "--quiet", "--no-track", "--force-create", branch, ref)
+// FreshStart says where StartAfresh starts a copy, and where it saves what
+// that drops.
+type FreshStart struct {
+	// Branch is the branch the copy starts on, at Ref.
+	Branch, Ref string
+	// ArchiveDir is where an archive is written, its ID starting with
+	// ArchiveName.
+	ArchiveDir, ArchiveName string
+	// Base and Repo are RemoveOptions' for that archive.
+	Base, Repo string
+}
+
+// StartAfresh puts the clean copy at repoPath on opts.Branch, started over
+// at opts.Ref with no upstream, and brings its submodules to what that ref
+// records: a copy handed to a new agent starts where a new copy would.
+// Commits only the branch or HEAD has (Landed ones, when the copy is one
+// nobody needs) are archived first, since nothing but reflogs would hold
+// them; it returns the archive's path, "" when there were none. A copy git is
+// busy in, or whose commits can't be archived, is left as it was, and git
+// refuses, leaving it so too, when a change is in the way.
+func StartAfresh(ctx context.Context, repoPath string, opts FreshStart) (archived string, err error) {
+	branch, ref := opts.Branch, opts.Ref
+	err = checkSwitchable(ctx, repoPath, branch)
+	if err != nil {
+		err = fmt.Errorf("starting %s afresh: %w", branch, err)
+		return "", err
+	}
+	scope := scopeClone
+	dirs := ResolveGitDirs(ctx, repoPath)
+	if dirs.GitDir != dirs.CommonDir {
+		scope = scopeWorktree
+	}
+	aopts := archiveOptions{scope: scope, branch: branch, ref: ref, base: opts.Base, repo: opts.Repo}
+	archived, err = archive(ctx, repoPath, opts.ArchiveDir, opts.ArchiveName, aopts)
+	if err != nil {
+		err = fmt.Errorf("archiving the commits only %s has: %w", branch, err)
+		return "", err
+	}
+	_, err = Git(ctx, repoPath, "switch", "--quiet", "--no-track", "--force-create", branch, ref)
 	if err != nil {
 		err = fmt.Errorf("starting %s afresh at %s: %w", branch, ref, err)
-		return err
+		return archived, err
 	}
 	// --force-create keeps an existing branch's upstream: the last agent's
 	// published branch, which status, pull and publish would then follow.
@@ -154,42 +186,125 @@ func StartAfresh(ctx context.Context, repoPath, branch, ref string) error {
 		_, err = Git(ctx, repoPath, "branch", "--unset-upstream", branch)
 		if err != nil {
 			err = fmt.Errorf("dropping %s's upstream: %w", branch, err)
-			return err
+			return archived, err
 		}
 	}
 	if !fileExists(filepath.Join(repoPath, ".gitmodules")) {
-		return nil
+		return archived, nil
 	}
 	_, err = Git(ctx, repoPath, "submodule", "update", "--init", "--recursive", "--quiet")
 	if err != nil {
-		err = fmt.Errorf("checking out %s's submodules: %w", ref, err)
+		err = &SubmoduleError{Path: repoPath, Err: err}
+		return archived, err
+	}
+	return archived, nil
+}
+
+// checkSwitchable returns an error wrapping ErrBusy when git is using what
+// switching the copy at repoPath to branch changes: its index or HEAD or one
+// of its submodules', or the branch, which another worktree may have checked
+// out, or when a rebase, merge, cherry-pick or revert is under way in one.
+// Other locks are no reason to wait: the
+// repository of a linked worktree is every agent's, and one of them is often
+// committing or collecting garbage there.
+func checkSwitchable(ctx context.Context, repoPath, branch string) error {
+	ref := "refs/heads/" + branch
+	current, _ := Git(ctx, repoPath, "symbolic-ref", "-q", "HEAD")
+	if current != ref {
+		elsewhere, err := Git(ctx, repoPath, "for-each-ref", "--format=%(worktreepath)", ref)
+		if err != nil {
+			err = fmt.Errorf("looking for %s's worktree: %w", branch, err)
+			return err
+		}
+		if elsewhere != "" {
+			err = fmt.Errorf("%w: %s is checked out at %s", ErrBusy, branch, elsewhere)
+			return err
+		}
+	}
+	subs, err := Submodules(ctx, repoPath)
+	if err != nil {
 		return err
+	}
+	shared := ResolveGitDirs(ctx, repoPath).CommonDir
+	locks := []string{filepath.Join(shared, filepath.FromSlash(ref)+".lock")}
+	copies := []string{repoPath}
+	for _, sub := range subs {
+		copies = append(copies, filepath.Join(repoPath, sub))
+	}
+	for _, path := range copies {
+		gitDir := ResolveGitDirs(ctx, path).GitDir
+		for _, name := range perWorktreeLockFiles {
+			locks = append(locks, filepath.Join(gitDir, name))
+		}
+		op := operationInProgress(gitDir)
+		if op != "" {
+			err = fmt.Errorf("%w: a %s is in progress in %s; finish or abort it first", ErrBusy, op, path)
+			return err
+		}
+	}
+	for _, lock := range locks {
+		if fileExists(lock) {
+			err = fmt.Errorf("%w: %s exists; if no git command is running there, delete it", ErrBusy, lock)
+			return err
+		}
 	}
 	return nil
 }
 
 // CommitsOnlyOn counts the commits local branch reaches that no other
-// branch, remote-tracking branch, tag or stash does: what moving the branch
-// would orphan. A branch that doesn't exist reaches none.
-func CommitsOnlyOn(ctx context.Context, repoPath, branch string) (int, error) {
-	ref := "refs/heads/" + branch
-	if GitExitCode(ctx, repoPath, "rev-parse", "--verify", "-q", ref) != 0 {
-		return 0, nil
+// branch or tag does and that aren't pushed (see pushed): what moving the
+// branch would orphan. A stash made on top of them doesn't count, since
+// popping it would let them go. A branch that doesn't exist reaches none.
+func CommitsOnlyOn(ctx context.Context, repoPath, keeper, branch string) (int, error) {
+	exists, err := hasRef(ctx, repoPath, "refs/heads/"+branch)
+	if err != nil || !exists {
+		return 0, err
 	}
-	others, err := Git(ctx, repoPath, "for-each-ref", "--format=%(refname)", "refs/heads", "refs/remotes", "refs/tags", "refs/stash")
+	n, err := countOnlyOn(ctx, repoPath, keeper, branch, []string{"refs/heads/" + branch})
+	return n, err
+}
+
+// hasRef reports whether ref, a full name or HEAD, exists in the repository
+// at repoPath; HEAD doesn't on a branch with no commits yet. Failing to tell
+// is an error: work a missing ref would hold must not be taken for none.
+func hasRef(ctx context.Context, repoPath, ref string) (bool, error) {
+	_, err := Git(ctx, repoPath, "rev-parse", "--verify", "--quiet", ref)
+	if exitedWith(err, 1) {
+		return false, nil
+	}
+	if err != nil {
+		err = fmt.Errorf("looking for %s in %s: %w", ref, repoPath, err)
+		return false, err
+	}
+	return true, nil
+}
+
+// countOnlyOn counts the commits revs reach that aren't pushed (see pushed)
+// and that no tag or local branch but branch does.
+func countOnlyOn(ctx context.Context, repoPath, keeper, branch string, revs []string) (int, error) {
+	kept, err := keptBy(ctx, keeper, repoPath)
+	if err != nil {
+		return 0, err
+	}
+	others, err := Git(ctx, repoPath, "for-each-ref", "--format=%(refname)", "refs/heads", "refs/tags", "refs/remotes/origin")
 	if err != nil {
 		err = fmt.Errorf("listing refs of %s: %w", repoPath, err)
 		return 0, err
 	}
 	// On stdin: a repository can have more refs than a command line holds.
-	var revs strings.Builder
-	revs.WriteString(ref + "\n")
+	var walk strings.Builder
+	for _, rev := range revs {
+		walk.WriteString(rev + "\n")
+	}
 	for _, other := range strings.Split(others, "\n") {
-		if other != "" && other != ref {
-			revs.WriteString("^" + other + "\n")
+		if other != "" && other != "refs/heads/"+branch {
+			walk.WriteString("^" + other + "\n")
 		}
 	}
-	out, err := gitWithStdin(ctx, repoPath, nil, []byte(revs.String()), "rev-list", "--count", "--stdin")
+	for _, commit := range kept {
+		walk.WriteString("^" + commit + "\n")
+	}
+	out, err := gitWithStdin(ctx, repoPath, nil, []byte(walk.String()), "rev-list", "--count", "--stdin")
 	if err != nil {
 		err = fmt.Errorf("counting commits only %s reaches: %w", branch, err)
 		return 0, err

@@ -126,13 +126,51 @@ whatever the isolation -- and starts it afresh: fetched, back on the agent's
 branch at its base with no upstream, as a new copy starts, its last pull
 request forgotten, running the profile's `command` rather than `resume`. With
 none free it makes the next one, up to `max_agents`, and starts that afresh
-too; past that it refuses and says what each replica is doing. Each replica's
-lease is taken before it is checked again, so runs started at once never
-share one. A replica holding work that no one runs in is never handed on: it
+too. Past that it fetches the replicas only commits hold, for up to 30 seconds,
+in case theirs have landed since, and otherwise refuses and says what each
+replica is doing. Each replica's lease is taken before it is checked again, so
+runs started at once never share one.
+
+Commits are pushed once a branch on `origin` has them. So are those a clone
+started with, pushed to or fetched from the repo it was made from, while a
+branch there has them. One that repo fetched from the clone isn't, until the
+clone fetches it back: it can have come without its LFS objects. A branch on any other remote, such as a fork an agent added,
+doesn't count: gitstead doesn't follow when it is deleted there. Nor do
+the branches of a tracked clone that `ws adopt` made a copy itself: deleting it
+would delete them. What is already on `base_ref` isn't an agent's work,
+whichever remote that is on.
+
+Commits whose work has *landed* don't hold a replica, though they aren't
+pushed: a pull request merged by squash or rebase puts the work on the default
+branch (or `base_ref`) as new commits, and deleting its branch leaves the
+agent's originals unpushed. gitstead tells by merging: the work has landed
+when some commit on the base already has every change the branch makes. Such
+a replica is claimed when no untouched one is free, before another is made.
+Its old commits are [archived](ARCHIVES.md) first, as a removed clone's are;
+a removed worktree leaves them on its branch, in the repo.
+
+Every local branch and tag of a clone is asked about by itself. One left on an
+experiment that was taken out before the merge still holds the replica, and
+so does a backup of lines that changed again: delete the ones you don't need.
+A branch merged only in part, or with conflicts resolved on the way or by a
+merge driver, still counts as unfinished too. Telling needs git 2.38 or later.
+For a clean copy level with its upstream, or of a replica made past `agents`,
+`ws prune --dry-run` says what work keeps it.
+
+A replica holding work that no one runs in is never handed on: it
 is its agent's to resume by name (`ws run <workspace> <agent>`), publish or
 retire. A worktree's branch outlives the worktree, so a replica made again
 under a name whose branch still holds commits only it has is kept, holding
-them for its agent to find, and the claim moves on to the next name.
+them for its agent to find, and the claim moves on to the next name. So is a
+replica whose commits were on a branch that the claim's fetch finds deleted
+from `origin`, unless they landed. `ws release` and `ws prune` fetch before
+they decide too, and keep what they can't fetch.
+
+A claim passes over a free replica that has something wrong with it, says
+what, and takes the next. Put right what it names: delete a lock a crashed git
+command left (`index.lock`) once no git command is running there, or finish or
+abort a rebase. When the repo itself can't be fetched, or submodules its base
+records can't be checked out, the claim fails instead of trying the others.
 
 A run's lease covers what runs under it. A shell or an agent working in a
 replica outside `ws run` -- the shell a run leaves behind included -- holds
@@ -340,7 +378,7 @@ When an agent is done, `gitstead ws retire <workspace> <agent...>` (or
 1. It takes the agent's lease, so no run starts meanwhile; a running agent is
    kept unless `--stop` ends its run first.
 2. Each copy is inspected afresh -- changed and untracked files, stashes,
-   commits no remote has, a detached HEAD, an unfinished rebase or merge, and
+   unpushed commits, a detached HEAD, an unfinished rebase or merge, and
    the same inside each submodule -- and what would be lost is written to a
    verified bundle in `backup.archive_dir`, each submodule's to its own; a
    clone's Git LFS objects, which a bundle only points to, are kept beside it.
@@ -383,7 +421,7 @@ that act on copies take `--agent` to pick one agent's.
 | `pull <name>` | Bring every copy up to what `status` compares it with: its upstream (`git pull`), or for an agent branch without one what it started from (`base_ref`, else origin's default branch), fetched first as `fetch` fetches it. Fast-forwards only, unless `--rebase`; a copy that has diverged, has a change in the way, or whose rebase stops is left as it was, with the reason. Backs up dirty copies first (`--backup-first`, on by default). |
 | `commit`, `push`, `exec` | Run across copies. |
 | `backup <name>` / `recover <name>` | Back up / restore each copy's WIP (`--offsite`; `recover --into`/`--apply`). |
-| `prune <name>` | Remove copies with no unique work: clean, no stash, nothing unpushed, verified by a full inspection. A copy of a replica the workspace always has needs an upstream it is level with; one made past `agents` doesn't, but needs no commit only its agent branch has. `--dry-run`, `--all`. |
+| `prune <name>` | Remove copies with no unique work: clean, no stash, nothing unpushed but commits whose work has [landed](#claiming-replicas-runs-and-subagents), verified by a full inspection. A clone's landed commits are archived; a worktree's stay on its branch. A copy of a replica the workspace always has needs an upstream it is level with; one made past `agents` doesn't, but needs no commit only its agent branch has, landed ones aside. `--dry-run`, `--all`. |
 | `ls` | List workspaces, created and declared. |
 | `rm <name>` | Forget the workspace, leaving its files. `--delete` retires every copy; `--force` discards unique work instead; `--offsite` takes each copy offsite first and keeps any it can't; `--stop` ends running agents first. |
 | `adopt <name> <dir>` | Record a directory of existing checkouts as a workspace, one agent per checkout. |
