@@ -166,7 +166,8 @@ func Pick(ctx context.Context, spec *Spec, ws *state.WorkspaceState, stateDir st
 		return nil, interrupted
 	}
 	for _, name := range spec.Claimable {
-		if spec.Replica(name) != nil || ws.Replica(name) != nil {
+		made := spec.Replica(name) != nil || ws.Replica(name) != nil
+		if made {
 			continue
 		}
 		picked, err := take(agents.LeasePath(stateDir, spec.Name, name), name, holder)
@@ -225,7 +226,8 @@ func take(path, agent string, holder agents.Holder) (*Picked, error) {
 
 func retiring(ws *state.WorkspaceState, agent string) bool {
 	r := ws.Replica(agent)
-	return r != nil && !r.Retiring.IsZero()
+	underway := r != nil && !r.Retiring.IsZero()
+	return underway
 }
 
 // untouched reports whether every copy of r is there and holds nothing of

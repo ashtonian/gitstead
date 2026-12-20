@@ -116,7 +116,8 @@ type Workspace struct {
 func (c *Config) FindWorkspace(name string) *Workspace {
 	for i := range c.Workspaces {
 		if c.Workspaces[i].Name == name {
-			return &c.Workspaces[i]
+			decl := &c.Workspaces[i]
+			return decl
 		}
 	}
 	return nil
@@ -126,7 +127,8 @@ func (c *Config) FindWorkspace(name string) *Workspace {
 func (c *Config) FindAgent(name string) *AgentProfile {
 	for i := range c.Agents {
 		if c.Agents[i].Name == name {
-			return &c.Agents[i]
+			profile := &c.Agents[i]
+			return profile
 		}
 	}
 	return nil
@@ -198,7 +200,8 @@ func (w Workspace) PortBlock() (base, count int) {
 
 // Dir is the workspace's directory under its root. w must have its defaults.
 func (w Workspace) Dir() string {
-	return filepath.Join(w.Root, w.Name)
+	dir := filepath.Join(w.Root, w.Name)
+	return dir
 }
 
 // AgentNames names the workspace's agents, 1 to Agents: those it always
@@ -219,23 +222,28 @@ func (w Workspace) ClaimNames() ([]string, error) {
 func (w Workspace) agentNames(count int) ([]string, error) {
 	tmpl, err := template.New("agent_name").Option("missingkey=error").Parse(w.AgentName)
 	if err != nil {
-		return nil, fmt.Errorf("agent_name %q: %w", w.AgentName, err)
+		err = fmt.Errorf("agent_name %q: %w", w.AgentName, err)
+		return nil, err
 	}
 	names := make([]string, 0, count)
 	for n := 1; n <= count; n++ {
 		var b bytes.Buffer
-		if err := tmpl.Execute(&b, struct {
+		err = tmpl.Execute(&b, struct {
 			N         int
 			Workspace string
-		}{n, w.Name}); err != nil {
-			return nil, fmt.Errorf("agent_name %q: %w", w.AgentName, err)
+		}{n, w.Name})
+		if err != nil {
+			err = fmt.Errorf("agent_name %q: %w", w.AgentName, err)
+			return nil, err
 		}
 		name := b.String()
 		if !validName(name) {
-			return nil, fmt.Errorf("agent_name %q gives %q for agent %d; a name is letters, digits, '-', '_' and '.', starting with a letter or digit", w.AgentName, name, n)
+			err = fmt.Errorf("agent_name %q gives %q for agent %d; a name is letters, digits, '-', '_' and '.', starting with a letter or digit", w.AgentName, name, n)
+			return nil, err
 		}
 		if slices.Contains(names, name) {
-			return nil, fmt.Errorf("agent_name %q gives %q twice; include {{.N}}", w.AgentName, name)
+			err = fmt.Errorf("agent_name %q gives %q twice; include {{.N}}", w.AgentName, name)
+			return nil, err
 		}
 		names = append(names, name)
 	}
@@ -247,18 +255,22 @@ func (w Workspace) agentNames(count int) ([]string, error) {
 func (w Workspace) BranchFor(agent string, n int, repo string) (string, error) {
 	tmpl, err := template.New("branch").Option("missingkey=error").Parse(w.Branch)
 	if err != nil {
-		return "", fmt.Errorf("branch %q: %w", w.Branch, err)
+		err = fmt.Errorf("branch %q: %w", w.Branch, err)
+		return "", err
 	}
 	var b bytes.Buffer
-	if err := tmpl.Execute(&b, struct {
+	err = tmpl.Execute(&b, struct {
 		Workspace, Agent, Repo string
 		N                      int
-	}{w.Name, agent, repo, n}); err != nil {
-		return "", fmt.Errorf("branch %q: %w", w.Branch, err)
+	}{w.Name, agent, repo, n})
+	if err != nil {
+		err = fmt.Errorf("branch %q: %w", w.Branch, err)
+		return "", err
 	}
 	branch := b.String()
 	if !ValidBranch(branch) {
-		return "", fmt.Errorf("branch %q gives %q, which git doesn't allow as a branch name", w.Branch, branch)
+		err = fmt.Errorf("branch %q gives %q, which git doesn't allow as a branch name", w.Branch, branch)
+		return "", err
 	}
 	return branch, nil
 }
@@ -268,7 +280,8 @@ var nameRE = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]*$`)
 // validName reports whether name is usable as a workspace or agent name: in
 // paths, branch names, refs and terminal session names.
 func validName(name string) bool {
-	return len(name) <= 64 && nameRE.MatchString(name) && !strings.HasSuffix(name, ".lock") && !strings.Contains(name, "..")
+	valid := len(name) <= 64 && nameRE.MatchString(name) && !strings.HasSuffix(name, ".lock") && !strings.Contains(name, "..")
+	return valid
 }
 
 // ValidBranch reports whether git accepts name as a branch name, following
@@ -297,27 +310,35 @@ func validateWorkspaces(cfg *Config) error {
 	agents := map[string]bool{}
 	for _, a := range cfg.Agents {
 		if !validName(a.Name) {
-			return fmt.Errorf("agent %q: a name is letters, digits, '-', '_' and '.', starting with a letter or digit", a.Name)
+			err := fmt.Errorf("agent %q: a name is letters, digits, '-', '_' and '.', starting with a letter or digit", a.Name)
+			return err
 		}
 		if agents[a.Name] {
-			return fmt.Errorf("duplicate agent name: %q", a.Name)
+			err := fmt.Errorf("duplicate agent name: %q", a.Name)
+			return err
 		}
 		agents[a.Name] = true
 	}
 
-	if a := cfg.WorkspaceDefaults.Agent; a != "" && len(cfg.Agents) > 0 && cfg.FindAgent(a) == nil {
-		return fmt.Errorf("workspace_defaults.agent: unknown agent %q (declare it under agents:)", a)
+	defaultAgent := cfg.WorkspaceDefaults.Agent
+	unknown := defaultAgent != "" && len(cfg.Agents) > 0 && cfg.FindAgent(defaultAgent) == nil
+	if unknown {
+		err := fmt.Errorf("workspace_defaults.agent: unknown agent %q (declare it under agents:)", defaultAgent)
+		return err
 	}
-	if err := checkEnv("workspace_defaults", cfg.WorkspaceDefaults.Env); err != nil {
+	err := checkEnv("workspace_defaults", cfg.WorkspaceDefaults.Env)
+	if err != nil {
 		return err
 	}
 	names := map[string]bool{}
 	for _, decl := range cfg.Workspaces {
 		if names[decl.Name] {
-			return fmt.Errorf("duplicate workspace name: %q", decl.Name)
+			err = fmt.Errorf("duplicate workspace name: %q", decl.Name)
+			return err
 		}
 		names[decl.Name] = true
-		if err := cfg.CheckWorkspace(decl); err != nil {
+		err = cfg.CheckWorkspace(decl)
+		if err != nil {
 			return err
 		}
 	}
@@ -328,16 +349,20 @@ func validateWorkspaces(cfg *Config) error {
 // line.
 func (c *Config) CheckWorkspace(decl Workspace) error {
 	if !validName(decl.Name) || strings.Contains(decl.Name, ".") {
-		return fmt.Errorf("workspace %q: a name is letters, digits, '-' and '_', starting with a letter or digit", decl.Name)
+		err := fmt.Errorf("workspace %q: a name is letters, digits, '-' and '_', starting with a letter or digit", decl.Name)
+		return err
 	}
-	if err := validateWorkspace(c, decl); err != nil {
-		return fmt.Errorf("workspace %q: %w", decl.Name, err)
+	err := validateWorkspace(c, decl)
+	if err != nil {
+		err = fmt.Errorf("workspace %q: %w", decl.Name, err)
+		return err
 	}
 	return nil
 }
 
 func validateWorkspace(cfg *Config, decl Workspace) error {
-	if err := checkEnv("env", decl.Env); err != nil {
+	err := checkEnv("env", decl.Env)
+	if err != nil {
 		return err
 	}
 	sources := 0
@@ -347,33 +372,42 @@ func validateWorkspace(cfg *Config, decl Workspace) error {
 		}
 	}
 	if sources != 1 {
-		return fmt.Errorf("set one of repos, set and path")
+		err = fmt.Errorf("set one of repos, set and path")
+		return err
 	}
 	if decl.Set != "" {
-		if _, ok := cfg.FindSet(decl.Set); !ok {
-			return fmt.Errorf("unknown set %q", decl.Set)
+		_, ok := cfg.FindSet(decl.Set)
+		if !ok {
+			err = fmt.Errorf("unknown set %q", decl.Set)
+			return err
 		}
 	}
 	for _, r := range decl.Repos {
-		if err := repourl.CheckNoCredentials(r); err != nil {
+		err = repourl.CheckNoCredentials(r)
+		if err != nil {
 			return err
 		}
 	}
 	w := cfg.WithDefaults(decl)
 	if decl.Path != "" && w.Isolation != IsolationShared {
-		return fmt.Errorf("a workspace over a path is shared; drop isolation: %s", w.Isolation)
-	}
-	if w.Isolation == IsolationShared && decl.Path == "" && (decl.Set != "" || len(decl.Repos) != 1) {
-		return fmt.Errorf("shared isolation works in one folder: give path, or exactly one repo")
-	}
-	// Every name up to max_agents, which includes the agents it always has.
-	if _, err := w.ClaimNames(); err != nil {
+		err = fmt.Errorf("a workspace over a path is shared; drop isolation: %s", w.Isolation)
 		return err
 	}
-	if w.Agent != "" && len(cfg.Agents) > 0 && cfg.FindAgent(w.Agent) == nil {
-		return fmt.Errorf("unknown agent %q (declare it under agents:)", w.Agent)
+	if w.Isolation == IsolationShared && decl.Path == "" && (decl.Set != "" || len(decl.Repos) != 1) {
+		err = fmt.Errorf("shared isolation works in one folder: give path, or exactly one repo")
+		return err
 	}
-	_, err := w.BranchFor("agent", 1, "repo")
+	// Every name up to max_agents, which includes the agents it always has.
+	_, err = w.ClaimNames()
+	if err != nil {
+		return err
+	}
+	unknown := w.Agent != "" && len(cfg.Agents) > 0 && cfg.FindAgent(w.Agent) == nil
+	if unknown {
+		err = fmt.Errorf("unknown agent %q (declare it under agents:)", w.Agent)
+		return err
+	}
+	_, err = w.BranchFor("agent", 1, "repo")
 	return err
 }
 
@@ -390,7 +424,8 @@ type SetMember struct {
 // MemberOf describes tracked repo key, found by rule, for matching sets.
 func (c *Config) MemberOf(key, rule string, hasTag func(string) bool, archived bool) SetMember {
 	m := SetMember{Key: key, Rule: rule, HasTag: hasTag, Archived: archived}
-	if a := c.AccountFor(key, rule); a != nil {
+	a := c.AccountFor(key, rule)
+	if a != nil {
 		m.Account = a.Name
 	}
 	return m
@@ -406,8 +441,13 @@ func (s *RepoSet) Matches(m SetMember) bool {
 	if len(s.Repos) == 0 && len(s.Tags) == 0 && len(s.Accounts) == 0 && len(s.Rules) == 0 {
 		return true
 	}
-	return slices.ContainsFunc(s.Repos, func(g string) bool { return repourl.MatchKey(g, m.Key) }) ||
+	globbed := func(g string) bool {
+		matched := repourl.MatchKey(g, m.Key)
+		return matched
+	}
+	selected := slices.ContainsFunc(s.Repos, globbed) ||
 		slices.ContainsFunc(s.Tags, m.HasTag) ||
 		(m.Account != "" && slices.Contains(s.Accounts, m.Account)) ||
 		(m.Rule != "" && slices.Contains(s.Rules, m.Rule))
+	return selected
 }

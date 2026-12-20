@@ -120,7 +120,8 @@ func (c *WSClaimCmd) parent(st *state.State, at string) (string, agents.RunRef, 
 		err := fmt.Errorf("%s/%s isn't running: a claim lasts as long as the run that takes it, so only a running agent can take one", name, agent)
 		return "", agents.RunRef{}, err
 	case held[0].Claim():
-		return name, *held[0].Parent, nil
+		parent := *held[0].Parent
+		return name, parent, nil
 	}
 	if caller != nil && caller.Agent == agent {
 		for _, h := range held {
@@ -278,7 +279,8 @@ func (c *WSReleaseCmd) target(st *state.State) (string, string, error) {
 	name, agent, found := strings.Cut(c.Target, "/")
 	named := found && !filepath.IsAbs(c.Target) && st.Workspaces[name] != nil
 	if named {
-		if st.Workspaces[name].Replica(agent) == nil {
+		r := st.Workspaces[name].Replica(agent)
+		if r == nil {
 			err := fmt.Errorf("no agent %q in workspace %q", agent, name)
 			return "", "", err
 		}
@@ -356,7 +358,8 @@ func claimReplica(ctx *Context, cfg *config.Config, st *state.State, name string
 		vacant, err := readyReplica(ctx, cfg, st, name, picked)
 		if err != nil {
 			picked.Release()
-			if picked.New || failsEveryReplica(ctx.GoCtx(), err) {
+			endsClaim := picked.New || failsEveryReplica(ctx.GoCtx(), err)
+			if endsClaim {
 				err = fmt.Errorf("readying %s/%s: %w", name, picked.Agent, err)
 				return nil, err
 			}
@@ -447,7 +450,8 @@ func refetchReplicas(ctx context.Context, cfg *config.Config, st *state.State, s
 	fctx, cancel := context.WithTimeout(ctx, refetchLimit)
 	defer cancel()
 	results := fetchCopies(fctx, cfg, st, spec, targets, fetchPushed(spec))
-	if errors.Is(fctx.Err(), context.DeadlineExceeded) {
+	timedOut := errors.Is(fctx.Err(), context.DeadlineExceeded)
+	if timedOut {
 		fmt.Fprintf(os.Stderr, "gitstead: fetching the replicas of %s that hold work took over %s; going by the last fetch ('gitstead ws fetch %s' has longer)\n", spec.Name, refetchLimit, spec.Name)
 		return
 	}
@@ -481,12 +485,16 @@ func vacantOnceFetched(ctx context.Context, cfg *config.Config, st *state.State,
 // which a claim holds, as ws ensure makes missing copies, and nothing else
 // of the workspace.
 func makeReplica(ctx *Context, cfg *config.Config, st *state.State, name, agent string) error {
-	if cfg.FindWorkspace(name) == nil {
+	decl := cfg.FindWorkspace(name)
+	if decl == nil {
 		err := fmt.Errorf("workspace %q isn't declared in config, so it has no max_agents to grow to", name)
 		return err
 	}
 	scope := workspace.Scope{
-		Only: func(n string) bool { return n == name },
+		Only: func(n string) bool {
+			same := n == name
+			return same
+		},
 		Grow: map[string][]string{name: {agent}},
 	}
 	prefix := name + "/" + agent
@@ -513,7 +521,8 @@ func makeReplica(ctx *Context, cfg *config.Config, st *state.State, name, agent 
 	if err != nil {
 		return err
 	}
-	if st.Workspaces[name].Replica(agent) == nil {
+	made := st.Workspaces[name].Replica(agent)
+	if made == nil {
 		err = fmt.Errorf("no copy of %s was made", prefix)
 		return err
 	}

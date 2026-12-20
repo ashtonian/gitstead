@@ -49,7 +49,8 @@ func LocalWork() []string {
 
 // LostWithClone reports whether deleting a whole clone would lose work.
 func (u UniqueWork) LostWithClone() bool {
-	return u.inWorkingTree() || u.Stashes > 0 || u.UnpushedCommits > 0 || u.OtherRefCommits > 0 || len(u.Submodules) > 0
+	lost := u.inWorkingTree() || u.Stashes > 0 || u.UnpushedCommits > 0 || u.OtherRefCommits > 0 || len(u.Submodules) > 0
+	return lost
 }
 
 // LostWithWorktree reports whether removing a linked worktree would lose work.
@@ -57,11 +58,13 @@ func (u UniqueWork) LostWithClone() bool {
 // working tree, index, submodules and commits reachable only from a detached
 // HEAD don't.
 func (u UniqueWork) LostWithWorktree() bool {
-	return u.inWorkingTree() || u.DetachedCommits > 0 || len(u.Submodules) > 0
+	lost := u.inWorkingTree() || u.DetachedCommits > 0 || len(u.Submodules) > 0
+	return lost
 }
 
 func (u UniqueWork) inWorkingTree() bool {
-	return u.Changed > 0 || u.Untracked > 0 || u.InProgress != ""
+	changed := u.Changed > 0 || u.Untracked > 0 || u.InProgress != ""
+	return changed
 }
 
 func (u UniqueWork) String() string {
@@ -160,7 +163,8 @@ func Submodules(ctx context.Context, repoPath string) ([]string, error) {
 // submodulePaths lists the repository's checked-out submodules, relative to
 // it: with recursive, nested ones too.
 func submodulePaths(ctx context.Context, repoPath string, recursive bool) ([]string, error) {
-	if !fileExists(filepath.Join(repoPath, ".gitmodules")) {
+	gitmodules := filepath.Join(repoPath, ".gitmodules")
+	if !fileExists(gitmodules) {
 		return nil, nil
 	}
 	args := []string{"submodule", "foreach", "--quiet"}
@@ -320,7 +324,10 @@ func reachedFrom(ctx context.Context, repoPath, refs string, commits []string) (
 	for _, commit := range strings.Fields(out) {
 		unreached[commit] = true
 	}
-	reached := slices.DeleteFunc(present, func(commit string) bool { return unreached[commit] })
+	reached := slices.DeleteFunc(present, func(commit string) bool {
+		gone := unreached[commit]
+		return gone
+	})
 	return reached, nil
 }
 
@@ -333,7 +340,8 @@ func stashes(ctx context.Context, repoPath string) ([]string, error) {
 		return nil, err
 	}
 	if !exists {
-		if fileHasContent(filepath.Join(ResolveGitDirs(ctx, repoPath).CommonDir, "logs", "refs", "stash")) {
+		stashLog := filepath.Join(ResolveGitDirs(ctx, repoPath).CommonDir, "logs", "refs", "stash")
+		if fileHasContent(stashLog) {
 			err = fmt.Errorf("%s has stashes git can't list: refs/stash is damaged", repoPath)
 			return nil, err
 		}
@@ -391,7 +399,8 @@ func inspectRepo(ctx context.Context, repoPath string, safe elsewhere) (UniqueWo
 	if err != nil {
 		return u, err
 	}
-	if hasHead && GitExitCode(ctx, repoPath, "symbolic-ref", "-q", "HEAD") != 0 {
+	detached := hasHead && GitExitCode(ctx, repoPath, "symbolic-ref", "-q", "HEAD") != 0
+	if detached {
 		u.DetachedCommits, err = safe.count(ctx, repoPath, head, []string{"--branches"})
 		if err != nil {
 			return u, err

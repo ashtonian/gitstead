@@ -64,7 +64,8 @@ type Replica struct {
 func (s *Spec) Replica(agent string) *Replica {
 	for i := range s.Replicas {
 		if s.Replicas[i].Agent == agent {
-			return &s.Replicas[i]
+			replica := &s.Replicas[i]
+			return replica
 		}
 	}
 	return nil
@@ -95,7 +96,10 @@ type Copy struct {
 }
 
 // Shared reports whether every agent of the workspace works in one folder.
-func (s *Spec) Shared() bool { return s.Isolation == config.IsolationShared }
+func (s *Spec) Shared() bool {
+	shared := s.Isolation == config.IsolationShared
+	return shared
+}
 
 // Copies lists every copy of every replica.
 func (s *Spec) Copies() []Located {
@@ -122,18 +126,23 @@ func (l Located) Label(spec *Spec) string {
 	}
 	for _, r := range spec.Replicas {
 		if r.Agent == l.Agent {
-			return copyTarget(l.Workspace, l.Agent, r.Path, l.Path)
+			label := copyTarget(l.Workspace, l.Agent, r.Path, l.Path)
+			return label
 		}
 	}
-	return l.Workspace + "/" + l.Agent
+	label := l.Workspace + "/" + l.Agent
+	return label
 }
 
 // LabelOf names a recorded copy for people, as Located.Label does.
 func LabelOf(ws *state.WorkspaceState, agent, path string) string {
-	if r := ws.Replica(agent); r != nil {
-		return copyTarget(ws.Name, agent, r.Path, path)
+	r := ws.Replica(agent)
+	if r != nil {
+		label := copyTarget(ws.Name, agent, r.Path, path)
+		return label
 	}
-	return ws.Name + "/" + agent
+	label := ws.Name + "/" + agent
+	return label
 }
 
 // Resolve returns the declared workspace decl as config wants it: the
@@ -173,8 +182,10 @@ func Resolve(cfg *config.Config, st *state.State, decl config.Workspace, grow []
 
 	if spec.Isolation != config.IsolationWorktree {
 		for _, key := range keys {
-			if cfg.CloneFor(key, st.Repos[key].DiscoveredBy).Filter != "" {
-				return nil, fmt.Errorf("%s is cloned with clone.filter, so only worktree copies can be made from it", key)
+			clone := cfg.CloneFor(key, st.Repos[key].DiscoveredBy)
+			if clone.Filter != "" {
+				err = fmt.Errorf("%s is cloned with clone.filter, so only worktree copies can be made from it", key)
+				return nil, err
 			}
 		}
 	}
@@ -242,7 +253,8 @@ func FromState(cfg *config.Config, st *state.State, ws *state.WorkspaceState) *S
 		r := Replica{Agent: rs.Agent, Path: rs.Path, OnDemand: onDemand}
 		for _, cs := range rs.Copies {
 			c := Copy{Repo: cs.Repo, URL: cs.URL, Path: cs.Path, Branch: cs.Branch}
-			if repo := st.Repos[cs.Repo]; repo != nil {
+			repo := st.Repos[cs.Repo]
+			if repo != nil {
 				c.Source = repo.LocalPath
 				if c.URL == "" {
 					c.URL = repo.CloneURL
@@ -267,7 +279,8 @@ func FromState(cfg *config.Config, st *state.State, ws *state.WorkspaceState) *S
 // has its defaults: the repo's post_create hooks, then the workspace's.
 func postCreate(cfg *config.Config, key, rule string, w config.Workspace) []string {
 	commands := slices.Clone(cfg.HooksFor(key, rule).PostCreate)
-	return append(commands, w.PostCreate()...)
+	commands = append(commands, w.PostCreate()...)
+	return commands
 }
 
 // PostCreateHook is the post_create hook of copy c of agent's replica in
@@ -277,11 +290,12 @@ func PostCreateHook(ws, agent string, c Copy, vars []string) hook.Hook {
 	if c.Repo != "" {
 		name += "/" + c.Repo
 	}
-	return hook.Hook{
+	postCreateHook := hook.Hook{
 		Event: hook.PostCreate, Commands: c.PostCreate, Dir: c.Path, Name: name,
 		Env:  hook.Env{Repo: c.Repo, Source: c.Source, Workspace: ws, Agent: agent, Branch: c.Branch},
 		Vars: vars,
 	}
+	return postCreateHook
 }
 
 // ErrNoRepos reports a workspace whose repos select no tracked repo.
@@ -300,21 +314,25 @@ func RepoKeys(cfg *config.Config, st *state.State, decl config.Workspace) ([]str
 	if decl.Set != "" {
 		set, ok := cfg.FindSet(decl.Set)
 		if !ok {
-			return nil, fmt.Errorf("unknown set %q", decl.Set)
+			err := fmt.Errorf("unknown set %q", decl.Set)
+			return nil, err
 		}
 		for _, key := range slices.Sorted(maps.Keys(st.Repos)) {
 			r := st.Repos[key]
-			if set.Matches(cfg.MemberOf(key, r.DiscoveredBy, r.HasTag, r.IsArchived)) {
+			member := cfg.MemberOf(key, r.DiscoveredBy, r.HasTag, r.IsArchived)
+			if set.Matches(member) {
 				add(key)
 			}
 		}
 		if len(keys) == 0 {
-			return nil, fmt.Errorf("set %q %w", decl.Set, ErrNoRepos)
+			err := fmt.Errorf("set %q %w", decl.Set, ErrNoRepos)
+			return nil, err
 		}
 		return keys, nil
 	}
 	for _, entry := range decl.Repos {
-		switch ref := ParseRef(entry); ref.Kind {
+		ref := ParseRef(entry)
+		switch ref.Kind {
 		case RefGlob:
 			var matched []string
 			for key := range st.Repos {
@@ -323,7 +341,8 @@ func RepoKeys(cfg *config.Config, st *state.State, decl config.Workspace) ([]str
 				}
 			}
 			if len(matched) == 0 {
-				return nil, fmt.Errorf("%s %w", entry, ErrNoRepos)
+				err := fmt.Errorf("%s %w", entry, ErrNoRepos)
+				return nil, err
 			}
 			sort.Strings(matched)
 			for _, key := range matched {
@@ -332,12 +351,14 @@ func RepoKeys(cfg *config.Config, st *state.State, decl config.Workspace) ([]str
 		case RefPath:
 			key := trackedAt(st, ref.Path)
 			if key == "" {
-				return nil, fmt.Errorf("%s is not a tracked repo", ref.Path)
+				err := fmt.Errorf("%s is not a tracked repo", ref.Path)
+				return nil, err
 			}
 			add(key)
 		default:
 			if st.Repos[ref.Key] == nil {
-				return nil, fmt.Errorf("%s is not a tracked repo; give its URL or local path and gitstead tracks it", entry)
+				err := fmt.Errorf("%s is not a tracked repo; give its URL or local path and gitstead tracks it", entry)
+				return nil, err
 			}
 			add(ref.Key)
 		}
@@ -368,25 +389,32 @@ func ParseRef(entry string) Ref {
 	switch {
 	case strings.HasPrefix(entry, "/") || strings.HasPrefix(entry, "~") || strings.HasPrefix(entry, "."):
 		p := config.ExpandHome(entry)
-		if abs, err := filepath.Abs(p); err == nil {
+		abs, err := filepath.Abs(p)
+		if err == nil {
 			p = abs
 		}
-		return Ref{Kind: RefPath, Path: filepath.Clean(p)}
+		ref := Ref{Kind: RefPath, Path: filepath.Clean(p)}
+		return ref
 	case strings.ContainsAny(entry, "*?["):
-		return Ref{Kind: RefGlob}
+		ref := Ref{Kind: RefGlob}
+		return ref
 	case strings.Contains(entry, "://") || strings.Contains(entry, "@") && strings.Contains(entry, ":"):
-		if id, err := repourl.Parse(entry); err == nil {
-			return Ref{Kind: RefURL, Key: id.Key(), ID: id}
+		id, err := repourl.Parse(entry)
+		if err == nil {
+			ref := Ref{Kind: RefURL, Key: id.Key(), ID: id}
+			return ref
 		}
 	}
-	return Ref{Kind: RefKey, Key: strings.TrimSuffix(entry, ".git")}
+	ref := Ref{Kind: RefKey, Key: strings.TrimSuffix(entry, ".git")}
+	return ref
 }
 
 // trackedAt returns the key of the tracked repo whose clone is at path.
 func trackedAt(st *state.State, path string) string {
 	want := realPath(path)
 	for key, r := range st.Repos {
-		if r.LocalPath != "" && (r.LocalPath == path || realPath(r.LocalPath) == want) {
+		here := r.LocalPath != "" && (r.LocalPath == path || realPath(r.LocalPath) == want)
+		if here {
 			return key
 		}
 	}
@@ -394,10 +422,12 @@ func trackedAt(st *state.State, path string) string {
 }
 
 func realPath(p string) string {
-	if r, err := filepath.EvalSymlinks(p); err == nil {
+	r, err := filepath.EvalSymlinks(p)
+	if err == nil {
 		return r
 	}
-	return filepath.Clean(p)
+	clean := filepath.Clean(p)
+	return clean
 }
 
 // copyDirs names each repo's copy in a replica holding several: by name,
@@ -410,7 +440,9 @@ func copyDirs(keys []string) map[string]string {
 			count[suffix(key, depth)]++
 		}
 		for _, key := range keys {
-			if _, done := dirs[key]; !done && (count[suffix(key, depth)] == 1 || depth >= strings.Count(key, "/")+1) {
+			_, done := dirs[key]
+			settled := !done && (count[suffix(key, depth)] == 1 || depth >= strings.Count(key, "/")+1)
+			if settled {
 				dirs[key] = suffix(key, depth)
 			}
 		}
@@ -424,11 +456,13 @@ func suffix(key string, n int) string {
 	if n > len(parts) {
 		n = len(parts)
 	}
-	return filepath.Join(parts[len(parts)-n:]...)
+	joined := filepath.Join(parts[len(parts)-n:]...)
+	return joined
 }
 
 // exists reports whether something is at path.
 func exists(path string) bool {
 	_, err := os.Lstat(path)
-	return err == nil
+	found := err == nil
+	return found
 }

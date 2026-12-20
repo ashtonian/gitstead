@@ -37,7 +37,8 @@ type WSRunCmd struct {
 
 func (c *WSRunCmd) Run(ctx *Context) error {
 	if ctx.JSON {
-		return errNoJSON("ws run, which gives the agent this terminal,")
+		err := errNoJSON("ws run, which gives the agent this terminal,")
+		return err
 	}
 	err := c.run(ctx)
 	if c.NoShell {
@@ -46,7 +47,8 @@ func (c *WSRunCmd) Run(ctx *Context) error {
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "gitstead: %v\n", err)
 	}
-	return execShell(c.dir(ctx), c.env)
+	err = execShell(c.dir(ctx), c.env)
+	return err
 }
 
 func (c *WSRunCmd) run(ctx *Context) error {
@@ -58,11 +60,13 @@ func (c *WSRunCmd) run(ctx *Context) error {
 	if err != nil {
 		return err
 	}
-	if err := c.place(st); err != nil {
+	err = c.place(st)
+	if err != nil {
 		return err
 	}
 	if st.Workspaces[c.Name] == nil {
-		return fmt.Errorf("workspace %q is not created; run 'gitstead ws create %s' first", c.Name, c.Name)
+		err = fmt.Errorf("workspace %q is not created; run 'gitstead ws create %s' first", c.Name, c.Name)
+		return err
 	}
 	profile, err := c.profile(cfg)
 	if err != nil {
@@ -93,7 +97,8 @@ func (c *WSRunCmd) run(ctx *Context) error {
 	ws := st.Workspaces[c.Name]
 	r := ws.Replica(c.Agent)
 	if r == nil {
-		return fmt.Errorf("no agent %q in workspace %q", c.Agent, c.Name)
+		err = fmt.Errorf("no agent %q in workspace %q", c.Agent, c.Name)
+		return err
 	}
 	if !c.NoCheck && ws.Isolation != config.IsolationShared {
 		spec := workspace.FromState(cfg, st, ws)
@@ -103,12 +108,16 @@ func (c *WSRunCmd) run(ctx *Context) error {
 			}
 		}
 	}
-	if _, err := os.Stat(r.Path); err != nil {
-		return fmt.Errorf("%s/%s's folder %s is missing; 'gitstead ws ensure %s' makes it again", c.Name, c.Agent, r.Path, c.Name)
+	_, err = os.Stat(r.Path)
+	if err != nil {
+		err = fmt.Errorf("%s/%s's folder %s is missing; 'gitstead ws ensure %s' makes it again", c.Name, c.Agent, r.Path, c.Name)
+		return err
 	}
 	if !c.NoCheck {
-		if err := checkSigning(ctx, cfg, st, r.Copies); err != nil {
-			return fmt.Errorf("%s/%s not started: %w", c.Name, c.Agent, err)
+		err = checkSigning(ctx, cfg, st, r.Copies)
+		if err != nil {
+			err = fmt.Errorf("%s/%s not started: %w", c.Name, c.Agent, err)
+			return err
 		}
 	}
 
@@ -131,11 +140,13 @@ func (c *WSRunCmd) run(ctx *Context) error {
 		holder.Command = command
 		lease, err = workspace.TakeRun(st.Dir(), workspace.FromState(cfg, st, ws), c.Agent, holder)
 		if err != nil {
-			return fmt.Errorf("%s/%s: %w", c.Name, c.Agent, err)
+			err = fmt.Errorf("%s/%s: %w", c.Name, c.Agent, err)
+			return err
 		}
 		defer lease.Release()
 	}
-	if err := c.record(cfg, st, func(rs *state.ReplicaState) { rs.RecordRun(run) }); err != nil {
+	err = c.record(cfg, st, func(rs *state.ReplicaState) { rs.RecordRun(run) })
+	if err != nil {
 		return err
 	}
 
@@ -145,7 +156,8 @@ func (c *WSRunCmd) run(ctx *Context) error {
 	code, runErr := agents.Run(agents.RunOptions{Dir: r.Path, Command: command, Env: env})
 	stopWatch()
 	err = c.record(cfg, st, func(rs *state.ReplicaState) {
-		if ended := rs.RunAt(run.PID, run.Started); ended != nil {
+		ended := rs.RunAt(run.PID, run.Started)
+		if ended != nil {
 			ended.Ended, ended.ExitCode = time.Now(), code
 		}
 	})
@@ -159,7 +171,9 @@ func (c *WSRunCmd) run(ctx *Context) error {
 	case err != nil:
 		return err
 	case code != 0:
-		return &exitError{code, fmt.Errorf("%s exited with status %d", command, code)}
+		exited := fmt.Errorf("%s exited with status %d", command, code)
+		err = &exitError{code, exited}
+		return err
 	}
 	return nil
 }
@@ -177,7 +191,8 @@ func (c *WSRunCmd) place(st *state.State) error {
 	}
 	name, agent := placeOf(st, wd)
 	if name == "" {
-		return fmt.Errorf("%s is in no workspace's folder; name the workspace", wd)
+		err = fmt.Errorf("%s is in no workspace's folder; name the workspace", wd)
+		return err
 	}
 	c.Name, c.Agent = name, agent
 	return nil
@@ -186,11 +201,13 @@ func (c *WSRunCmd) place(st *state.State) error {
 // profile is the profile the run types the command of.
 func (c *WSRunCmd) profile(cfg *config.Config) (config.AgentProfile, error) {
 	if c.Command != "" {
-		return config.AgentProfile{Command: c.Command}, nil
+		profile := config.AgentProfile{Command: c.Command}
+		return profile, nil
 	}
 	name := c.Profile
 	if name == "" {
-		if w := cfg.FindWorkspace(c.Name); w != nil {
+		w := cfg.FindWorkspace(c.Name)
+		if w != nil {
 			name = cfg.WithDefaults(*w).Agent
 		} else {
 			name = cfg.WorkspaceDefaults.Agent
@@ -202,14 +219,18 @@ func (c *WSRunCmd) profile(cfg *config.Config) (config.AgentProfile, error) {
 
 // record changes the agent's replica record under the state lock.
 func (c *WSRunCmd) record(cfg *config.Config, st *state.State, change func(*state.ReplicaState)) error {
-	return st.Update(cfg.LockTimeout, func(st *state.State) error {
-		if ws := st.Workspaces[c.Name]; ws != nil {
-			if r := ws.Replica(c.Agent); r != nil {
-				change(r)
-			}
+	err := st.Update(cfg.LockTimeout, func(locked *state.State) error {
+		ws := locked.Workspaces[c.Name]
+		if ws == nil {
+			return nil
+		}
+		r := ws.Replica(c.Agent)
+		if r != nil {
+			change(r)
 		}
 		return nil
 	})
+	return err
 }
 
 // dir is where the shell left behind starts: the replica, if it exists.
@@ -218,26 +239,33 @@ func (c *WSRunCmd) dir(ctx *Context) string {
 	if err != nil {
 		return ""
 	}
-	if ws := st.Workspaces[c.Name]; ws != nil {
-		if r := ws.Replica(c.Agent); r != nil {
-			if _, err := os.Stat(r.Path); err == nil {
-				return r.Path
-			}
-		}
+	ws := st.Workspaces[c.Name]
+	if ws == nil {
+		return ""
 	}
-	return ""
+	r := ws.Replica(c.Agent)
+	if r == nil {
+		return ""
+	}
+	_, err = os.Stat(r.Path)
+	if err != nil {
+		return ""
+	}
+	return r.Path
 }
 
 // execShell replaces this process with an interactive shell in dir (when
 // it isn't ""), with env added.
 func execShell(dir string, env []string) error {
 	if dir != "" {
-		if err := os.Chdir(dir); err != nil {
+		err := os.Chdir(dir)
+		if err != nil {
 			return err
 		}
 	}
 	shell := agents.Shell()
-	return syscall.Exec(shell, []string{shell}, append(config.Environ(), env...))
+	err := syscall.Exec(shell, []string{shell}, append(config.Environ(), env...))
+	return err
 }
 
 // terminal is what this process runs in, for the run's record: the launcher
@@ -291,7 +319,8 @@ func (c *WSStopCmd) Run(ctx *Context) error {
 		return err
 	}
 	doc, err := stopAgents(ctx, cfg, st, c.Name, c.Agent, c.Profile, c.Timeout, c.Kill)
-	return ctx.finish(doc, err)
+	err = ctx.finish(doc, err)
+	return err
 }
 
 // stopAgents ends workspace name's running agents -- only agent's, when it
@@ -301,7 +330,8 @@ func (c *WSStopCmd) Run(ctx *Context) error {
 func stopAgents(ctx *Context, cfg *config.Config, st *state.State, name, agent, profile string, timeout time.Duration, kill bool) ([]stopJSON, error) {
 	ws := st.Workspaces[name]
 	if ws == nil {
-		return nil, fmt.Errorf("workspace %q is not created", name)
+		err := fmt.Errorf("workspace %q is not created", name)
+		return nil, err
 	}
 	var names []string
 	for _, r := range ws.Replicas {
@@ -310,7 +340,8 @@ func stopAgents(ctx *Context, cfg *config.Config, st *state.State, name, agent, 
 		}
 	}
 	if len(names) == 0 {
-		return nil, fmt.Errorf("no agent %q in workspace %q", agent, name)
+		err := fmt.Errorf("no agent %q in workspace %q", agent, name)
+		return nil, err
 	}
 
 	notRunning := "not running"
@@ -324,9 +355,11 @@ func stopAgents(ctx *Context, cfg *config.Config, st *state.State, name, agent, 
 		held := slices.DeleteFunc(agents.Holders(path), func(h agents.Holder) bool {
 			if h.Claim() {
 				// A subagent's claim ends with its parent's run.
-				return agent == ""
+				endsWithParent := agent == ""
+				return endsWithParent
 			}
-			return profile != "" && h.Profile != profile
+			otherProfile := profile != "" && h.Profile != profile
+			return otherProfile
 		})
 		if len(held) == 0 {
 			if agent != "" && !ctx.Quiet {
@@ -340,9 +373,11 @@ func stopAgents(ctx *Context, cfg *config.Config, st *state.State, name, agent, 
 				label = a + " (" + dashIfEmpty(h.Profile) + ")"
 			}
 			tried++
-			err := st.Update(cfg.LockTimeout, func(st *state.State) error {
-				if r := st.Workspaces[name].Replica(a); r != nil {
-					if run := r.RunAt(h.PID, h.Started); run != nil {
+			err := st.Update(cfg.LockTimeout, func(locked *state.State) error {
+				r := locked.Workspaces[name].Replica(a)
+				if r != nil {
+					run := r.RunAt(h.PID, h.Started)
+					if run != nil {
 						run.StopRequested = time.Now()
 					}
 				}
@@ -375,7 +410,8 @@ func stopAgents(ctx *Context, cfg *config.Config, st *state.State, name, agent, 
 	if tried == 0 && !ctx.Quiet && profile != "" {
 		fmt.Printf("No %s run in %q.\n", profile, name)
 	}
-	return doc, outcome(failed, tried, "agents of %q are still running", name)
+	err := outcome(failed, tried, "agents of %q are still running", name)
+	return doc, err
 }
 
 // stopJSON is what stopping one agent's run did.
