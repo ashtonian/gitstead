@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"strings"
 
 	"gopkg.in/yaml.v3"
 )
@@ -43,10 +44,11 @@ func SaveWorkspace(ctx context.Context, path string, w Workspace, overwrite bool
 	return nil
 }
 
-// loadOrInitDocument reads path into a YAML document node, or starts an
-// empty one when the file is absent: defaults apply on load, so a new config
-// holds only what was chosen.
-func loadOrInitDocument(path string) (*yaml.Node, error) {
+// loadOrInitDocument reads path into a YAML document node, with the
+// indentation its blocks use (indentOf), or starts an empty one when the
+// file is absent: defaults apply on load, so a new config holds only what
+// was chosen.
+func loadOrInitDocument(path string) (*yaml.Node, int, error) {
 	data, err := os.ReadFile(path)
 	switch {
 	case err == nil:
@@ -54,21 +56,50 @@ func loadOrInitDocument(path string) (*yaml.Node, error) {
 		err = yaml.Unmarshal(data, &root)
 		if err != nil {
 			err = fmt.Errorf("parsing config %s: %w", path, err)
-			return nil, err
+			return nil, 0, err
 		}
+		indent := indentOf(data)
 		if root.Kind == 0 { // empty file -> start a fresh mapping
 			fresh := newEmptyDocument()
-			return fresh, nil
+			return fresh, indent, nil
 		}
 		parsed := &root
-		return parsed, nil
+		return parsed, indent, nil
 	case os.IsNotExist(err):
 		fresh := newEmptyDocument()
-		return fresh, nil
+		return fresh, defaultIndent, nil
 	default:
 		err = fmt.Errorf("reading config %s: %w", path, err)
-		return nil, err
+		return nil, 0, err
 	}
+}
+
+// defaultIndent is how far a file gitstead starts indents its blocks.
+const defaultIndent = 4
+
+// indentOf is how far data indents its blocks: the fewest leading spaces
+// of any indented line, so writing a file back keeps its look; with none
+// indented, defaultIndent. Comments don't count: the encoder places them
+// with what they annotate.
+func indentOf(data []byte) int {
+	indent := 0
+	lines := strings.Split(string(data), "\n")
+	for _, line := range lines {
+		trimmed := strings.TrimLeft(line, " ")
+		spaces := len(line) - len(trimmed)
+		blank := strings.TrimSpace(trimmed) == ""
+		comment := strings.HasPrefix(trimmed, "#")
+		if spaces == 0 || blank || comment {
+			continue
+		}
+		if indent == 0 || spaces < indent {
+			indent = spaces
+		}
+	}
+	if indent == 0 {
+		return defaultIndent
+	}
+	return indent
 }
 
 func newEmptyDocument() *yaml.Node {

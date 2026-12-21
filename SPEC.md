@@ -1227,12 +1227,15 @@ only, and a fragment's content guards them:
 | `Remove(seq, match)` | a fragment's top-level `seq` holds an entry `match` selects | -- |
 
 `Check(ctx)` loads the edited document with the fragments on disk
-(`Load` with the main file's bytes given), and `Save` runs it before
-writing, so neither a refused merge (a `ConflictError` the guards can't see,
-such as a machine section spelled another way) nor an invalid config is ever
-written. `setup` loads its candidate config with `Check` for its review and
-checks; it, `clone --save`, `SaveWorkspace` (`ws create --save`) and
-`manifest import`'s binding write with `Save`.
+(`Load` with the main file's bytes given). `Save` renders the document once,
+checks those bytes and writes them, so neither a refused merge (a
+`ConflictError` the guards can't see, such as a machine section spelled
+another way) nor an invalid config is ever written, and what is written is
+what was checked. The document is rendered indented as the file was: the
+fewest leading spaces of any indented line other than a comment, or 4 for a
+file with none. `setup` loads its candidate config with `Check` for its
+review and checks; it, `clone --save`, `SaveWorkspace` (`ws create --save`)
+and `manifest import`'s binding write with `Save`.
 
 ---
 

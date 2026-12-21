@@ -1,6 +1,7 @@
 package config
 
 import (
+	"bytes"
 	"context"
 	"fmt"
 	"os"
@@ -20,8 +21,10 @@ import (
 // of them sets is refused, naming it, so a write never makes a second
 // source for a fact.
 type Document struct {
-	path      string
-	root      *yaml.Node // a DocumentNode holding the top-level mapping
+	path string
+	root *yaml.Node // a DocumentNode holding the top-level mapping
+	// indent is how far the file indents its blocks, which writing it keeps.
+	indent    int
 	fragments []fragmentDoc
 }
 
@@ -50,7 +53,7 @@ func (e *FragmentError) Error() string {
 // fragments. A missing file starts empty.
 func OpenDocument(path string) (*Document, error) {
 	path = ExpandHome(path)
-	root, err := loadOrInitDocument(path)
+	root, indent, err := loadOrInitDocument(path)
 	if err != nil {
 		return nil, err
 	}
@@ -62,7 +65,7 @@ func OpenDocument(path string) (*Document, error) {
 	if err != nil {
 		return nil, err
 	}
-	d := &Document{path: path, root: root}
+	d := &Document{path: path, root: root, indent: indent}
 	for _, p := range paths {
 		data, err := readConfigFile(p)
 		if err != nil {
@@ -334,10 +337,23 @@ func Field(field string, want any) func(*yaml.Node) bool {
 	return matches
 }
 
-// Bytes renders the edited document.
+// Bytes renders the edited document, indented as the file was.
 func (d *Document) Bytes() ([]byte, error) {
-	data, err := yaml.Marshal(d.root)
-	return data, err
+	var buf bytes.Buffer
+	enc := yaml.NewEncoder(&buf)
+	enc.SetIndent(d.indent)
+	err := enc.Encode(d.root)
+	if err != nil {
+		err = fmt.Errorf("encoding config %s: %w", d.path, err)
+		return nil, err
+	}
+	err = enc.Close()
+	if err != nil {
+		err = fmt.Errorf("encoding config %s: %w", d.path, err)
+		return nil, err
+	}
+	data := buf.Bytes()
+	return data, nil
 }
 
 // Check loads the config the document makes, with its fragments, without
@@ -347,19 +363,30 @@ func (d *Document) Check(ctx context.Context) (*Config, error) {
 	if err != nil {
 		return nil, err
 	}
+	cfg, err := d.check(ctx, data)
+	return cfg, err
+}
+
+// check loads the config data, the document rendered, makes with the
+// document's fragments.
+func (d *Document) check(ctx context.Context, data []byte) (*Config, error) {
 	cfg, err := Load(ctx, d.path, withMainData(data))
 	return cfg, err
 }
 
 // Save checks the config the document makes and then writes it atomically,
-// so an invalid config is never written.
+// so an invalid config is never written: what it writes is what it checked.
 func (d *Document) Save(ctx context.Context) error {
-	_, err := d.Check(ctx)
+	data, err := d.Bytes()
+	if err != nil {
+		return err
+	}
+	_, err = d.check(ctx, data)
 	if err != nil {
 		err = fmt.Errorf("checking %s before writing it: %w", d.path, err)
 		return err
 	}
-	err = writeDocumentAtomic(d.path, d.root)
+	err = writeConfigAtomic(d.path, data)
 	return err
 }
 
@@ -436,20 +463,15 @@ func mergeMapping(old, next *yaml.Node) *yaml.Node {
 	return merged
 }
 
-// writeDocumentAtomic marshals root and writes it to path via a temp file +
-// rename, with 0600 permissions.
-func writeDocumentAtomic(path string, root *yaml.Node) error {
-	out, err := yaml.Marshal(root)
-	if err != nil {
-		err = fmt.Errorf("marshaling config: %w", err)
-		return err
-	}
-	err = os.MkdirAll(filepath.Dir(path), 0o700)
+// writeConfigAtomic writes data to the config file at path via a temp file
+// and rename, with 0600 permissions.
+func writeConfigAtomic(path string, data []byte) error {
+	err := os.MkdirAll(filepath.Dir(path), 0o700)
 	if err != nil {
 		err = fmt.Errorf("creating config dir: %w", err)
 		return err
 	}
-	err = pathutil.WriteFileAtomic(path, out, 0o600)
+	err = pathutil.WriteFileAtomic(path, data, 0o600)
 	if err != nil {
 		err = fmt.Errorf("replacing config: %w", err)
 		return err
