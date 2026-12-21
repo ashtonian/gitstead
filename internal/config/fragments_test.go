@@ -20,14 +20,17 @@ func writeConfigDir(t *testing.T, files map[string]string) string {
 	dir := t.TempDir()
 	for name, content := range files {
 		path := filepath.Join(dir, name)
-		if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		err := os.MkdirAll(filepath.Dir(path), 0o700)
+		if err != nil {
 			t.Fatal(err)
 		}
-		if err := os.WriteFile(path, []byte(content), 0o600); err != nil {
+		err = os.WriteFile(path, []byte(content), 0o600)
+		if err != nil {
 			t.Fatal(err)
 		}
 	}
-	return filepath.Join(dir, "config.yaml")
+	mainFile := filepath.Join(dir, "config.yaml")
+	return mainFile
 }
 
 // The fragments in config.d are read with the main file: a repo a fragment
@@ -119,7 +122,8 @@ func TestLoad_MergesFragments(t *testing.T) {
 	}
 	dir := filepath.Dir(path)
 	wantFiles := []string{path, filepath.Join(dir, "config.d", "home.yml"), filepath.Join(dir, "config.d", "work.yaml")}
-	if !slices.Equal(cfg.Files(), wantFiles) {
+	files := cfg.Files()
+	if !slices.Equal(files, wantFiles) {
 		t.Errorf("Files = %v, want %v", cfg.Files(), wantFiles)
 	}
 	var urls []string
@@ -140,20 +144,24 @@ func TestLoad_MergesFragments(t *testing.T) {
 	if cfg.Sync.Update != "ff-only-clean" || cfg.Sync.Retries != 5 {
 		t.Errorf("sync = %+v, want update from config.yaml and retries from work.yaml", cfg.Sync)
 	}
-	if env := cfg.WorkspaceDefaults.Env; env["SHARED"] != "1" || env["WORK"] != "1" {
+	env := cfg.WorkspaceDefaults.Env
+	if env["SHARED"] != "1" || env["WORK"] != "1" {
 		t.Errorf("workspace_defaults.env = %v, want both files' names", env)
 	}
 	// home.yml, read first, spells the section Desktop.
-	if name, applied := cfg.MachineSection(); name != "Desktop" || !applied {
+	name, applied := cfg.MachineSection()
+	if name != "Desktop" || !applied {
 		t.Errorf("MachineSection = %q, %v; want Desktop applied", name, applied)
 	}
 	if cfg.BaseDir != "/Volumes/Fast/repos" || cfg.WorkspaceDefaults.Agents != 4 {
 		t.Errorf("base_dir %q, agents %d: want desktop's section from both fragments", cfg.BaseDir, cfg.WorkspaceDefaults.Agents)
 	}
-	if cfg.FindWorkspace("api") == nil || cfg.FindWorkspace("blog") == nil {
+	unexpected := cfg.FindWorkspace("api") == nil || cfg.FindWorkspace("blog") == nil
+	if unexpected {
 		t.Errorf("workspaces = %+v, want api and desktop's blog", cfg.Workspaces)
 	}
-	if got := cfg.MachineNames(); !slices.Equal(got, []string{"Desktop", "laptop"}) {
+	got := cfg.MachineNames()
+	if !slices.Equal(got, []string{"Desktop", "laptop"}) {
 		t.Errorf("MachineNames = %v, want one desktop section", got)
 	}
 }
@@ -270,7 +278,8 @@ func TestLoad_FragmentConflicts(t *testing.T) {
 			if conflict.Key != tt.key {
 				t.Errorf("Key = %q, want %q", conflict.Key, tt.key)
 			}
-			if got := filepath.Base(conflict.Files[0]); got != tt.first {
+			got := filepath.Base(conflict.Files[0])
+			if got != tt.first {
 				t.Errorf("Files = %v, want %s first", conflict.Files, tt.first)
 			}
 			if conflict.Files[0] == conflict.Files[1] {
@@ -309,11 +318,13 @@ func TestLoad_FragmentErrorsNameTheFragment(t *testing.T) {
 			})
 			_, err := Load(t.Context(), path)
 			fragment := filepath.Join(filepath.Dir(path), "config.d", "broken.yaml")
-			if err == nil || !strings.HasPrefix(err.Error(), "config "+fragment) {
+			unexpected := err == nil || !strings.HasPrefix(err.Error(), "config "+fragment)
+			if unexpected {
 				t.Fatalf("Load = %v, want an error naming %s alone", err, fragment)
 			}
 			for _, want := range tt.want {
-				if !strings.Contains(err.Error(), want) {
+				msg := err.Error()
+				if !strings.Contains(msg, want) {
 					t.Errorf("error %q doesn't say %q", err, want)
 				}
 			}
@@ -331,7 +342,8 @@ func TestLoad_MachineInMainFile(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if name, applied := cfg.MachineSection(); name != "laptop" || !applied || cfg.BaseDir != "/laptop" {
+	name, applied := cfg.MachineSection()
+	if name != "laptop" || !applied || cfg.BaseDir != "/laptop" {
 		t.Errorf("MachineSection = %q, %v, base_dir %q; want laptop's section", name, applied, cfg.BaseDir)
 	}
 }
@@ -344,7 +356,8 @@ func TestLoad_InvalidMergeNamesEveryFile(t *testing.T) {
 	})
 	_, err := Load(t.Context(), path)
 	fragment := filepath.Join(filepath.Dir(path), "config.d", "a.yaml")
-	if err == nil || !strings.HasPrefix(err.Error(), "config "+path+", "+fragment+" is invalid: ") || !strings.Contains(err.Error(), `unknown account "nobody"`) {
+	unexpected := err == nil || !strings.HasPrefix(err.Error(), "config "+path+", "+fragment+" is invalid: ") || !strings.Contains(err.Error(), `unknown account "nobody"`)
+	if unexpected {
 		t.Fatalf("Load = %v, want the unknown account, naming both files", err)
 	}
 }
@@ -359,10 +372,12 @@ func TestLoad_FragmentsOnly(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if cfg.BaseDir != "/a" || len(cfg.Files()) != 1 || filepath.Base(cfg.Files()[0]) != "a.yaml" {
+	unexpected := cfg.BaseDir != "/a" || len(cfg.Files()) != 1 || filepath.Base(cfg.Files()[0]) != "a.yaml"
+	if unexpected {
 		t.Errorf("base_dir %q, files %v: want the fragment alone", cfg.BaseDir, cfg.Files())
 	}
-	if _, err := Load(t.Context(), path); !errors.Is(err, ErrNotFound) {
+	_, err = Load(t.Context(), path)
+	if !errors.Is(err, ErrNotFound) {
 		t.Errorf("Load of a named, missing file = %v, want ErrNotFound", err)
 	}
 	files, err := FilesFor(path)
@@ -397,7 +412,8 @@ func TestLoad_FragmentsBesideTheConfigInUse(t *testing.T) {
 // followed, to a fragment and to config.d itself.
 func TestLoad_WhichFragments(t *testing.T) {
 	elsewhere := t.TempDir()
-	if err := os.WriteFile(filepath.Join(elsewhere, "linked.yaml"), []byte("repos:\n  - url: git@github.com:me/linked.git\n"), 0o600); err != nil {
+	err := os.WriteFile(filepath.Join(elsewhere, "linked.yaml"), []byte("repos:\n  - url: git@github.com:me/linked.git\n"), 0o600)
+	if err != nil {
 		t.Fatal(err)
 	}
 	path := writeConfigDir(t, map[string]string{
@@ -410,7 +426,8 @@ func TestLoad_WhichFragments(t *testing.T) {
 		"config.d/sub/c.yaml":   "base_dir: /nested\n",
 	})
 	dir := filepath.Join(filepath.Dir(path), "config.d")
-	if err := os.Symlink(filepath.Join(elsewhere, "linked.yaml"), filepath.Join(dir, "c.yaml")); err != nil {
+	err = os.Symlink(filepath.Join(elsewhere, "linked.yaml"), filepath.Join(dir, "c.yaml"))
+	if err != nil {
 		t.Fatal(err)
 	}
 	cfg, err := Load(t.Context(), path)
@@ -421,7 +438,8 @@ func TestLoad_WhichFragments(t *testing.T) {
 	for _, f := range cfg.Files()[1:] {
 		got = append(got, filepath.Base(f))
 	}
-	if want := []string{"B.yaml", "a.yml", "c.yaml"}; !slices.Equal(got, want) {
+	want := []string{"B.yaml", "a.yml", "c.yaml"}
+	if !slices.Equal(got, want) {
 		t.Errorf("fragments = %v, want %v", got, want)
 	}
 	if cfg.BaseDir != "/repos" || len(cfg.Repos) != 3 || cfg.Repos[2].URL != "git@github.com:me/linked.git" {
@@ -430,10 +448,13 @@ func TestLoad_WhichFragments(t *testing.T) {
 
 	// config.d itself a link, as an overlay may make it.
 	linkedDir := writeConfigDir(t, map[string]string{"config.yaml": "base_dir: /repos\n"})
-	if err := os.Symlink(dir, filepath.Join(filepath.Dir(linkedDir), "config.d")); err != nil {
+	err = os.Symlink(dir, filepath.Join(filepath.Dir(linkedDir), "config.d"))
+	if err != nil {
 		t.Fatal(err)
 	}
-	if cfg, err := Load(t.Context(), linkedDir); err != nil || len(cfg.Files()) != 4 {
+	cfg, err = Load(t.Context(), linkedDir)
+	unexpected := err != nil || len(cfg.Files()) != 4
+	if unexpected {
 		t.Errorf("through a linked config.d: %v, %v", cfg.Files(), err)
 	}
 }
@@ -459,17 +480,20 @@ func TestLoad_UnreadableFragments(t *testing.T) {
 			symlink(t, filepath.Join(dir, "gone"), filepath.Join(dir, "config.d"))
 		}, false},
 		{"config.d a file", func(t *testing.T, dir string) {
-			if err := os.WriteFile(filepath.Join(dir, "config.d"), nil, 0o600); err != nil {
+			err := os.WriteFile(filepath.Join(dir, "config.d"), nil, 0o600)
+			if err != nil {
 				t.Fatal(err)
 			}
 		}, false},
 		{"config.d unlistable", func(t *testing.T, dir string) {
-			if os.Geteuid() == 0 {
+			geteuid := os.Geteuid()
+			if geteuid == 0 {
 				t.Skip("root lists any directory")
 			}
 			d := filepath.Join(dir, "config.d")
 			mkdir(t, d)
-			if err := os.Chmod(d, 0o000); err != nil {
+			err := os.Chmod(d, 0o000)
+			if err != nil {
 				t.Fatal(err)
 			}
 			t.Cleanup(func() { os.Chmod(d, 0o700) })
@@ -479,13 +503,17 @@ func TestLoad_UnreadableFragments(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			path := writeConfigDir(t, map[string]string{"config.yaml": "base_dir: /repos\n"})
 			tt.make(t, filepath.Dir(path))
-			if _, err := Load(t.Context(), path); err == nil || !strings.Contains(err.Error(), "config.d") {
+			_, err := Load(t.Context(), path)
+			unexpected := err == nil || !strings.Contains(err.Error(), "config.d")
+			if unexpected {
 				t.Errorf("Load = %v, want an error naming config.d", err)
 			}
-			if _, err := OpenDocument(path); err == nil {
+			_, err = OpenDocument(path)
+			if err == nil {
 				t.Error("OpenDocument read a config whose fragments it can't")
 			}
-			if _, err := FilesFor(path); (err == nil) != tt.listed {
+			_, err = FilesFor(path)
+			if (err == nil) != tt.listed {
 				t.Errorf("FilesFor = %v, want an error: %v", err, !tt.listed)
 			}
 		})
@@ -494,14 +522,16 @@ func TestLoad_UnreadableFragments(t *testing.T) {
 
 func mkdir(t *testing.T, dir string) {
 	t.Helper()
-	if err := os.MkdirAll(dir, 0o700); err != nil {
+	err := os.MkdirAll(dir, 0o700)
+	if err != nil {
 		t.Fatal(err)
 	}
 }
 
 func symlink(t *testing.T, target, link string) {
 	t.Helper()
-	if err := os.Symlink(target, link); err != nil {
+	err := os.Symlink(target, link)
+	if err != nil {
 		t.Fatal(err)
 	}
 }
@@ -555,7 +585,8 @@ machines:
 
 	data, err := os.ReadFile(path)
 	ok(err)
-	if got := string(data); strings.Contains(got, "update") || strings.Contains(got, "acme/api") || !strings.Contains(got, "# where they go") {
+	got := string(data)
+	if strings.Contains(got, "update") || strings.Contains(got, "acme/api") || !strings.Contains(got, "# where they go") {
 		t.Errorf("config.yaml holds what the fragment sets, or lost its comment:\n%s", got)
 	}
 	cfg, err := Load(t.Context(), path)
@@ -570,10 +601,12 @@ machines:
 	// base_dir again.
 	ok(doc.Set("machines.desktop.base_dir", "/slow"))
 	var conflict *ConflictError
-	if err := doc.Save(t.Context()); !errors.As(err, &conflict) || conflict.Files != [2]string{path, fragment} {
+	err = doc.Save(t.Context())
+	if !errors.As(err, &conflict) || conflict.Files != [2]string{path, fragment} {
 		t.Errorf("Save = %v, want the conflict with the fragment", err)
 	}
-	if after, _ := os.ReadFile(path); string(after) != string(data) {
+	after, _ := os.ReadFile(path)
+	if string(after) != string(data) {
 		t.Errorf("a refused Save wrote:\n%s", after)
 	}
 }
@@ -586,7 +619,7 @@ func TestMergeSources_OneFileIsItself(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		merged, err := mergeSources([]source{{path: "config.yaml", tree: tree}})
+		merged, _, err := mergeSources([]source{{path: "config.yaml", tree: tree}})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -621,7 +654,8 @@ func TestMergeKinds(t *testing.T) {
 			}
 			key, _, _ := strings.Cut(f.Tag.Get("koanf"), ",")
 			path := joinKey(at, key)
-			switch kind := kindOf(f.Type); kind {
+			kind := kindOf(f.Type)
+			switch kind {
 			case mergeFields:
 				walk(derefType(f.Type), path)
 			case mergeMachines:
@@ -635,12 +669,14 @@ func TestMergeKinds(t *testing.T) {
 	}
 	walk(reflect.TypeFor[Config](), "")
 	for _, k := range slices.Sorted(maps.Keys(got)) {
-		if w, ok := want[k]; !ok || w != got[k] {
+		w, ok := want[k]
+		if !ok || w != got[k] {
 			t.Errorf("%s merges as %d, want %d (listed: %v)", k, got[k], w, ok)
 		}
 	}
 	for k := range want {
-		if _, ok := got[k]; !ok {
+		_, ok := got[k]
+		if !ok {
 			t.Errorf("%s is listed but Config has no such list or map", k)
 		}
 	}

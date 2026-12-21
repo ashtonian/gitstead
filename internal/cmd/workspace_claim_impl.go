@@ -120,7 +120,8 @@ func (c *WSClaimCmd) parent(st *state.State, at string) (string, agents.RunRef, 
 		err := fmt.Errorf("%s/%s isn't running: a claim lasts as long as the run that takes it, so only a running agent can take one", name, agent)
 		return "", agents.RunRef{}, err
 	case held[0].Claim():
-		return name, *held[0].Parent, nil
+		parent := *held[0].Parent
+		return name, parent, nil
 	}
 	if caller != nil && caller.Agent == agent {
 		for _, h := range held {
@@ -278,7 +279,8 @@ func (c *WSReleaseCmd) target(st *state.State) (string, string, error) {
 	name, agent, found := strings.Cut(c.Target, "/")
 	named := found && !filepath.IsAbs(c.Target) && st.Workspaces[name] != nil
 	if named {
-		if st.Workspaces[name].Replica(agent) == nil {
+		r := st.Workspaces[name].Replica(agent)
+		if r == nil {
 			err := fmt.Errorf("no agent %q in workspace %q", agent, name)
 			return "", "", err
 		}
@@ -315,9 +317,15 @@ func (c *WSReleaseCmd) target(st *state.State) (string, string, error) {
 // such as a lock a crashed git command left in it: it would fail every claim
 // for as long as that lasts. What would fail every replica ends the claim,
 // as failing to ready a replica just made does.
+//
+// With still none free, the claim reclaims the replica holding work that
+// has been idle longest past reclaim_after (reclaimForClaim), else refuses,
+// saying of each held replica how to free it.
 func claimReplica(ctx *Context, cfg *config.Config, st *state.State, name string, holder agents.Holder) (*workspace.Picked, error) {
 	var unready []string
-	refetched := false
+	// fetched is the refusal before the refetch, which the passes after it
+	// take for what no fetch changes.
+	var fetched *workspace.NoneFreeError
 	for {
 		err := st.Reload() // other commands change it during a pass
 		if err != nil {
@@ -333,12 +341,19 @@ func claimReplica(ctx *Context, cfg *config.Config, st *state.State, name string
 			err := fmt.Errorf("every agent of %q works in its one folder, so it has no replica to claim", name)
 			return nil, err
 		}
-		picked, err := workspace.Pick(ctx.GoCtx(), spec, ws, st.Dir(), holder, unready)
+		picked, err := workspace.Pick(ctx.GoCtx(), spec, ws, st.Dir(), holder, unready, fetched)
 		var none *workspace.NoneFreeError
-		if errors.As(err, &none) && len(none.Unfinished) > 0 && !refetched {
-			refetched = true
-			refetchReplicas(ctx.GoCtx(), cfg, st, spec, none.Unfinished)
+		refused := errors.As(err, &none)
+		// Only a replica commits alone hold can turn vacant by fetching: with
+		// none, another pass would find what this one did.
+		if refused && len(none.Freeable) > 0 && fetched == nil {
+			fetched = none
+			refetchReplicas(ctx.GoCtx(), cfg, st, spec, none.Freeable)
 			continue
+		}
+		if refused {
+			picked, err = reclaimForClaim(ctx, cfg, st, spec, holder, none)
+			return picked, err
 		}
 		if err != nil {
 			return nil, err
@@ -353,10 +368,12 @@ func claimReplica(ctx *Context, cfg *config.Config, st *state.State, name string
 			picked.Release()
 			continue
 		}
-		vacant, err := readyReplica(ctx, cfg, st, name, picked)
+		vacant, landed, err := readyReplica(ctx, cfg, st, name, picked, false)
+		reportLanded(ctx, name, picked.Agent, landed)
 		if err != nil {
 			picked.Release()
-			if picked.New || failsEveryReplica(ctx.GoCtx(), err) {
+			endsClaim := picked.New || failsEveryReplica(ctx.GoCtx(), err)
+			if endsClaim {
 				err = fmt.Errorf("readying %s/%s: %w", name, picked.Agent, err)
 				return nil, err
 			}
@@ -390,24 +407,45 @@ func failsEveryReplica(ctx context.Context, err error) bool {
 }
 
 // readyReplica makes picked's copies when it is new, fetches its repos and
-// starts it afresh, unless it then holds an agent's work (false).
-func readyReplica(ctx *Context, cfg *config.Config, st *state.State, name string, picked *workspace.Picked) (bool, error) {
+// starts it afresh, unless it then holds an agent's work (false). A replica
+// a claim reclaimed starts afresh whatever its branch brings back: the work
+// its last agent left there, which starting afresh archives. It returns the
+// archives starting afresh made, recorded already, failing or not.
+func readyReplica(ctx *Context, cfg *config.Config, st *state.State, name string, picked *workspace.Picked, reclaimed bool) (bool, []state.ArchiveEntry, error) {
 	if picked.New {
 		err := makeReplica(ctx, cfg, st, name, picked.Agent)
 		if err != nil {
-			return false, err
+			return false, nil, err
 		}
 	}
 	spec := workspace.FromState(cfg, st, st.Workspaces[name])
-	vacant, err := vacantOnceFetched(ctx.GoCtx(), cfg, st, spec, picked.Agent)
-	if err != nil || !vacant {
-		return false, err
-	}
-	err = startAfresh(ctx, cfg, st, spec, picked.Agent)
+	err := fetchReplica(ctx.GoCtx(), cfg, st, spec, picked.Agent)
 	if err != nil {
-		return false, err
+		return false, nil, err
 	}
-	return true, nil
+	vacant := reclaimed
+	if !reclaimed {
+		vacant, err = workspace.Vacant(ctx.GoCtx(), spec, picked.Agent)
+	}
+	if err != nil || !vacant {
+		return false, nil, err
+	}
+	archives, err := startAfresh(ctx, cfg, st, spec, picked.Agent)
+	if err != nil {
+		return false, archives, err
+	}
+	return true, archives, nil
+}
+
+// reportLanded says where starting agent's replica of workspace name afresh
+// archived its last agent's landed commits.
+func reportLanded(ctx *Context, name, agent string, archives []state.ArchiveEntry) {
+	if ctx.Quiet {
+		return
+	}
+	for _, a := range archives {
+		fmt.Fprintf(os.Stderr, "gitstead: %s/%s: its last agent's merged commits archived to %s\n", name, agent, tildify(a.Path))
+	}
 }
 
 // stillFree reports whether ws, read once picked's lease is held, still has its
@@ -429,25 +467,20 @@ func stillFree(ws *state.WorkspaceState, picked *workspace.Picked) bool {
 const refetchLimit = 30 * time.Second
 
 // refetchReplicas brings up to date what the named agents' replicas know of
-// origin, where that can free them, saying which it couldn't: those go by what
-// they knew. One it can't read it fetches too, which prunes refs to commits the
-// replica doesn't have.
+// origin -- those Pick found commits alone hold, which that can free, or
+// couldn't read (NoneFreeError.Freeable) -- saying which it couldn't: those
+// go by what they knew. Fetching one it can't read prunes refs to commits
+// the replica doesn't have.
 func refetchReplicas(ctx context.Context, cfg *config.Config, st *state.State, spec *workspace.Spec, names []string) {
 	var targets []workspace.Located
 	for _, agent := range names {
-		retiring := !st.Workspaces[spec.Name].Replica(agent).Retiring.IsZero()
-		if retiring {
-			continue
-		}
-		freeable, err := spec.HeldByCommits(ctx, agent)
-		if err != nil || freeable {
-			targets = append(targets, workspace.OfAgent(spec.Targets(), agent)...)
-		}
+		targets = append(targets, workspace.OfAgent(spec.Targets(), agent)...)
 	}
 	fctx, cancel := context.WithTimeout(ctx, refetchLimit)
 	defer cancel()
 	results := fetchCopies(fctx, cfg, st, spec, targets, fetchPushed(spec))
-	if errors.Is(fctx.Err(), context.DeadlineExceeded) {
+	timedOut := errors.Is(fctx.Err(), context.DeadlineExceeded)
+	if timedOut {
 		fmt.Fprintf(os.Stderr, "gitstead: fetching the replicas of %s that hold work took over %s; going by the last fetch ('gitstead ws fetch %s' has longer)\n", spec.Name, refetchLimit, spec.Name)
 		return
 	}
@@ -462,6 +495,17 @@ func refetchReplicas(ctx context.Context, cfg *config.Config, st *state.State, s
 // The fetch drops the remote branches deleted since the last one, and with
 // them what showed their commits were pushed.
 func vacantOnceFetched(ctx context.Context, cfg *config.Config, st *state.State, spec *workspace.Spec, agent string) (bool, error) {
+	err := fetchReplica(ctx, cfg, st, spec, agent)
+	if err != nil {
+		return false, err
+	}
+	vacant, err := workspace.Vacant(ctx, spec, agent)
+	return vacant, err
+}
+
+// fetchReplica fetches the copies of agent's replica as a claim does before
+// asking whether it holds work, or starting it afresh.
+func fetchReplica(ctx context.Context, cfg *config.Config, st *state.State, spec *workspace.Spec, agent string) error {
 	targets := workspace.OfAgent(spec.Targets(), agent)
 	var errs []error
 	for _, r := range fetchCopies(ctx, cfg, st, spec, targets, fetchPushed(spec)) {
@@ -470,23 +514,23 @@ func vacantOnceFetched(ctx context.Context, cfg *config.Config, st *state.State,
 		}
 	}
 	err := errors.Join(errs...)
-	if err != nil {
-		return false, err
-	}
-	vacant, err := workspace.Vacant(ctx, spec, agent)
-	return vacant, err
+	return err
 }
 
 // makeReplica makes the copies of agent's new replica of workspace name,
 // which a claim holds, as ws ensure makes missing copies, and nothing else
 // of the workspace.
 func makeReplica(ctx *Context, cfg *config.Config, st *state.State, name, agent string) error {
-	if cfg.FindWorkspace(name) == nil {
+	decl := cfg.FindWorkspace(name)
+	if decl == nil {
 		err := fmt.Errorf("workspace %q isn't declared in config, so it has no max_agents to grow to", name)
 		return err
 	}
 	scope := workspace.Scope{
-		Only: func(n string) bool { return n == name },
+		Only: func(n string) bool {
+			same := n == name
+			return same
+		},
 		Grow: map[string][]string{name: {agent}},
 	}
 	prefix := name + "/" + agent
@@ -513,24 +557,21 @@ func makeReplica(ctx *Context, cfg *config.Config, st *state.State, name, agent 
 	if err != nil {
 		return err
 	}
-	if st.Workspaces[name].Replica(agent) == nil {
+	made := st.Workspaces[name].Replica(agent)
+	if made == nil {
 		err = fmt.Errorf("no copy of %s was made", prefix)
 		return err
 	}
 	return nil
 }
 
-// startAfresh puts each copy of agent's replica, which is vacant and
-// fetched, back on the agent's branch at its base, records the archives of
-// its last agent's landed commits, and forgets the pull request that agent
-// published from it.
-func startAfresh(ctx *Context, cfg *config.Config, st *state.State, spec *workspace.Spec, agent string) error {
+// startAfresh puts each copy of agent's replica, fetched, back on the
+// agent's branch at its base, records the archives of the commits that
+// leaves on no branch -- a vacant replica's are its last agent's landed
+// ones -- and forgets the pull request that agent published from it. It
+// returns those archives, failing or not.
+func startAfresh(ctx *Context, cfg *config.Config, st *state.State, spec *workspace.Spec, agent string) ([]state.ArchiveEntry, error) {
 	archives, startErr := spec.StartAfresh(ctx.GoCtx(), st.Workspaces[spec.Name], agent, cfg.Backup.ArchiveDir)
-	for _, a := range archives {
-		if !ctx.Quiet {
-			fmt.Fprintf(os.Stderr, "gitstead: %s/%s: its last agent's merged commits archived to %s\n", spec.Name, agent, tildify(a.Path))
-		}
-	}
 	err := st.Update(cfg.LockTimeout, func(st *state.State) error {
 		st.Bury(nil, archives)
 		ws := st.Workspaces[spec.Name]
@@ -547,7 +588,7 @@ func startAfresh(ctx *Context, cfg *config.Config, st *state.State, spec *worksp
 		return nil
 	})
 	err = errors.Join(startErr, err)
-	return err
+	return archives, err
 }
 
 // reapOnDemand removes agent's replica of workspace name when it was made

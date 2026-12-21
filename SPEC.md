@@ -97,7 +97,7 @@ gitstead [global flags] <command> [command flags] [args]
 | `--state` | `~/.local/share/gitstead/state.yaml` | State file path |
 | `--verbose` / `-v` | false | Verbose output |
 | `--quiet` / `-q` | false | Suppress non-error output |
-| `--concurrency` / `-j` | 8 | Max concurrent git operations: fetches, backups, and the clones and other changes of different repos that `sync` and `apply` make |
+| `--concurrency` / `-j` | 8 | Max concurrent git operations: fetches, backups, the clones and other changes of different repos that `sync` and `apply` make, and the copies and replicas a claim inspects |
 | `--machine` | this machine's name | The `machines:` section of config to lay over the rest (config `machine`, `GITSTEAD_MACHINE`); see [Per-machine sections](#per-machine-sections) |
 
 ### Commands
@@ -715,6 +715,7 @@ workspace_defaults:
   isolation: worktree        # worktree | clone | reference-clone | shared
   agents: 1
   max_agents: 0              # replicas a declared workspace may grow to as runs and subagents claim them; 0 = agents
+  reclaim_after: 72h         # a claim with none free retires, archived, the replica holding work idle longest past this; 0 = never
   runs_per_replica: one      # one | one_per_profile: each profile's run beside the others'
   agent_name: "agent-{{.N}}"
   branch: "agents/{{.Workspace}}/{{.Agent}}"
@@ -1224,14 +1225,20 @@ only, and a fragment's content guards them:
 | `Delete(key)` | a fragment has a value at the dotted key | -- |
 | `Upsert(seq, match, v)` | a fragment's top-level `seq` holds an entry `match` selects | that entry decodes equal to `v` |
 | `Remove(seq, match)` | a fragment's top-level `seq` holds an entry `match` selects | -- |
+| `SetEntryField(seq, match, field, v)` | a fragment's `seq`, a dotted key such as `machines.<m>.workspaces`, holds an entry `match` selects (the main file must hold it) | -- |
 
 `Check(ctx)` loads the edited document with the fragments on disk
-(`Load` with the main file's bytes given), and `Save` runs it before
-writing, so neither a refused merge (a `ConflictError` the guards can't see,
-such as a machine section spelled another way) nor an invalid config is ever
-written. `setup` loads its candidate config with `Check` for its review and
-checks; it, `clone --save`, `SaveWorkspace` (`ws create --save`) and
-`manifest import`'s binding write with `Save`.
+(`Load` with the main file's bytes given). `Save` renders the document once,
+checks those bytes and writes them, so neither a refused merge (a
+`ConflictError` the guards can't see, such as a machine section spelled
+another way) nor an invalid config is ever written, and what is written is
+what was checked. The document is rendered indented as the file was: the
+fewest leading spaces of any indented line other than a comment, or 4 for a
+file with none. `setup` loads its candidate config with `Check` for its
+review and checks; it, `clone --save`, `SaveWorkspace` (`ws create --save`),
+`manifest import`'s binding and `ws run`'s raise of `max_agents`
+(`Config.RaiseMaxAgents`, which writes the key spelled as the file that sets
+it spells it, a machine's alias included) write with `Save`.
 
 ---
 
@@ -2346,7 +2353,8 @@ failed and other git errors are failures: exit 1 when every copy failed, else
 called from. Without a workspace, the folder it runs in names it, and the
 replica that folder is in names the agent. Without an agent it claims a
 replica (see [Claims](#claims)), whose lease it holds from then on, and runs
-the profile's `command`.
+the profile's `command`; with none to claim, on a terminal, it asks how to
+make room (see [Claims](#claims)).
 
 1. Check the agent's copies and print any issue (`--no-check` skips it).
 2. Take the lease `<state dir>/runs/<workspace>/<agent>.lease`: an exclusive
@@ -2471,9 +2479,16 @@ holds nothing before one that is vacant because its work landed -- else the
 first name among `agent_name` 1..`max_agents` with no replica, recorded or
 being made; for each it takes the lease first and, for an existing replica,
 inspects it again under the lease, so concurrent claims never share a replica
-and work begun without a lease still counts. Neither: a `NoneFreeError`
-naming the replicas running, claimed for subagents and holding unfinished
-work. A replica with unique work and no holder is never handed on.
+and work begun without a lease still counts. A pass looks at each replica no
+one holds once (`UniqueWorkOf` per copy, and the commits only its agent
+branch has), every copy of every replica at once, `concurrency` copies at a
+time, and adds the landed checks, copy by copy, only for those holding
+commits. Neither: a `NoneFreeError` naming the replicas
+running, claimed for subagents and holding unfinished work, with what holds
+each (`Holds`) and which a fetch may free (`Freeable`: commits alone hold
+them, or they couldn't be read), as the pass found them. A replica with
+unique work and no holder is never handed on as it is: past `reclaim_after`
+without work in it, a claim reclaims it (below).
 
 `gitops.Landed` takes the commits a clone's branches, tags, other refs and HEAD
 name that aren't pushed, nor reached by a tag of the repo the clone was made
@@ -2481,7 +2496,7 @@ from (a worktree's HEAD, or its agent branch: the repo keeps the rest) nor on
 the base when that is a remote's branch, and asks of each whether its work is on
 the base: whether some commit on the base's first-parent line since the two
 forked stays as it is when the named commit is merged into it (`git merge-tree
---write-tree`, git 2.38). That holds for a squash, a rebase, a cherry-pick and a
+--write-tree --stdin`, git 2.39). That holds for a squash, a rebase, a cherry-pick and a
 merge commit, whatever landed before or after. Each named commit is asked about
 though another is built on it, so a branch or tag left on work that later
 commits took out again holds the copy. What was taken out before the merge and
@@ -2489,9 +2504,10 @@ no ref names doesn't: it is in the archive of the branch's commits. Commits that
 still have the fork's version of any file the branch changes are ruled out
 first, from one walk of the history. One branch left with none settles it, so
 each is asked that before any is merged. The rest are tried oldest first from
-the branch's last author date, then the earlier ones, at most 100 for a branch:
-one that landed costs about one merge, and that bounds one that didn't. Merges
-write to a temporary object directory, never to the repository, and every merge
+the branch's last author date, then the earlier ones, at most 100 for a branch,
+all by one git process given them at once and stopped at the first that shows
+the branch landed: one that landed costs about one merge, and that bounds one
+that didn't. Merges write to a temporary object directory, never to the repository, and every merge
 driver, git's `union` included, is replaced by one that conflicts: a driver may
 keep one side or both, so a merge it leaves unchanged proves nothing, and it is
 a command. Conflicts, a branch whose changes cancel out, unrelated histories, a
@@ -2521,9 +2537,11 @@ release` and `ws prune` fetch what they may remove for the same reason, and
 keep what they can't fetch. One that isn't vacant is kept, recorded, holding
 that work, the claim given up and `Pick` run again, which passes it over, so
 the replicas there are and `max_agents` bound the passes. When only replicas
-holding work are left, those only commits hold, or that can't be read, are
-fetched, within 30 s altogether, and all are asked once more before the claim
-refuses: their work may have landed after their last fetch. The state file is
+holding work are left, those only commits hold, or that can't be read
+(`Freeable`), are fetched, within 30 s altogether, and asked once more before
+the claim refuses: their work may have landed after their last fetch. The pass
+after the fetch takes the others as the refusal before it found them, since
+no fetch frees them. With none `Freeable`, the claim refuses without fetching. The state file is
 read for each pass, and again once the lease is held: a replica whose retirement
 has begun is left to it. A vacant one has each copy put back on its agent's
 branch at its base (its landed commits archived and catalogued, `git
@@ -2538,7 +2556,60 @@ every replica needs, when the submodules its base records can't be checked out,
 which would leave each replica tried with changes holding it, and when the
 replica it couldn't ready is one it just made. Each repo's fetch and each
 clone's has `sync.timeout_per_repo`.
+
+A claim that would refuse with replicas holding work first reclaims one
+(`workspace_reclaim_impl.go`), when the workspace is declared, isn't
+`shared`, and its `reclaim_after` isn't 0. `Spec.InspectHeld` dates each
+replica's last sign of work: its runs' `started`, `ended`, `waiting` and
+`stop_requested` and its copies' `published` in state; and in each copy, for
+the refs its own work moves (a clone's HEAD, branches and stash; a
+worktree's HEAD and agent branch, the repo's others being every worktree's),
+the newest reflog entry (`gitops.NewestReflogEntry`) and committer date
+(`gitops.NewestCommit`, which outlasts reflogs `git gc` expires), and the
+newest modification time of what `git status` reports
+(`gitops.NewestChange`). gitstead's own upkeep moves none of these:
+fetches write `refs/remotes`, backups `refs/gitstead`. A replica is
+reclaimable (`workspace.Reclaimable`) when all of that could be read and
+some of it was, it isn't being retired, no linked worktree would be cut off
+(any of a clone's; under worktree isolation, those inside the replica's
+folder that aren't its copies), and it has been idle at least
+`reclaim_after`; the longest idle goes first. For each, the claim takes the
+lease (`workspace.TakeHeld`) -- a run or claim that took it first keeps it
+-- reads state and asks again under it, marks the replica retiring and
+retires it as `ws retire` does, with that lease (`RetireOptions.Leased`),
+each copy's unique work archived and catalogued. A copy retiring keeps
+leaves the replica marked for `ws retire` to finish, and the claim goes on to
+the next. The replica it retired is made again (`Scope.Grow`) and readied as
+a new one, always started afresh, since a worktree made again comes back on
+its old agent branch. The claim says on stderr, whatever `--quiet` says, which
+replica it reclaimed, how long it had been idle and each archive with its
+`archives restore` command, and logs `ws_reclaim`. The held replicas are
+inspected once (`Spec.InspectHeld`, `concurrency` replicas at a time) for both
+the reclaim and the refusal, and again only when the claim took a candidate's
+lease. With none reclaimable the `NoneFreeError` lists each replica holding
+work with how long ago it was last active and what holds it (`Holds`, from
+`Pick`), or why it can't be reclaimed, and the ways out: `ws run <workspace>
+<agent>`, `ws retire <workspace> <agent>`, and whether claims reclaim there.
 Only declared workspaces grow; one made from flags has the replicas it has.
+
+`ws run` refused so on a terminal (stdin and stderr, not `--json`) asks
+instead (`claimOrAsk`, `workspace_full_impl.go`, through `Context.Pick`: a
+`huh` select on stderr): each held replica it can reclaim
+(`HeldReplica.CanReclaim`: known, not being retired, no linked worktree),
+longest idle first, then raising `max_agents` by one, then quitting. A
+replica chosen is taken (`workspace.TakeHeld`), inspected again under its
+lease and reclaimed as above only while it can be and shows no work newer
+than it was listed with; otherwise it asks again. The raise writes
+`max_agents` where it comes from for the workspace on this machine
+(`Config.MaxAgentsSetting`): the machine section's workspace entry, the
+workspace's entry, the machine section's `workspace_defaults`, then
+`workspace_defaults` -- the first that sets one at or above the workspace's
+`agents`, else the workspace's own entry -- in the config file
+(`Config.RaiseMaxAgents`, through `config.Document`), and reloads config and
+claims again. One a fragment holds (`FragmentError`), one at 64 and a
+workspace not created from config aren't offered, saying why. Quitting, or
+leaving the select, refuses with the `NoneFreeError`. `ws claim` and the
+worktree hooks never ask.
 
 `ws claim` takes a claim for a subagent of a running agent: `--for
 <workspace>/<agent>`, else `GITSTEAD_WORKSPACE`/`GITSTEAD_AGENT`, else the
