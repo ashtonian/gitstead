@@ -97,7 +97,7 @@ gitstead [global flags] <command> [command flags] [args]
 | `--state` | `~/.local/share/gitstead/state.yaml` | State file path |
 | `--verbose` / `-v` | false | Verbose output |
 | `--quiet` / `-q` | false | Suppress non-error output |
-| `--concurrency` / `-j` | 8 | Max concurrent git operations: fetches, backups, and the clones and other changes of different repos that `sync` and `apply` make |
+| `--concurrency` / `-j` | 8 | Max concurrent git operations: fetches, backups, the clones and other changes of different repos that `sync` and `apply` make, and the replicas a claim inspects |
 | `--machine` | this machine's name | The `machines:` section of config to lay over the rest (config `machine`, `GITSTEAD_MACHINE`); see [Per-machine sections](#per-machine-sections) |
 
 ### Commands
@@ -2472,10 +2472,15 @@ holds nothing before one that is vacant because its work landed -- else the
 first name among `agent_name` 1..`max_agents` with no replica, recorded or
 being made; for each it takes the lease first and, for an existing replica,
 inspects it again under the lease, so concurrent claims never share a replica
-and work begun without a lease still counts. Neither: a `NoneFreeError`
-naming the replicas running, claimed for subagents and holding unfinished
-work. A replica with unique work and no holder is never handed on as it is:
-past `reclaim_after` without work in it, a claim reclaims it (below).
+and work begun without a lease still counts. A pass looks at each replica no
+one holds once (`UniqueWorkOf` per copy, and the commits only its agent
+branch has), `concurrency` at a time, and adds the landed checks only for
+those holding commits. Neither: a `NoneFreeError` naming the replicas
+running, claimed for subagents and holding unfinished work, with what holds
+each (`Holds`) and which a fetch may free (`Freeable`: commits alone hold
+them, or they couldn't be read), as the pass found them. A replica with
+unique work and no holder is never handed on as it is: past `reclaim_after`
+without work in it, a claim reclaims it (below).
 
 `gitops.Landed` takes the commits a clone's branches, tags, other refs and HEAD
 name that aren't pushed, nor reached by a tag of the repo the clone was made
@@ -2523,9 +2528,11 @@ release` and `ws prune` fetch what they may remove for the same reason, and
 keep what they can't fetch. One that isn't vacant is kept, recorded, holding
 that work, the claim given up and `Pick` run again, which passes it over, so
 the replicas there are and `max_agents` bound the passes. When only replicas
-holding work are left, those only commits hold, or that can't be read, are
-fetched, within 30 s altogether, and all are asked once more before the claim
-refuses: their work may have landed after their last fetch. The state file is
+holding work are left, those only commits hold, or that can't be read
+(`Freeable`), are fetched, within 30 s altogether, and asked once more before
+the claim refuses: their work may have landed after their last fetch. The pass
+after the fetch takes the others as the refusal before it found them, since
+no fetch frees them. With none `Freeable`, the claim refuses without fetching. The state file is
 read for each pass, and again once the lease is held: a replica whose retirement
 has begun is left to it. A vacant one has each copy put back on its agent's
 branch at its base (its landed commits archived and catalogued, `git
@@ -2567,11 +2574,13 @@ the next. The replica it retired is made again (`Scope.Grow`) and readied as
 a new one, always started afresh, since a worktree made again comes back on
 its old agent branch. The claim says on stderr, whatever `--quiet` says, which
 replica it reclaimed, how long it had been idle and each archive with its
-`archives restore` command, and logs `ws_reclaim`. With none reclaimable the
-`NoneFreeError` lists each replica holding work with how long ago it was last
-active and what holds it (`DescribeHeld`), or why it can't be reclaimed, and
-the ways out: `ws run <workspace> <agent>`, `ws retire <workspace> <agent>`,
-and whether claims reclaim there.
+`archives restore` command, and logs `ws_reclaim`. The held replicas are
+inspected once (`Spec.InspectHeld`, `concurrency` at a time) for both the
+reclaim and the refusal, and again only when the claim took a candidate's
+lease. With none reclaimable the `NoneFreeError` lists each replica holding
+work with how long ago it was last active and what holds it (`Holds`, from
+`Pick`), or why it can't be reclaimed, and the ways out: `ws run <workspace>
+<agent>`, `ws retire <workspace> <agent>`, and whether claims reclaim there.
 Only declared workspaces grow; one made from flags has the replicas it has.
 
 `ws claim` takes a claim for a subagent of a running agent: `--for

@@ -31,10 +31,16 @@ type NoneFreeError struct {
 	// in: someone's to resume, publish or retire. Unready names those the
 	// claim couldn't ready, and why each is said when it passes one over.
 	Running, Claimed, Unfinished, Unready []string
-	// Held describes the replicas Unfinished names, as of Now, for the ways
-	// out of each; a claim that refuses fills them in (Spec.DescribeHeld).
-	// ReclaimAfter is the spec's: how long such a replica stays its last
-	// agent's before a claim reclaims it.
+	// Freeable names those of Unfinished that commits alone hold, or that
+	// couldn't be read: a fetch may show them vacant.
+	Freeable []string
+	// Holds says, by agent, what work each of Unfinished holds, as Pick
+	// found it; none for a replica being retired.
+	Holds map[string][]string
+	// Held tells, as of Now, how long each of Unfinished has been idle and
+	// what keeps a claim from reclaiming it (Spec.InspectHeld); a claim that
+	// refuses fills it in. ReclaimAfter is the spec's: how long such a
+	// replica stays its last agent's before a claim reclaims it.
 	Held         []HeldReplica
 	Now          time.Time
 	ReclaimAfter time.Duration
@@ -77,7 +83,7 @@ func (e *NoneFreeError) describe(h HeldReplica) string {
 	if !h.LastActive.IsZero() {
 		idle = "last active " + activity.Ago(e.Now.Sub(h.LastActive))
 	}
-	holds := slices.Clone(h.Holds)
+	holds := slices.Clone(e.Holds[h.Agent])
 	for _, w := range h.Worktrees {
 		holds = append(holds, "linked worktree "+w)
 	}
@@ -120,6 +126,43 @@ func (e *NoneFreeError) addHeld(agent, path string) bool {
 	return true
 }
 
+// heldPastFetch reports whether e, a refusal, found agent's replica holding
+// work no fetch frees: unfinished, and not Freeable. A nil e found nothing.
+func (e *NoneFreeError) heldPastFetch(agent string) bool {
+	if e == nil {
+		return false
+	}
+	held := slices.Contains(e.Unfinished, agent) && !slices.Contains(e.Freeable, agent)
+	return held
+}
+
+// carryUnfinished records agent's replica as holding what prior, a
+// refusal before this one, found it holding.
+func (e *NoneFreeError) carryUnfinished(prior *NoneFreeError, agent string) {
+	e.Unfinished = append(e.Unfinished, agent)
+	holds, found := prior.Holds[agent]
+	if !found {
+		return
+	}
+	if e.Holds == nil {
+		e.Holds = map[string][]string{}
+	}
+	e.Holds[agent] = holds
+}
+
+// addUnfinished notes replica r of spec as holding work, with what its
+// settled look l found it holds and whether a fetch may free it.
+func (e *NoneFreeError) addUnfinished(spec *Spec, r Replica, l look) {
+	e.Unfinished = append(e.Unfinished, r.Agent)
+	if spec.mayFreeOnFetch(l) {
+		e.Freeable = append(e.Freeable, r.Agent)
+	}
+	if e.Holds == nil {
+		e.Holds = map[string][]string{}
+	}
+	e.Holds[r.Agent] = spec.holds(r, l)
+}
+
 // addTaken notes agent's replica, whose lease at path another run or claim
 // took first, though it may have let go since.
 func (e *NoneFreeError) addTaken(agent, path string) {
@@ -157,10 +200,17 @@ func (p *Picked) Release() {
 // claim that has no replica yet. It returns a *NoneFreeError when there is
 // neither. ws is the workspace as recorded, stateDir where leases are, and
 // unready names the replicas this claim took before and couldn't ready.
+// prior, when not nil, is the refusal of this claim's pass before, since
+// which those it named Freeable were fetched: the others it found holding
+// work, which no fetch frees, are taken to hold it still, as it said,
+// rather than looked at again.
 //
 // A replica with nothing of its own comes before one that is vacant because
 // its work has landed: telling that takes merges, which a claim with a
-// plainly free replica needn't wait for.
+// plainly free replica needn't wait for. Pick looks at every replica no one
+// holds once, spec.Concurrency at a time, and adds the landed checks only
+// for those holding commits; a refusal carries what that found of each
+// replica holding work (Holds, Freeable), so no one asks git again.
 //
 // A replica holding work and no one in it is passed over, never handed on:
 // it is its last agent's to resume by name, publish or retire. Each lease
@@ -170,9 +220,9 @@ func (p *Picked) Release() {
 // repo); the claimer checks the replica it makes with Vacant too. What Pick
 // takes it holds whole, whatever runs_per_replica says: it starts the
 // replica afresh.
-func Pick(ctx context.Context, spec *Spec, ws *state.WorkspaceState, stateDir string, holder agents.Holder, unready []string) (*Picked, error) {
+func Pick(ctx context.Context, spec *Spec, ws *state.WorkspaceState, stateDir string, holder agents.Holder, unready []string, prior *NoneFreeError) (*Picked, error) {
 	none := &NoneFreeError{Workspace: spec.Name, Max: len(spec.Claimable)}
-	var holding []Replica
+	var candidates []Replica
 	for _, r := range spec.Replicas {
 		path := agents.LeasePath(stateDir, spec.Name, r.Agent)
 		if none.addHeld(r.Agent, path) {
@@ -186,10 +236,24 @@ func Pick(ctx context.Context, spec *Spec, ws *state.WorkspaceState, stateDir st
 			none.Unready = append(none.Unready, r.Agent)
 			continue
 		}
-		picked, err := takeIf(ctx, spec.untouched, r, path, holder)
+		if prior.heldPastFetch(r.Agent) {
+			none.carryUnfinished(prior, r.Agent)
+			continue
+		}
+		candidates = append(candidates, r)
+	}
+	looks := spec.lookAll(ctx, candidates)
+	var holding []int
+	for i, r := range candidates {
+		if !looks[i].untouched() {
+			holding = append(holding, i)
+			continue
+		}
+		path := agents.LeasePath(stateDir, spec.Name, r.Agent)
+		picked, err := takeChecked(ctx, spec.untouched, r, path, holder)
 		switch {
 		case errors.Is(err, errHolding):
-			holding = append(holding, r)
+			holding = append(holding, i)
 		case errors.Is(err, agents.ErrRunEnded):
 			return nil, err
 		case err != nil:
@@ -198,16 +262,22 @@ func Pick(ctx context.Context, spec *Spec, ws *state.WorkspaceState, stateDir st
 			return picked, nil
 		}
 	}
-	for _, r := range holding {
+	spec.settleAll(ctx, looks, holding)
+	for _, i := range holding {
+		r := candidates[i]
 		path := agents.LeasePath(stateDir, spec.Name, r.Agent)
 		// Telling takes time, in which another run or claim may have taken it.
 		if none.addHeld(r.Agent, path) {
 			continue
 		}
-		picked, err := takeIf(ctx, spec.vacant, r, path, holder)
+		if !looks[i].vacant() {
+			none.addUnfinished(spec, r, looks[i])
+			continue
+		}
+		picked, err := takeChecked(ctx, spec.vacant, r, path, holder)
 		switch {
 		case errors.Is(err, errHolding):
-			none.Unfinished = append(none.Unfinished, r.Agent)
+			none.addUnfinished(spec, r, looks[i])
 		case errors.Is(err, agents.ErrRunEnded):
 			return nil, err
 		case err != nil:
@@ -241,19 +311,16 @@ func Pick(ctx context.Context, spec *Spec, ws *state.WorkspaceState, stateDir st
 	return nil, none
 }
 
-// takeIf takes replica r, whose lease is at path, for holder when free says
-// it holds nothing, asked again under the lease; errHolding when it does, or
-// when that can't be told.
-func takeIf(ctx context.Context, free func(context.Context, Replica) (bool, error), r Replica, path string, holder agents.Holder) (*Picked, error) {
-	isFree, err := free(ctx, r)
-	if err != nil || !isFree {
-		return nil, errHolding
-	}
+// takeChecked takes replica r, whose lease is at path and which a look
+// found free, for holder, and asks free again under the lease, so work begun
+// since the look still counts; errHolding when it holds work now, or that
+// can't be told.
+func takeChecked(ctx context.Context, free func(context.Context, Replica) (bool, error), r Replica, path string, holder agents.Holder) (*Picked, error) {
 	picked, err := take(path, r.Agent, holder)
 	if err != nil {
 		return nil, err
 	}
-	isFree, err = free(ctx, r)
+	isFree, err := free(ctx, r)
 	if err != nil || !isFree {
 		picked.Release()
 		return nil, errHolding
@@ -287,44 +354,27 @@ func retiring(ws *state.WorkspaceState, agent string) bool {
 }
 
 // untouched reports whether every copy of r is there and holds nothing of
-// an agent's: nothing removing it would lose, and no commit only its agent
-// branch reaches, which starting it afresh would orphan -- under worktree
-// isolation the branch lives on in the repo, so removal alone doesn't count
-// it.
+// an agent's (see look.untouched).
 func (s *Spec) untouched(ctx context.Context, r Replica) (bool, error) {
-	for _, c := range r.Copies {
-		if !gitops.HasGitDir(c.Path) {
-			return false, nil
-		}
-		_, lost, err := UniqueWorkOf(ctx, s.Isolation, c)
-		if err != nil || lost {
-			return false, err
-		}
-		only, err := gitops.CommitsOnlyOn(ctx, c.Path, KeeperOf(ctx, c), c.Branch)
-		if err != nil || only > 0 {
-			return false, err
-		}
-	}
-	return true, nil
+	l := s.lookAt(ctx, r)
+	untouched := l.untouched()
+	return untouched, l.err
 }
 
 // vacant is untouched, but for commits whose work each copy's base has.
 func (s *Spec) vacant(ctx context.Context, r Replica) (bool, error) {
-	for _, c := range r.Copies {
-		if !gitops.HasGitDir(c.Path) {
-			return false, nil
-		}
-		l := Located{Workspace: s.Name, Agent: r.Agent, Copy: c}
-		_, lost, err := s.UnfinishedWork(ctx, l)
-		if err != nil || lost {
-			return false, err
-		}
-		only, err := s.UnfinishedOnBranch(ctx, l)
-		if err != nil || only > 0 {
-			return false, err
+	l := s.lookAt(ctx, r)
+	if l.err != nil {
+		return false, l.err
+	}
+	s.settle(ctx, &l)
+	for _, cl := range l.copies {
+		if cl.settleErr != nil {
+			return false, cl.settleErr
 		}
 	}
-	return true, nil
+	vacant := l.vacant()
+	return vacant, nil
 }
 
 // Vacant reports whether replica agent of spec holds nothing an agent still

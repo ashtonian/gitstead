@@ -40,8 +40,9 @@ path_template: "{{.Host}}/{{.Owner}}/{{.Name}}"
 # url: entry keeps its URL's transport.
 clone_protocol: "ssh"
 
-# Max concurrent git operations: fetches, backups, and the clones and other
-# changes of different repos that sync and apply make.
+# Max concurrent git operations: fetches, backups, the clones and other
+# changes of different repos that sync and apply make, and the replicas a
+# claim inspects.
 concurrency: 8
 
 # How long a command waits for another run to finish writing the state file

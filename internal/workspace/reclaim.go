@@ -5,8 +5,9 @@ import (
 	"errors"
 	"fmt"
 	"slices"
-	"strings"
 	"time"
+
+	"golang.org/x/sync/errgroup"
 
 	agents "github.com/ashtonian/gitstead/internal/agent"
 	"github.com/ashtonian/gitstead/internal/config"
@@ -30,9 +31,6 @@ type HeldReplica struct {
 	Err error
 	// Retiring is when ws retire began retiring it; zero when it isn't.
 	Retiring time.Time
-	// Holds says what work it holds, copy by copy, as ws prune does; only
-	// Spec.DescribeHeld tells it.
-	Holds []string
 }
 
 // InspectHeld tells, for each of the named replicas of s, when it last
@@ -52,12 +50,19 @@ type HeldReplica struct {
 // into refs/remotes, and backups write refs/gitstead. With a copy missing
 // or unreadable, or no sign at all, how long the replica has been idle
 // can't be told.
+//
+// Replicas are inspected Concurrency at a time; held[i] is names[i]'s.
 func (s *Spec) InspectHeld(ctx context.Context, ws *state.WorkspaceState, names []string) []HeldReplica {
-	held := make([]HeldReplica, 0, len(names))
-	for _, name := range names {
-		h := s.inspectHeld(ctx, ws, name)
-		held = append(held, h)
+	held := make([]HeldReplica, len(names))
+	var g errgroup.Group
+	g.SetLimit(max(s.Concurrency, 1))
+	for i, name := range names {
+		g.Go(func() error {
+			held[i] = s.inspectHeld(ctx, ws, name)
+			return nil
+		})
 	}
+	_ = g.Wait()
 	return held
 }
 
@@ -178,80 +183,26 @@ func (s *Spec) cutOffWorktrees(ctx context.Context, r Replica) ([]string, error)
 	return out, nil
 }
 
-// DescribeHeld is InspectHeld with what each replica holds (Holds), for a
-// claim's refusal: that is asked of git afresh, which takes longer.
-func (s *Spec) DescribeHeld(ctx context.Context, ws *state.WorkspaceState, names []string) []HeldReplica {
-	held := s.InspectHeld(ctx, ws, names)
-	for i := range held {
-		r := s.Replica(held[i].Agent)
-		if r == nil || !held[i].Retiring.IsZero() {
-			continue
-		}
-		held[i].Holds = s.holds(ctx, *r)
-	}
-	return held
+// CanReclaim reports whether a claim may reclaim h however long it has
+// been idle, as someone choosing to may: not being retired, with nothing
+// about it unknown, and no linked worktree that retiring would cut off.
+func (h HeldReplica) CanReclaim() bool {
+	known := h.Err == nil && !h.LastActive.IsZero()
+	can := known && h.Retiring.IsZero() && len(h.Worktrees) == 0
+	return can
 }
 
-// holds says what work replica r holds, copy by copy, as ws prune does: the
-// unfinished work removing a copy would lose, then the commits only its
-// agent branch has, which a clone's unpushed commits already count.
-func (s *Spec) holds(ctx context.Context, r Replica) []string {
-	var out []string
-	for _, c := range r.Copies {
-		l := Located{Workspace: s.Name, Agent: r.Agent, Copy: c}
-		prefix := copyPrefix(s, r, l)
-		if !gitops.HasGitDir(c.Path) {
-			out = append(out, prefix+"missing")
-			continue
-		}
-		work, lost, err := s.UnfinishedWork(ctx, l)
-		if err != nil {
-			out = append(out, fmt.Sprintf("%scan't tell what it holds: %v", prefix, err))
-			continue
-		}
-		if lost {
-			out = append(out, prefix+work.String())
-		}
-		if lost && work.UnpushedCommits > 0 {
-			continue
-		}
-		only, err := s.UnfinishedOnBranch(ctx, l)
-		if err != nil {
-			out = append(out, fmt.Sprintf("%scan't tell whether %s's commits can go: %v", prefix, c.Branch, err))
-			continue
-		}
-		if only > 0 {
-			out = append(out, fmt.Sprintf("%s%d commits only %s has", prefix, only, c.Branch))
-		}
-	}
-	return out
-}
-
-// copyPrefix names copy l of replica r within it ahead of what it holds,
-// "api: ", when r has more than one.
-func copyPrefix(s *Spec, r Replica, l Located) string {
-	if len(r.Copies) < 2 {
-		return ""
-	}
-	label := l.Label(s)
-	name := strings.TrimPrefix(label, s.Name+"/"+r.Agent+"/")
-	prefix := name + ": "
-	return prefix
-}
-
-// Reclaimable returns those of held a claim may reclaim at now, longest
-// idle first: not being retired, with nothing about them unknown, no linked
-// worktree that retiring would cut off, and idle for after at least. With
-// after 0, none.
+// Reclaimable returns those of held a claim may reclaim on its own at now,
+// longest idle first: those it can (CanReclaim) idle for after at least.
+// With after 0, none.
 func Reclaimable(held []HeldReplica, after time.Duration, now time.Time) []HeldReplica {
 	if after <= 0 {
 		return nil
 	}
 	var out []HeldReplica
 	for _, h := range held {
-		known := h.Err == nil && !h.LastActive.IsZero()
 		idle := now.Sub(h.LastActive)
-		eligible := known && h.Retiring.IsZero() && len(h.Worktrees) == 0 && idle >= after
+		eligible := h.CanReclaim() && idle >= after
 		if eligible {
 			out = append(out, h)
 		}

@@ -297,6 +297,9 @@ they are dropped -- else the next name
 up to `max_agents` (`workspace.Pick`); it takes each lease before checking the
 replica again, so concurrent claims never share one, and a new replica's
 copies are made by the ordinary plan, scoped to that agent (`Scope.Grow`).
+A pass looks at each replica once, `concurrency` at a time (`look.go`), and
+its refusal carries what it found, so the refetch of replicas only commits
+hold, the pass after it and the refusal's message ask git nothing again.
 With neither, a claim **reclaims** the replica holding work that has been
 idle longest past `reclaim_after` (`Spec.InspectHeld` dates it from state and
 its copies' reflogs, commits and changed files; `workspace.Reclaimable`

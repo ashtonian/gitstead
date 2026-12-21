@@ -128,26 +128,6 @@ func (s *Spec) besidesCommits(work gitops.UniqueWork) (rest gitops.UniqueWork, l
 	return rest, lost
 }
 
-// HeldByCommits reports whether commits alone hold agent's replica, so that a
-// fetch can show it vacant: no copy of it is missing or holds other work, such
-// as uncommitted files.
-func (s *Spec) HeldByCommits(ctx context.Context, agent string) (bool, error) {
-	for _, l := range OfAgent(s.Targets(), agent) {
-		if !gitops.HasGitDir(l.Path) {
-			return false, nil
-		}
-		work, _, err := UniqueWorkOf(ctx, s.Isolation, l.Copy)
-		if err != nil {
-			return false, err
-		}
-		_, lost := s.besidesCommits(work)
-		if lost {
-			return false, nil
-		}
-	}
-	return true, nil
-}
-
 // UnfinishedOnBranch counts the commits only copy l's agent branch has
 // (gitops.CommitsOnlyOn): none when the copy's base has their work.
 func (s *Spec) UnfinishedOnBranch(ctx context.Context, l Located) (int, error) {

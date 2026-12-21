@@ -54,6 +54,9 @@ type Spec struct {
 	// ProfilesShare makes a replica hold a run of each profile at once
 	// (runs_per_replica: one_per_profile) rather than one run.
 	ProfilesShare bool
+	// Concurrency bounds how many replicas a claim inspects at once (config
+	// concurrency); 0 is one at a time.
+	Concurrency int
 }
 
 // Replica is one agent's folder.
@@ -166,7 +169,7 @@ func Resolve(cfg *config.Config, st *state.State, decl config.Workspace, grow []
 	if err != nil {
 		return nil, err
 	}
-	spec := &Spec{Name: w.Name, Dir: w.Dir(), Isolation: w.Isolation, BaseRef: w.BaseRef, Declared: true, Settings: SettingsFor(cfg, w.Name)}
+	spec := &Spec{Name: w.Name, Dir: w.Dir(), Isolation: w.Isolation, BaseRef: w.BaseRef, Declared: true, Settings: SettingsFor(cfg, w.Name), Concurrency: cfg.Concurrency}
 
 	if w.Path != "" {
 		spec.Folder, spec.Dir, spec.Claimable = w.Path, w.Path, agents
@@ -237,6 +240,7 @@ func FromState(cfg *config.Config, st *state.State, ws *state.WorkspaceState) *S
 	// Only a workspace config declares grows past the agents it has.
 	var always []string
 	if cfg != nil {
+		spec.Concurrency = cfg.Concurrency
 		spec.Settings = SettingsFor(cfg, ws.Name)
 		decl = config.Workspace{Name: ws.Name}
 		d := cfg.FindWorkspace(ws.Name)

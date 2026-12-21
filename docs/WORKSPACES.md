@@ -128,8 +128,10 @@ branch at its base with no upstream, as a new copy starts, its last pull
 request forgotten, running the profile's `command` rather than `resume`. With
 none free it makes the next one, up to `max_agents`, and starts that afresh
 too. Past that it fetches the replicas only commits hold, for up to 30 seconds,
-in case theirs have landed since. Each replica's lease is taken before it is
-checked again, so runs started at once never share one.
+in case theirs have landed since, and looks at those again; what holds the
+others no fetch changes. It looks at the replicas `concurrency` at a time,
+each once a pass. Each replica's lease is taken before it is checked again,
+so runs started at once never share one.
 
 ### Reclaiming idle replicas
 

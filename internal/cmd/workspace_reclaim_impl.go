@@ -27,24 +27,30 @@ type reclaimed struct {
 // describes the replicas Pick and a refetch found none of free: it reclaims
 // the held replica idle longest past reclaim_after and readies it, saying
 // so, or refuses with none, each held replica described with the ways out.
+// The held replicas are inspected once, for both.
 func reclaimForClaim(ctx *Context, cfg *config.Config, st *state.State, spec *workspace.Spec, holder agents.Holder, none *workspace.NoneFreeError) (*workspace.Picked, error) {
-	r, err := reclaimIdle(ctx, cfg, st, spec, holder, none.Unfinished)
+	ws := st.Workspaces[spec.Name]
+	if len(none.Unfinished) == 0 || ws == nil {
+		return nil, none
+	}
+	now := ctx.now()
+	held := spec.InspectHeld(ctx.GoCtx(), ws, none.Unfinished)
+	r, tried, err := reclaimIdle(ctx, cfg, st, spec, holder, held, now)
 	if err != nil {
 		return nil, err
 	}
 	if r == nil {
-		err = st.Reload()
-		if err != nil {
-			return nil, err
+		// A retirement begun and kept, or a replica changed under its lease,
+		// leaves what was told of them out of date.
+		if tried {
+			held, err = inspectAgain(ctx, cfg, st, spec.Name, none.Unfinished)
+			if err != nil {
+				return nil, err
+			}
 		}
-		ws := st.Workspaces[spec.Name]
-		if ws == nil {
-			return nil, none
-		}
-		fresh := workspace.FromState(cfg, st, ws)
-		none.Held = fresh.DescribeHeld(ctx.GoCtx(), ws, none.Unfinished)
-		none.Now = ctx.now()
-		none.ReclaimAfter = fresh.ReclaimAfter
+		none.Held = held
+		none.Now = now
+		none.ReclaimAfter = spec.ReclaimAfter
 		return nil, none
 	}
 	// The retirement already archived the replica's work, and readying it
@@ -60,36 +66,49 @@ func reclaimForClaim(ctx *Context, cfg *config.Config, st *state.State, spec *wo
 	return r.picked, nil
 }
 
-// reclaimIdle retires, of the replicas of spec that names holds work in, the
-// one idle longest past reclaim_after, and takes it for holder to make
-// afresh; nil when none qualifies (workspace.Reclaimable). It takes each
-// candidate's lease before asking of it again, as Pick does, so no two
-// claims reclaim the same replica, and a run that took it first keeps it.
-// The lease is held through the retirement and until the replica is made
-// again and claimed, so no run starts in it meanwhile.
-func reclaimIdle(ctx *Context, cfg *config.Config, st *state.State, spec *workspace.Spec, holder agents.Holder, names []string) (*reclaimed, error) {
-	if spec.ReclaimAfter == 0 || len(names) == 0 {
-		return nil, nil
+// inspectAgain reads the state again and inspects the named replicas of
+// workspace name as it now records them.
+func inspectAgain(ctx *Context, cfg *config.Config, st *state.State, name string, names []string) ([]workspace.HeldReplica, error) {
+	err := st.Reload()
+	if err != nil {
+		return nil, err
 	}
-	ws := st.Workspaces[spec.Name]
+	ws := st.Workspaces[name]
 	if ws == nil {
 		return nil, nil
 	}
-	now := ctx.now()
+	spec := workspace.FromState(cfg, st, ws)
 	held := spec.InspectHeld(ctx.GoCtx(), ws, names)
+	return held, nil
+}
+
+// reclaimIdle retires, of held, the replica of spec idle longest past
+// reclaim_after at now, and takes it for holder to make afresh; nil when
+// none qualifies (workspace.Reclaimable). It takes each candidate's lease
+// before asking of it again, as Pick does, so no two claims reclaim the
+// same replica, and a run that took it first keeps it. The lease is held
+// through the retirement and until the replica is made again and claimed,
+// so no run starts in it meanwhile. tried reports whether it took any
+// candidate's lease, after which held may no longer say how things are.
+func reclaimIdle(ctx *Context, cfg *config.Config, st *state.State, spec *workspace.Spec, holder agents.Holder, held []workspace.HeldReplica, now time.Time) (*reclaimed, bool, error) {
+	if spec.ReclaimAfter == 0 {
+		return nil, false, nil
+	}
+	tried := false
 	candidates := workspace.Reclaimable(held, spec.ReclaimAfter, now)
 	for _, h := range candidates {
 		picked, err := workspace.TakeHeld(spec, st.Dir(), h.Agent, holder)
 		if errors.Is(err, agents.ErrRunEnded) {
-			return nil, err
+			return nil, tried, err
 		}
 		if err != nil {
 			continue // a run or claim took it first
 		}
+		tried = true
 		r, err := retireHeld(ctx, cfg, st, spec.Name, h.Agent, now)
 		if err != nil {
 			picked.Release()
-			return nil, err
+			return nil, tried, err
 		}
 		if r == nil {
 			picked.Release()
@@ -97,9 +116,9 @@ func reclaimIdle(ctx *Context, cfg *config.Config, st *state.State, spec *worksp
 		}
 		r.picked = picked
 		r.picked.New = true
-		return r, nil
+		return r, tried, nil
 	}
-	return nil, nil
+	return nil, tried, nil
 }
 
 // retireHeld retires agent's replica of workspace name, whose lease the

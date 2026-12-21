@@ -323,7 +323,9 @@ func (c *WSReleaseCmd) target(st *state.State) (string, string, error) {
 // saying of each held replica how to free it.
 func claimReplica(ctx *Context, cfg *config.Config, st *state.State, name string, holder agents.Holder) (*workspace.Picked, error) {
 	var unready []string
-	refetched := false
+	// fetched is the refusal before the refetch, which the passes after it
+	// take for what no fetch changes.
+	var fetched *workspace.NoneFreeError
 	for {
 		err := st.Reload() // other commands change it during a pass
 		if err != nil {
@@ -339,12 +341,14 @@ func claimReplica(ctx *Context, cfg *config.Config, st *state.State, name string
 			err := fmt.Errorf("every agent of %q works in its one folder, so it has no replica to claim", name)
 			return nil, err
 		}
-		picked, err := workspace.Pick(ctx.GoCtx(), spec, ws, st.Dir(), holder, unready)
+		picked, err := workspace.Pick(ctx.GoCtx(), spec, ws, st.Dir(), holder, unready, fetched)
 		var none *workspace.NoneFreeError
 		refused := errors.As(err, &none)
-		if refused && len(none.Unfinished) > 0 && !refetched {
-			refetched = true
-			refetchReplicas(ctx.GoCtx(), cfg, st, spec, none.Unfinished)
+		// Only a replica commits alone hold can turn vacant by fetching: with
+		// none, another pass would find what this one did.
+		if refused && len(none.Freeable) > 0 && fetched == nil {
+			fetched = none
+			refetchReplicas(ctx.GoCtx(), cfg, st, spec, none.Freeable)
 			continue
 		}
 		if refused {
@@ -463,20 +467,14 @@ func stillFree(ws *state.WorkspaceState, picked *workspace.Picked) bool {
 const refetchLimit = 30 * time.Second
 
 // refetchReplicas brings up to date what the named agents' replicas know of
-// origin, where that can free them, saying which it couldn't: those go by what
-// they knew. One it can't read it fetches too, which prunes refs to commits the
-// replica doesn't have.
+// origin -- those Pick found commits alone hold, which that can free, or
+// couldn't read (NoneFreeError.Freeable) -- saying which it couldn't: those
+// go by what they knew. Fetching one it can't read prunes refs to commits
+// the replica doesn't have.
 func refetchReplicas(ctx context.Context, cfg *config.Config, st *state.State, spec *workspace.Spec, names []string) {
 	var targets []workspace.Located
 	for _, agent := range names {
-		retiring := !st.Workspaces[spec.Name].Replica(agent).Retiring.IsZero()
-		if retiring {
-			continue
-		}
-		freeable, err := spec.HeldByCommits(ctx, agent)
-		if err != nil || freeable {
-			targets = append(targets, workspace.OfAgent(spec.Targets(), agent)...)
-		}
+		targets = append(targets, workspace.OfAgent(spec.Targets(), agent)...)
 	}
 	fctx, cancel := context.WithTimeout(ctx, refetchLimit)
 	defer cancel()
