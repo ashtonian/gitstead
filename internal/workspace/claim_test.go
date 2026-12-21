@@ -5,6 +5,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -21,15 +22,6 @@ func isVacant(t *testing.T, spec *workspace.Spec, agent string) bool {
 		t.Fatal(err)
 	}
 	return vacant
-}
-
-func heldByCommits(t *testing.T, spec *workspace.Spec, agent string) bool {
-	t.Helper()
-	held, err := spec.HeldByCommits(context.Background(), agent)
-	if err != nil {
-		t.Fatal(err)
-	}
-	return held
 }
 
 // A replica is handed on only when starting it afresh orphans nothing.
@@ -58,13 +50,53 @@ func TestPickPassesOverABranchOnlyItsAgentHas(t *testing.T) {
 			if isVacant(t, spec, "agent-1") {
 				t.Error("agent-1, with a commit only its branch has, counts as vacant")
 			}
-			picked, err := workspace.Pick(ctx, spec, ws, w.st.Dir(), agents.Holder{PID: os.Getpid(), Started: time.Now()}, nil)
+			picked, err := workspace.Pick(ctx, spec, ws, w.st.Dir(), agents.Holder{PID: os.Getpid(), Started: time.Now()}, nil, nil)
 			if err != nil {
 				t.Fatal(err)
 			}
 			defer picked.Release()
 			if picked.Agent != "agent-2" || !picked.New {
 				t.Errorf("Pick = %s (new %v); want a new agent-2, agent-1 passed over", picked.Agent, picked.New)
+			}
+
+			// With agent-2 taken, the refusal says what holds agent-1, and that
+			// a fetch may free it: a remote may have its commit by now.
+			_, err = workspace.Pick(ctx, spec, ws, w.st.Dir(), agents.Holder{PID: os.Getpid(), Started: time.Now()}, nil, nil)
+			var none *workspace.NoneFreeError
+			if !errors.As(err, &none) {
+				t.Fatalf("Pick with agent-2 taken = %v; want it to refuse", err)
+			}
+			if !slices.Equal(none.Freeable, []string{"agent-1"}) {
+				t.Errorf("Freeable = %v; want agent-1, which commits alone hold", none.Freeable)
+			}
+			holds := strings.Join(none.Holds["agent-1"], "; ")
+			if !strings.Contains(holds, "commit") {
+				t.Errorf("agent-1 holds %q; want its commit named", holds)
+			}
+			// A draft holds it whatever a fetch shows.
+			writeFile(t, filepath.Join(a1, "draft.txt"), "draft\n")
+			_, err = workspace.Pick(ctx, spec, ws, w.st.Dir(), agents.Holder{PID: os.Getpid(), Started: time.Now()}, nil, nil)
+			if !errors.As(err, &none) || len(none.Freeable) != 0 {
+				t.Errorf("Pick with a draft in agent-1 = %v (freeable %v); want it held, with no fetch to free it", err, none.Freeable)
+			}
+			holds = strings.Join(none.Holds["agent-1"], "; ")
+			if !strings.Contains(holds, "untracked file") {
+				t.Errorf("agent-1 holds %q; want its draft named", holds)
+			}
+			err = os.Remove(filepath.Join(a1, "draft.txt"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			// A pass after a fetch takes what no fetch frees from the pass before,
+			// without looking again: agent-1 still holds its draft, as it said.
+			withDraft := none
+			_, err = workspace.Pick(ctx, spec, ws, w.st.Dir(), agents.Holder{PID: os.Getpid(), Started: time.Now()}, nil, withDraft)
+			if !errors.As(err, &none) || !slices.Contains(none.Unfinished, "agent-1") || len(none.Freeable) != 0 {
+				t.Errorf("Pick after the pass with the draft = %v (freeable %v); want agent-1 held as that pass found it", err, none.Freeable)
+			}
+			carried := strings.Join(none.Holds["agent-1"], "; ")
+			if carried != holds {
+				t.Errorf("agent-1 carried over holding %q; want %q, what the pass before found", carried, holds)
 			}
 
 			// Pushed, the commit is safe elsewhere and agent-1 can be handed on.
@@ -108,7 +140,7 @@ func TestPickTakesAReplicaWhoseWorkLanded(t *testing.T) {
 			ctx := context.Background()
 			spec := workspace.FromState(w.cfg, w.st, ws)
 			pick := func() (*workspace.Picked, error) {
-				picked, err := workspace.Pick(ctx, spec, ws, w.st.Dir(), agents.Holder{PID: os.Getpid(), Started: time.Now()}, nil)
+				picked, err := workspace.Pick(ctx, spec, ws, w.st.Dir(), agents.Holder{PID: os.Getpid(), Started: time.Now()}, nil, nil)
 				return picked, err
 			}
 
@@ -139,16 +171,12 @@ func TestPickTakesAReplicaWhoseWorkLanded(t *testing.T) {
 			if !errors.As(err, &none) || len(none.Unfinished) != 1 || none.Unfinished[0] != "agent-1" {
 				t.Fatalf("Pick with a draft in agent-1 = %v; want it to hold unfinished work", err)
 			}
-			if heldByCommits(t, spec, "agent-1") {
-				t.Error("a fetch is said to free agent-1, which holds a draft")
+			if len(none.Freeable) != 0 {
+				t.Errorf("a fetch is said to free %v; agent-1 holds a draft", none.Freeable)
 			}
 			err = os.Remove(filepath.Join(a1, "draft.txt"))
 			if err != nil {
 				t.Fatal(err)
-			}
-
-			if !heldByCommits(t, spec, "agent-1") {
-				t.Error("no fetch is said to free agent-1, which holds only commits")
 			}
 
 			mustGit(t, a1, "tag", "kept")
@@ -216,7 +244,7 @@ func TestPickInterrupted(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
 
-	picked, err := workspace.Pick(ctx, spec, ws, w.st.Dir(), agents.Holder{PID: os.Getpid(), Started: time.Now()}, nil)
+	picked, err := workspace.Pick(ctx, spec, ws, w.st.Dir(), agents.Holder{PID: os.Getpid(), Started: time.Now()}, nil, nil)
 	if !errors.Is(err, context.Canceled) {
 		t.Errorf("Pick = %+v, %v; want it canceled", picked, err)
 	}
@@ -253,7 +281,7 @@ func TestPickTakesAReplicaWithTheReposTags(t *testing.T) {
 			mustGit(t, a1, "rev-parse", "--verify", "refs/tags/v1")
 
 			holder := agents.Holder{PID: os.Getpid(), Started: time.Now()}
-			picked, err := workspace.Pick(context.Background(), spec, ws, w.st.Dir(), holder, nil)
+			picked, err := workspace.Pick(context.Background(), spec, ws, w.st.Dir(), holder, nil, nil)
 			if err != nil {
 				t.Fatalf("agent-1, holding only the repo's own tag, isn't free: %v", err)
 			}

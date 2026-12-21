@@ -60,7 +60,8 @@ machines:
 func writeMachinesConfig(t *testing.T, yaml string) string {
 	t.Helper()
 	path := filepath.Join(t.TempDir(), "config.yaml")
-	if err := os.WriteFile(path, []byte(yaml), 0o600); err != nil {
+	err := os.WriteFile(path, []byte(yaml), 0o600)
+	if err != nil {
 		t.Fatal(err)
 	}
 	return path
@@ -77,20 +78,24 @@ func TestLoad_MachineSectionApplies(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if name, applied := cfg.MachineSection(); name != "desktop" || !applied {
+	name, applied := cfg.MachineSection()
+	if name != "desktop" || !applied {
 		t.Errorf("MachineSection = %q, %v; want desktop applied", name, applied)
 	}
-	if want := ExpandHome("~/fast/repos"); cfg.BaseDir != want {
+	want := ExpandHome("~/fast/repos")
+	if cfg.BaseDir != want {
 		t.Errorf("base_dir = %q, want %q (expanded)", cfg.BaseDir, want)
 	}
 	d := cfg.WorkspaceDefaults
 	if d.Root != "/Volumes/A/ws" || d.Agents != 2 || d.MaxAgents != 8 || d.Env["SHARED"] != "1" || d.Env["CACHE"] != "/Volumes/A/cache" {
 		t.Errorf("workspace_defaults = %+v", d)
 	}
-	if got := cfg.ResolveForRepo("github.com/acme/api").BaseDir; got != "/Volumes/B/repos" {
+	got := cfg.ResolveForRepo("github.com/acme/api").BaseDir
+	if got != "/Volumes/B/repos" {
 		t.Errorf("an acme repo's base_dir = %q, want the machine's override's", got)
 	}
-	if got := cfg.ResolveForRepo("github.com/me/app").BaseDir; got != cfg.BaseDir {
+	got = cfg.ResolveForRepo("github.com/me/app").BaseDir
+	if got != cfg.BaseDir {
 		t.Errorf("another repo's base_dir = %q, want %q", got, cfg.BaseDir)
 	}
 	if len(cfg.Repos) != 2 || cfg.Repos[1].URL != "git@github.com:acme/tool.git" {
@@ -100,7 +105,8 @@ func TestLoad_MachineSectionApplies(t *testing.T) {
 	if app == nil || app.Agents != 6 || app.MaxAgents != 10 || app.Root != "/Volumes/B/ws" || !slices.Equal(app.Repos, []string{"github.com/me/app"}) {
 		t.Errorf("app = %+v, want 6 agents under /Volumes/B/ws, its repos kept", app)
 	}
-	if cfg.FindWorkspace("tools") == nil || cfg.FindWorkspace("notes") == nil {
+	unexpected := cfg.FindWorkspace("tools") == nil || cfg.FindWorkspace("notes") == nil
+	if unexpected {
 		t.Errorf("workspaces = %+v, want notes kept and tools added", cfg.Workspaces)
 	}
 	if len(cfg.Fleets) != 1 || len(cfg.Fleets[0].Workspaces) != 3 || cfg.Fleets[0].Launcher != "tmux" {
@@ -112,7 +118,8 @@ func TestLoad_MachineSectionApplies(t *testing.T) {
 	if top.BaseDir != "/repos" || top.WorkspaceDefaults.Root != "/ws" || len(top.Repos) != 1 || len(top.Workspaces) != 2 || top.Workspaces[0].Agents != 3 {
 		t.Errorf("TopLevel = base_dir %q, root %q, %d repos, workspaces %+v", top.BaseDir, top.WorkspaceDefaults.Root, len(top.Repos), top.Workspaces)
 	}
-	if _, applied := top.MachineSection(); applied {
+	_, applied = top.MachineSection()
+	if applied {
 		t.Error("the top level has no section applied")
 	}
 }
@@ -126,7 +133,9 @@ func TestLoad_MachineNameIgnoresCase(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, applied := cfg.MachineSection(); !applied || cfg.FindWorkspace("tools") == nil {
+	_, applied := cfg.MachineSection()
+	unexpected := !applied || cfg.FindWorkspace("tools") == nil
+	if unexpected {
 		t.Errorf("Desktop's section should apply: %+v", cfg.Workspaces)
 	}
 }
@@ -140,13 +149,15 @@ func TestLoad_MachineWithoutSection(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if name, applied := cfg.MachineSection(); name != "build-1" || applied {
+	name, applied := cfg.MachineSection()
+	if name != "build-1" || applied {
 		t.Errorf("MachineSection = %q, %v; want build-1 not applied", name, applied)
 	}
 	if cfg.BaseDir != "/repos" || cfg.WorkspaceDefaults.Agents != 2 || len(cfg.Workspaces) != 2 {
 		t.Errorf("want the top-level settings, got base_dir %q, %+v", cfg.BaseDir, cfg.Workspaces)
 	}
-	if !slices.Equal(cfg.MachineNames(), []string{"desktop", "laptop"}) {
+	names := cfg.MachineNames()
+	if !slices.Equal(names, []string{"desktop", "laptop"}) {
 		t.Errorf("MachineNames = %v", cfg.MachineNames())
 	}
 }
@@ -180,23 +191,28 @@ machines:
 	if err != nil {
 		t.Fatal(err)
 	}
-	if cfg.CloneProtocol != "https" || cfg.CloneProtocolFor("github.com/me/notes", "_manual") != "https" {
+	unexpected := cfg.CloneProtocol != "https" || cfg.CloneProtocolFor("github.com/me/notes", "_manual") != "https"
+	if unexpected {
 		t.Errorf("clone_protocol = %q, for the repo entry %q; want the laptop's https", cfg.CloneProtocol, cfg.CloneProtocolFor("github.com/me/notes", "_manual"))
 	}
 	b := cfg.Backup
-	if b.ArchiveDir != ExpandHome("~/archive") || b.PatchDir != "/Volumes/Bulk/patches" || b.Strategy != "patch" ||
+	archiveDir := ExpandHome("~/archive")
+	if b.ArchiveDir != archiveDir || b.PatchDir != "/Volumes/Bulk/patches" || b.Strategy != "patch" ||
 		b.ArchiveRetention != 720*time.Hour || b.KeepAll != 12*time.Hour || !b.Enabled {
 		t.Errorf("backup = %+v, want the laptop's keys over the top level's", b)
 	}
-	if got := cfg.ResolveForRepo("github.com/acme/api").Backup; got.Strategy != "stash-ref" || got.PatchDir != "/Volumes/Bulk/patches" {
+	got := cfg.ResolveForRepo("github.com/acme/api").Backup
+	if got.Strategy != "stash-ref" || got.PatchDir != "/Volumes/Bulk/patches" {
 		t.Errorf("an acme repo's backup = %+v, want its override's strategy over the laptop's", got)
 	}
-	if top := cfg.TopLevel(); top.CloneProtocol != "ssh" || top.Backup.ArchiveDir != "/archive" || top.Backup.Strategy != "both" {
+	top := cfg.TopLevel()
+	if top.CloneProtocol != "ssh" || top.Backup.ArchiveDir != "/archive" || top.Backup.Strategy != "both" {
 		t.Errorf("TopLevel = clone_protocol %q, backup %+v", top.CloneProtocol, top.Backup)
 	}
 
 	t.Setenv("GITSTEAD_MACHINE", "desktop")
-	if cfg, err = Load(t.Context(), path); err != nil {
+	cfg, err = Load(t.Context(), path)
+	if err != nil {
 		t.Fatal(err)
 	}
 	if cfg.CloneProtocol != "ssh" || cfg.Backup.ArchiveDir != "/archive" || cfg.Backup.Strategy != "both" {
@@ -258,7 +274,9 @@ func TestLoad_MachineSectionErrors(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			path := writeMachinesConfig(t, tt.yaml)
 			t.Setenv("GITSTEAD_MACHINE", "desktop")
-			if _, err := Load(t.Context(), path); err == nil || !strings.Contains(err.Error(), tt.want) {
+			_, err := Load(t.Context(), path)
+			unexpected := err == nil || !strings.Contains(err.Error(), tt.want)
+			if unexpected {
 				t.Errorf("Load = %v, want an error naming %q", err, tt.want)
 			}
 		})
@@ -268,10 +286,11 @@ func TestLoad_MachineSectionErrors(t *testing.T) {
 // nonZero is a value of type t with every field, element and pointee set.
 func nonZero(t reflect.Type) reflect.Value {
 	v := reflect.New(t).Elem()
-	switch t.Kind() {
+	kind := t.Kind()
+	switch kind {
 	case reflect.String:
 		v.SetString("x")
-	case reflect.Int:
+	case reflect.Int, reflect.Int64: // Int64 takes in time.Duration
 		v.SetInt(7)
 	case reflect.Bool:
 		v.SetBool(true)
@@ -285,7 +304,8 @@ func nonZero(t reflect.Type) reflect.Value {
 		v.SetMapIndex(nonZero(t.Key()), nonZero(t.Elem()))
 	case reflect.Struct:
 		for i := range t.NumField() {
-			if t.Field(i).IsExported() {
+			field := t.Field(i)
+			if field.IsExported() {
 				v.Field(i).Set(nonZero(t.Field(i).Type))
 			}
 		}
@@ -300,13 +320,15 @@ func TestMachineMergesEveryKey(t *testing.T) {
 	t.Run("workspace", func(t *testing.T) {
 		w := nonZero(reflect.TypeFor[Workspace]()).Interface().(Workspace)
 		w.Set, w.Path = "", "" // repos, set and path exclude each other
-		if got := w.over(Workspace{Name: w.Name}); !reflect.DeepEqual(got, w) {
+		got := w.over(Workspace{Name: w.Name})
+		if !reflect.DeepEqual(got, w) {
 			t.Errorf("over = %+v, want every key of %+v", got, w)
 		}
 	})
 	t.Run("fleet", func(t *testing.T) {
 		f := nonZero(reflect.TypeFor[Fleet]()).Interface().(Fleet)
-		if got := f.over(Fleet{Name: f.Name}); !reflect.DeepEqual(got, f) {
+		got := f.over(Fleet{Name: f.Name})
+		if !reflect.DeepEqual(got, f) {
 			t.Errorf("over = %+v, want every key of %+v", got, f)
 		}
 	})
@@ -317,11 +339,14 @@ func TestMachineMergesEveryKey(t *testing.T) {
 		for i := range got.NumField() {
 			name := got.Type().Field(i).Name
 			set := b.FieldByName(name)
-			if !set.IsValid() || set.Kind() != reflect.Pointer {
+			unexpected := !set.IsValid() || set.Kind() != reflect.Pointer
+			if unexpected {
 				t.Errorf("a machine's backup can't set %s", name)
 				continue
 			}
-			if want := set.Elem().Interface(); !reflect.DeepEqual(got.Field(i).Interface(), want) {
+			want := set.Elem().Interface()
+			merged := got.Field(i).Interface()
+			if !reflect.DeepEqual(merged, want) {
 				t.Errorf("backup.%s = %v, want %v", name, got.Field(i), want)
 			}
 			// Checked as the top-level key is, when set.
@@ -331,7 +356,8 @@ func TestMachineMergesEveryKey(t *testing.T) {
 			if wantRule != "" {
 				wantRule = "omitempty," + wantRule
 			}
-			if field.Tag.Get("validate") != wantRule || field.Tag.Get("koanf") != top.Tag.Get("koanf") {
+			unexpected = field.Tag.Get("validate") != wantRule || field.Tag.Get("koanf") != top.Tag.Get("koanf")
+			if unexpected {
 				t.Errorf("backup.%s: koanf %q, validate %q; want %q, %q", name, field.Tag.Get("koanf"), field.Tag.Get("validate"), top.Tag.Get("koanf"), wantRule)
 			}
 		}
@@ -344,7 +370,8 @@ func TestMachineMergesEveryKey(t *testing.T) {
 			name := d.Type().Field(i).Name
 			want := reflect.Indirect(d.Field(i)).Interface()
 			field := got.FieldByName(name)
-			if !field.IsValid() || !reflect.DeepEqual(field.Interface(), want) {
+			unexpected := !field.IsValid() || !reflect.DeepEqual(field.Interface(), want)
+			if unexpected {
 				t.Errorf("workspace_defaults.%s = %v, want %v", name, field, want)
 			}
 		}
@@ -409,20 +436,25 @@ func TestLoad_MachineAliases(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if name, applied := cfg.MachineSection(); name != tt.section || !applied {
+			name, applied := cfg.MachineSection()
+			if name != tt.section || !applied {
 				t.Errorf("MachineSection = %q, %v; want %s applied", name, applied, tt.section)
 			}
-			if got := cfg.MachineNames(); !slices.Equal(got, []string{"my-laptop", "my-studio"}) {
+			got := cfg.MachineNames()
+			if !slices.Equal(got, []string{"my-laptop", "my-studio"}) {
 				t.Errorf("MachineNames = %v, want the machines' names alone", got)
 			}
-			if api := cfg.FindWorkspace("api"); (api != nil) != tt.api || (api != nil && api.Agents != 3) {
+			api := cfg.FindWorkspace("api")
+			if (api != nil) != tt.api || (api != nil && api.Agents != 3) {
 				t.Errorf("api = %+v, want it (with 3 agents): %v", api, tt.api)
 			}
 			if tt.section == "my-studio" {
-				if app := cfg.FindWorkspace("app"); cfg.BaseDir != "/fast" || app == nil || app.Agents != 6 {
+				app := cfg.FindWorkspace("app")
+				if cfg.BaseDir != "/fast" || app == nil || app.Agents != 6 {
 					t.Errorf("base_dir %q, app %+v: want my-studio's own section too", cfg.BaseDir, app)
 				}
-				if got := cfg.Machines["my-studio"].Aliases; !slices.Equal(got, []string{"desktop", "big"}) {
+				got = cfg.Machines["my-studio"].Aliases
+				if !slices.Equal(got, []string{"desktop", "big"}) {
 					t.Errorf("aliases = %v", got)
 				}
 			}
@@ -438,7 +470,9 @@ func TestLoad_MachineAliases(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if name, applied := cfg.MachineSection(); name != "build-1" || applied || cfg.FindWorkspace("api") != nil {
+		name, applied := cfg.MachineSection()
+		unexpected := name != "build-1" || applied || cfg.FindWorkspace("api") != nil
+		if unexpected {
 			t.Errorf("MachineSection = %q, %v; want none applied", name, applied)
 		}
 	})
@@ -452,7 +486,8 @@ func TestLoad_MachineAliasInMainFile(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if name, applied := cfg.MachineSection(); name != "my-laptop" || !applied || cfg.CloneProtocol != "https" {
+	name, applied := cfg.MachineSection()
+	if name != "my-laptop" || !applied || cfg.CloneProtocol != "https" {
 		t.Errorf("MachineSection = %q, %v, clone_protocol %q; want my-laptop's", name, applied, cfg.CloneProtocol)
 	}
 }
@@ -474,7 +509,8 @@ machines:
 	if err != nil {
 		t.Fatal(err)
 	}
-	if cfg.BaseDir != "/laptop" || cfg.CloneProtocol != "https" || !slices.Equal(cfg.MachineNames(), []string{"my-laptop"}) {
+	unexpected := cfg.BaseDir != "/laptop" || cfg.CloneProtocol != "https" || !slices.Equal(cfg.MachineNames(), []string{"my-laptop"})
+	if unexpected {
 		t.Errorf("base_dir %q, clone_protocol %q, sections %v: want one section with both", cfg.BaseDir, cfg.CloneProtocol, cfg.MachineNames())
 	}
 
@@ -484,7 +520,9 @@ machines:
 	if !errors.As(err, &conflict) || conflict.Key != "machines.my-laptop.base_dir" || conflict.Files != [2]string{path, path} {
 		t.Fatalf("Load = %v, want my-laptop's base_dir set twice in %s", err, path)
 	}
-	if want := "machines.my-laptop.base_dir is set twice in " + path + ", in the machine's section and as machines.laptop, its alias"; !strings.Contains(err.Error(), want) {
+	want := "machines.my-laptop.base_dir is set twice in " + path + ", in the machine's section and as machines.laptop, its alias"
+	msg := err.Error()
+	if !strings.Contains(msg, want) {
 		t.Errorf("error %q doesn't say %q", err, want)
 	}
 }
@@ -498,7 +536,8 @@ func TestLoad_MachineAliasConflictNamesTheAlias(t *testing.T) {
 	_, err := Load(t.Context(), path, WithOptionalFile())
 	dir := filepath.Join(filepath.Dir(path), "config.d")
 	want := "machines.desktop.base_dir is set in both " + filepath.Join(dir, "a.yaml") + " (as machines.box) and " + filepath.Join(dir, "b.yaml") + ": each setting may be set in only one file"
-	if err == nil || err.Error() != want {
+	unexpected := err == nil || err.Error() != want
+	if unexpected {
 		t.Errorf("Load = %v\nwant %s", err, want)
 	}
 }
@@ -564,7 +603,8 @@ func TestLoad_MachineAliasErrors(t *testing.T) {
 				in = filepath.Join(filepath.Dir(path), "config.d", "b.yaml")
 			}
 			_, err := Load(t.Context(), path)
-			if err == nil || !strings.HasPrefix(err.Error(), "config "+in+" is invalid: ") || !strings.Contains(err.Error(), tt.want) {
+			unexpected := err == nil || !strings.HasPrefix(err.Error(), "config "+in+" is invalid: ") || !strings.Contains(err.Error(), tt.want)
+			if unexpected {
 				t.Errorf("Load = %v, want %s's error saying %q", err, in, tt.want)
 			}
 		})
@@ -582,10 +622,12 @@ func TestDocument_KeepsMachineAliases(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := doc.Set("sync.retries", 4); err != nil {
+	err = doc.Set("sync.retries", 4)
+	if err != nil {
 		t.Fatal(err)
 	}
-	if err := doc.Save(t.Context()); err != nil {
+	err = doc.Save(t.Context())
+	if err != nil {
 		t.Fatal(err)
 	}
 	data, err := os.ReadFile(path)
@@ -606,14 +648,17 @@ func TestDocument_KeepsMachineAliases(t *testing.T) {
 
 	// A write that would set what the alias's section sets is refused before
 	// anything is written.
-	if err := doc.Set("machines.my-studio.workspace_defaults.agents", 2); err != nil {
+	err = doc.Set("machines.my-studio.workspace_defaults.agents", 2)
+	if err != nil {
 		t.Fatal(err)
 	}
 	var conflict *ConflictError
-	if err := doc.Save(t.Context()); !errors.As(err, &conflict) || conflict.Key != "machines.my-studio.workspace_defaults.agents" || conflict.Aliases[1] != "desktop" {
+	err = doc.Save(t.Context())
+	if !errors.As(err, &conflict) || conflict.Key != "machines.my-studio.workspace_defaults.agents" || conflict.Aliases[1] != "desktop" {
 		t.Errorf("Save = %v, want the conflict with the alias's section", err)
 	}
-	if after, _ := os.ReadFile(path); string(after) != string(data) {
+	after, _ := os.ReadFile(path)
+	if string(after) != string(data) {
 		t.Errorf("a refused Save wrote:\n%s", after)
 	}
 }
@@ -640,5 +685,76 @@ func TestFleetOverReplacesParts(t *testing.T) {
 				t.Errorf("over = %+v, want %+v", got, tt.want)
 			}
 		})
+	}
+}
+
+// reclaim_after comes from the workspace's own key, a machine's for the
+// workspace first, else workspace_defaults, a machine's first, else 72h;
+// 0 is a setting of its own, never reclaiming.
+func TestReclaimAfterLayers(t *testing.T) {
+	tests := []struct {
+		name string
+		yaml string
+		want time.Duration
+	}{
+		{"the default", ``, 72 * time.Hour},
+		{"workspace_defaults", `
+workspace_defaults: {reclaim_after: 24h}`, 24 * time.Hour},
+		{"the workspace's own, 0 included", `
+workspace_defaults: {reclaim_after: 24h}
+workspaces:
+  - {name: app, repos: [github.com/me/app], reclaim_after: 0}`, 0},
+		{"a machine's workspace_defaults", `
+workspace_defaults: {reclaim_after: 24h}
+machines:
+  desktop:
+    workspace_defaults: {reclaim_after: 48h}`, 48 * time.Hour},
+		{"the workspace's own over a machine's workspace_defaults", `
+workspaces:
+  - {name: app, repos: [github.com/me/app], reclaim_after: 12h}
+machines:
+  desktop:
+    workspace_defaults: {reclaim_after: 48h}`, 12 * time.Hour},
+		{"a machine's workspace", `
+workspaces:
+  - {name: app, repos: [github.com/me/app], reclaim_after: 12h}
+machines:
+  desktop:
+    workspaces:
+      - {name: app, reclaim_after: 2h}`, 2 * time.Hour},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			yaml := tt.yaml
+			if !strings.Contains(yaml, "workspaces:\n  -") {
+				yaml += "\nworkspaces:\n  - {name: app, repos: [github.com/me/app]}"
+			}
+			path := writeMachinesConfig(t, yaml)
+			t.Setenv("GITSTEAD_MACHINE", "desktop")
+			cfg, err := Load(t.Context(), path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			decl := cfg.FindWorkspace("app")
+			if decl == nil {
+				t.Fatalf("no workspace app in %+v", cfg.Workspaces)
+			}
+			w := cfg.WithDefaults(*decl)
+			if *w.ReclaimAfter != tt.want {
+				t.Errorf("reclaim_after = %v, want %v", *w.ReclaimAfter, tt.want)
+			}
+		})
+	}
+	for _, yaml := range []string{
+		"workspace_defaults: {reclaim_after: -1h}",
+		"workspaces:\n  - {name: app, repos: [github.com/me/app], reclaim_after: -1h}",
+		"machines:\n  desktop:\n    workspace_defaults: {reclaim_after: -1h}",
+	} {
+		path := writeMachinesConfig(t, yaml)
+		t.Setenv("GITSTEAD_MACHINE", "desktop")
+		_, err := Load(t.Context(), path)
+		if err == nil {
+			t.Errorf("Load accepted a negative reclaim_after: %s", yaml)
+		}
 	}
 }

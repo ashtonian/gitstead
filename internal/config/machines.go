@@ -47,6 +47,7 @@ type MachineWorkspaceDefaults struct {
 	Isolation      *string           `koanf:"isolation"  yaml:"isolation,omitempty"  validate:"omitempty,oneof=worktree clone reference-clone shared"`
 	Agents         *int              `koanf:"agents"     yaml:"agents,omitempty"     validate:"omitempty,min=1,max=64"`
 	MaxAgents      *int              `koanf:"max_agents" yaml:"max_agents,omitempty" validate:"omitempty,min=0,max=64"`
+	ReclaimAfter   *time.Duration    `koanf:"reclaim_after" yaml:"reclaim_after,omitempty" validate:"omitempty,min=0"`
 	RunsPerReplica *string           `koanf:"runs_per_replica" yaml:"runs_per_replica,omitempty" validate:"omitempty,oneof=one one_per_profile"`
 	AgentName      *string           `koanf:"agent_name" yaml:"agent_name,omitempty"`
 	Branch         *string           `koanf:"branch"     yaml:"branch,omitempty"`
@@ -95,7 +96,8 @@ func (c *Config) TopLevel() *Config {
 
 // MachineNames lists the machines: sections, sorted.
 func (c *Config) MachineNames() []string {
-	return slices.Sorted(maps.Keys(c.Machines))
+	names := slices.Sorted(maps.Keys(c.Machines))
+	return names
 }
 
 // applyMachines lays this machine's section over cfg, after checking that
@@ -115,14 +117,17 @@ func applyMachines(ctx context.Context, cfg *Config) error {
 	current := ""
 	for _, name := range cfg.MachineNames() {
 		if !validMachineName(name) {
-			return &invalidError{fmt.Errorf("machines: %w", machineNameError(name))}
+			err := &invalidError{fmt.Errorf("machines: %w", machineNameError(name))}
+			return err
 		}
 		merged, err := cfg.forMachine(ctx, name)
 		if err != nil {
 			return err
 		}
-		if err := merged.validate(); err != nil {
-			return &invalidError{fmt.Errorf("machines.%s: %w", name, err)}
+		err = merged.validate()
+		if err != nil {
+			err = &invalidError{fmt.Errorf("machines.%s: %w", name, err)}
+			return err
 		}
 		if strings.EqualFold(name, cfg.Machine) && (current == "" || name == cfg.Machine) {
 			current = name
@@ -148,7 +153,11 @@ func applyMachines(ctx context.Context, cfg *Config) error {
 // case, or "" when none is.
 func (c *Config) sectionAliased(alias string) string {
 	for _, name := range c.MachineNames() {
-		if slices.ContainsFunc(c.Machines[name].Aliases, func(a string) bool { return strings.EqualFold(a, alias) }) {
+		aliased := slices.ContainsFunc(c.Machines[name].Aliases, func(a string) bool {
+			same := strings.EqualFold(a, alias)
+			return same
+		})
+		if aliased {
 			return name
 		}
 	}
@@ -158,11 +167,13 @@ func (c *Config) sectionAliased(alias string) string {
 // validMachineName reports whether name may name a machine, as a section's
 // key or an alias: a valid name without a '.', which joins config keys.
 func validMachineName(name string) bool {
-	return validName(name) && !strings.Contains(name, ".")
+	valid := validName(name) && !strings.Contains(name, ".")
+	return valid
 }
 
 func machineNameError(name string) error {
-	return fmt.Errorf("%q can't name a machine: use letters, digits, '-' and '_', starting with a letter or digit", name)
+	err := fmt.Errorf("%q can't name a machine: use letters, digits, '-' and '_', starting with a letter or digit", name)
+	return err
 }
 
 // forMachine returns cfg with machine name's section laid over it,
@@ -185,7 +196,12 @@ func (c *Config) forMachine(ctx context.Context, name string) (*Config, error) {
 	out.Backup = m.Backup.over(c.Backup)
 	out.Workspaces = slices.Clone(c.Workspaces)
 	for _, w := range m.Workspaces {
-		if i := slices.IndexFunc(out.Workspaces, func(t Workspace) bool { return t.Name == w.Name }); i >= 0 {
+		named := func(t Workspace) bool {
+			same := t.Name == w.Name
+			return same
+		}
+		i := slices.IndexFunc(out.Workspaces, named)
+		if i >= 0 {
 			out.Workspaces[i] = w.over(out.Workspaces[i])
 		} else {
 			out.Workspaces = append(out.Workspaces, w)
@@ -193,16 +209,24 @@ func (c *Config) forMachine(ctx context.Context, name string) (*Config, error) {
 	}
 	out.Fleets = slices.Clone(c.Fleets)
 	for _, f := range m.Fleets {
-		if i := slices.IndexFunc(out.Fleets, func(t Fleet) bool { return t.Name == f.Name }); i >= 0 {
+		named := func(t Fleet) bool {
+			same := t.Name == f.Name
+			return same
+		}
+		i := slices.IndexFunc(out.Fleets, named)
+		if i >= 0 {
 			out.Fleets[i] = f.over(out.Fleets[i])
 		} else {
 			out.Fleets = append(out.Fleets, f)
 		}
 	}
-	if err := normalize(ctx, &out); err != nil {
-		return nil, fmt.Errorf("machines.%s: %w", name, err)
+	err := normalize(ctx, &out)
+	if err != nil {
+		err = fmt.Errorf("machines.%s: %w", name, err)
+		return nil, err
 	}
-	return &out, nil
+	merged := &out
+	return merged, nil
 }
 
 // over returns base with the keys d sets replaced, and d's env added to
@@ -229,6 +253,7 @@ func (d *MachineWorkspaceDefaults) over(base WorkspaceDefaults) WorkspaceDefault
 	if d.MaxAgents != nil {
 		base.MaxAgents = *d.MaxAgents
 	}
+	setIf(&base.ReclaimAfter, d.ReclaimAfter)
 	base.Env = mergeEnv(base.Env, d.Env)
 	return base
 }
@@ -283,6 +308,9 @@ func (w Workspace) over(base Workspace) Workspace {
 	}
 	if w.MaxAgents != 0 {
 		base.MaxAgents = w.MaxAgents
+	}
+	if w.ReclaimAfter != nil {
+		base.ReclaimAfter = w.ReclaimAfter
 	}
 	if w.RemoteSync != nil {
 		base.RemoteSync = w.RemoteSync
@@ -350,7 +378,8 @@ func detectMachine(ctx context.Context) string {
 		lctx, cancel := context.WithTimeout(ctx, machineLookupTimeout)
 		out, err := exec.CommandContext(lctx, "scutil", "--get", "LocalHostName").Output()
 		cancel()
-		if name := strings.TrimSpace(string(out)); err == nil && name != "" {
+		name := strings.TrimSpace(string(out))
+		if err == nil && name != "" {
 			return name
 		}
 	}

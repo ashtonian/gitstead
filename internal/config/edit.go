@@ -1,6 +1,7 @@
 package config
 
 import (
+	"bytes"
 	"context"
 	"fmt"
 	"os"
@@ -20,8 +21,10 @@ import (
 // of them sets is refused, naming it, so a write never makes a second
 // source for a fact.
 type Document struct {
-	path      string
-	root      *yaml.Node // a DocumentNode holding the top-level mapping
+	path string
+	root *yaml.Node // a DocumentNode holding the top-level mapping
+	// indent is how far the file indents its blocks, which writing it keeps.
+	indent    int
 	fragments []fragmentDoc
 }
 
@@ -42,33 +45,37 @@ type FragmentError struct {
 }
 
 func (e *FragmentError) Error() string {
-	return fmt.Sprintf("%s is set in %s, and gitstead writes only %s: change it there", e.What, e.Fragment, e.Config)
+	msg := fmt.Sprintf("%s is set in %s, and gitstead writes only %s: change it there", e.What, e.Fragment, e.Config)
+	return msg
 }
 
 // OpenDocument reads the config file at path for editing, with its
 // fragments. A missing file starts empty.
 func OpenDocument(path string) (*Document, error) {
 	path = ExpandHome(path)
-	root, err := loadOrInitDocument(path)
+	root, indent, err := loadOrInitDocument(path)
 	if err != nil {
 		return nil, err
 	}
 	if len(root.Content) == 0 || root.Content[0].Kind != yaml.MappingNode {
-		return nil, fmt.Errorf("config %s is not a YAML mapping", path)
+		err = fmt.Errorf("config %s is not a YAML mapping", path)
+		return nil, err
 	}
 	paths, err := fragmentPaths(path)
 	if err != nil {
 		return nil, err
 	}
-	d := &Document{path: path, root: root}
+	d := &Document{path: path, root: root, indent: indent}
 	for _, p := range paths {
 		data, err := readConfigFile(p)
 		if err != nil {
 			return nil, err
 		}
 		var froot yaml.Node
-		if err := yaml.Unmarshal(data, &froot); err != nil {
-			return nil, fmt.Errorf("config %s does not parse: %w", p, err)
+		err = yaml.Unmarshal(data, &froot)
+		if err != nil {
+			err = fmt.Errorf("config %s does not parse: %w", p, err)
+			return nil, err
 		}
 		f := fragmentDoc{path: p}
 		if len(froot.Content) > 0 && froot.Content[0].Kind == yaml.MappingNode {
@@ -79,7 +86,10 @@ func OpenDocument(path string) (*Document, error) {
 	return d, nil
 }
 
-func (d *Document) top() *yaml.Node { return d.root.Content[0] }
+func (d *Document) top() *yaml.Node {
+	top := d.root.Content[0]
+	return top
+}
 
 // Set sets the value at a dotted key path, such as "backup.enabled",
 // creating the mappings on the way. A key a fragment sets is refused, unless
@@ -89,11 +99,13 @@ func (d *Document) Set(key string, value any) error {
 	if err != nil {
 		return err
 	}
-	if frag, have := d.fragmentSetting(key); have != nil {
+	frag, have := d.fragmentSetting(key)
+	if have != nil {
 		if sameValue(have, node) {
 			return nil
 		}
-		return &FragmentError{What: key, Fragment: frag, Config: d.path}
+		err = &FragmentError{What: key, Fragment: frag, Config: d.path}
+		return err
 	}
 	m := d.top()
 	parts := strings.Split(key, ".")
@@ -112,20 +124,24 @@ func (d *Document) Set(key string, value any) error {
 // Delete removes the value at a dotted key path, if present. A key a
 // fragment sets is refused: deleting it here would leave it set.
 func (d *Document) Delete(key string) error {
-	if frag, have := d.fragmentSetting(key); have != nil {
-		return &FragmentError{What: key, Fragment: frag, Config: d.path}
+	frag, have := d.fragmentSetting(key)
+	if have != nil {
+		err := &FragmentError{What: key, Fragment: frag, Config: d.path}
+		return err
 	}
 	m := d.top()
 	parts := strings.Split(key, ".")
 	for _, p := range parts[:len(parts)-1] {
-		if m = mappingValue(m, p); m == nil || m.Kind != yaml.MappingNode {
+		m = mappingValue(m, p)
+		if m == nil || m.Kind != yaml.MappingNode {
 			return nil
 		}
 	}
 	for i := 0; i+1 < len(m.Content); i += 2 {
 		if m.Content[i].Value == parts[len(parts)-1] {
 			// A comment above the removed key belongs to what follows it.
-			if head := m.Content[i].HeadComment; head != "" && i+2 < len(m.Content) {
+			head := m.Content[i].HeadComment
+			if head != "" && i+2 < len(m.Content) {
 				next := m.Content[i+2]
 				next.HeadComment = strings.TrimSpace(head + "\n" + next.HeadComment)
 			}
@@ -159,11 +175,13 @@ func (d *Document) Upsert(seqKey string, match func(*yaml.Node) bool, value any)
 	if err != nil {
 		return err
 	}
-	if frag, have := d.fragmentEntry(seqKey, match); have != nil {
+	frag, have := d.fragmentEntry(seqKey, match)
+	if have != nil {
 		if sameValue(have, node) {
 			return nil
 		}
-		return &FragmentError{What: entryName(seqKey, have), Fragment: frag, Config: d.path}
+		err = &FragmentError{What: entryName(seqKey, have), Fragment: frag, Config: d.path}
+		return err
 	}
 	seq := findOrCreateSeq(d.top(), seqKey)
 	for i, item := range seq.Content {
@@ -182,24 +200,30 @@ func (d *Document) Upsert(seqKey string, match func(*yaml.Node) bool, value any)
 func (d *Document) UpsertRepo(entry ManualRepo) error {
 	match := MatchesRepo(manualKey(entry))
 	var listed ManualRepo
-	if have := d.entry("repos", match); have != nil && have.Decode(&listed) == nil {
+	have := d.entry("repos", match)
+	matched := have != nil && have.Decode(&listed) == nil
+	if matched {
 		entry = entry.namedAs(listed)
 	}
-	return d.Upsert("repos", match, entry)
+	err := d.Upsert("repos", match, entry)
+	return err
 }
 
 // entry is the entry of the sequence seqKey that match selects, in a
 // fragment or the config file; nil when there is none.
 func (d *Document) entry(seqKey string, match func(*yaml.Node) bool) *yaml.Node {
-	if _, node := d.fragmentEntry(seqKey, match); node != nil {
+	_, node := d.fragmentEntry(seqKey, match)
+	if node != nil {
 		return node
 	}
 	seq := mappingValue(d.top(), seqKey)
 	if seq == nil || seq.Kind != yaml.SequenceNode {
 		return nil
 	}
-	if i := slices.IndexFunc(seq.Content, match); i >= 0 {
-		return seq.Content[i]
+	i := slices.IndexFunc(seq.Content, match)
+	if i >= 0 {
+		entry := seq.Content[i]
+		return entry
 	}
 	return nil
 }
@@ -207,8 +231,10 @@ func (d *Document) entry(seqKey string, match func(*yaml.Node) bool) *yaml.Node 
 // Remove drops every entry of the top-level sequence seqKey that match
 // selects. One a fragment holds is refused: removing it here would leave it.
 func (d *Document) Remove(seqKey string, match func(*yaml.Node) bool) error {
-	if frag, have := d.fragmentEntry(seqKey, match); have != nil {
-		return &FragmentError{What: entryName(seqKey, have), Fragment: frag, Config: d.path}
+	frag, have := d.fragmentEntry(seqKey, match)
+	if have != nil {
+		err := &FragmentError{What: entryName(seqKey, have), Fragment: frag, Config: d.path}
+		return err
 	}
 	seq := mappingValue(d.top(), seqKey)
 	if seq == nil || seq.Kind != yaml.SequenceNode {
@@ -218,13 +244,56 @@ func (d *Document) Remove(seqKey string, match func(*yaml.Node) bool) error {
 	return nil
 }
 
+// SetEntryField sets field of the entry match selects in the sequence at the
+// dotted key seqKey, such as "workspaces" or "machines.laptop.workspaces",
+// keeping the comments on the rest of it. An entry a fragment holds is
+// refused, as is one the config file doesn't have.
+func (d *Document) SetEntryField(seqKey string, match func(*yaml.Node) bool, field string, value any) error {
+	node, err := encode(value)
+	if err != nil {
+		return err
+	}
+	frag, have := d.fragmentEntry(seqKey, match)
+	if have != nil {
+		err = &FragmentError{What: entryName(seqKey, have), Fragment: frag, Config: d.path}
+		return err
+	}
+	seq := valueAt(d.top(), seqKey)
+	var entry *yaml.Node
+	if seq != nil && seq.Kind == yaml.SequenceNode {
+		i := slices.IndexFunc(seq.Content, match)
+		if i >= 0 {
+			entry = seq.Content[i]
+		}
+	}
+	if entry == nil || entry.Kind != yaml.MappingNode {
+		err = fmt.Errorf("%s has no such %s entry", d.path, seqKey)
+		return err
+	}
+	setMappingValue(entry, field, node)
+	return nil
+}
+
+// valueAt is the value at the dotted key in mapping m; nil when there is none.
+func valueAt(m *yaml.Node, key string) *yaml.Node {
+	v := m
+	for _, p := range strings.Split(key, ".") {
+		v = mappingValue(v, p)
+		if v == nil {
+			return nil
+		}
+	}
+	return v
+}
+
 // fragmentSetting is the first fragment that sets the dotted key, and its
 // value there.
 func (d *Document) fragmentSetting(key string) (string, *yaml.Node) {
 	for _, f := range d.fragments {
 		v := f.top
 		for _, p := range strings.Split(key, ".") {
-			if v = mappingValue(v, p); v == nil {
+			v = mappingValue(v, p)
+			if v == nil {
 				break
 			}
 		}
@@ -235,11 +304,11 @@ func (d *Document) fragmentSetting(key string) (string, *yaml.Node) {
 	return "", nil
 }
 
-// fragmentEntry is the first fragment whose top-level sequence seqKey holds
-// an entry match selects, and that entry.
+// fragmentEntry is the first fragment whose sequence at the dotted key
+// seqKey holds an entry match selects, and that entry.
 func (d *Document) fragmentEntry(seqKey string, match func(*yaml.Node) bool) (string, *yaml.Node) {
 	for _, f := range d.fragments {
-		seq := mappingValue(f.top, seqKey)
+		seq := valueAt(f.top, seqKey)
 		if seq == nil || seq.Kind != yaml.SequenceNode {
 			continue
 		}
@@ -256,43 +325,77 @@ func (d *Document) fragmentEntry(seqKey string, match func(*yaml.Node) bool) (st
 // account.
 func entryName(seqKey string, entry *yaml.Node) string {
 	for _, field := range []string{"name", "url", "repo", "account"} {
-		if v := mappingValue(entry, field); v != nil && v.Kind == yaml.ScalarNode {
-			return fmt.Sprintf("%s entry %q", seqKey, v.Value)
+		v := mappingValue(entry, field)
+		if v != nil && v.Kind == yaml.ScalarNode {
+			name := fmt.Sprintf("%s entry %q", seqKey, v.Value)
+			return name
 		}
 	}
-	return seqKey + " entry"
+	name := seqKey + " entry"
+	return name
 }
 
 // sameValue reports whether two YAML values decode to the same thing,
 // however each is written.
 func sameValue(a, b *yaml.Node) bool {
 	var av, bv any
-	return a.Decode(&av) == nil && b.Decode(&bv) == nil && reflect.DeepEqual(av, bv)
+	err := a.Decode(&av)
+	if err != nil {
+		return false
+	}
+	err = b.Decode(&bv)
+	if err != nil {
+		return false
+	}
+	same := reflect.DeepEqual(av, bv)
+	return same
 }
 
 // Named matches a sequence entry by its name field.
 func Named(name string) func(*yaml.Node) bool {
-	return func(n *yaml.Node) bool {
+	matches := func(n *yaml.Node) bool {
 		v := mappingValue(n, "name")
-		return v != nil && v.Value == name
+		matched := v != nil && v.Value == name
+		return matched
 	}
+	return matches
 }
 
 // Field matches a sequence entry whose field decodes equal to want.
 func Field(field string, want any) func(*yaml.Node) bool {
-	return func(n *yaml.Node) bool {
+	matches := func(n *yaml.Node) bool {
 		v := mappingValue(n, field)
 		if v == nil {
 			return false
 		}
 		got := reflect.New(reflect.TypeOf(want))
-		return v.Decode(got.Interface()) == nil && reflect.DeepEqual(got.Elem().Interface(), want)
+		err := v.Decode(got.Interface())
+		if err != nil {
+			return false
+		}
+		matched := reflect.DeepEqual(got.Elem().Interface(), want)
+		return matched
 	}
+	return matches
 }
 
-// Bytes renders the edited document.
+// Bytes renders the edited document, indented as the file was.
 func (d *Document) Bytes() ([]byte, error) {
-	return yaml.Marshal(d.root)
+	var buf bytes.Buffer
+	enc := yaml.NewEncoder(&buf)
+	enc.SetIndent(d.indent)
+	err := enc.Encode(d.root)
+	if err != nil {
+		err = fmt.Errorf("encoding config %s: %w", d.path, err)
+		return nil, err
+	}
+	err = enc.Close()
+	if err != nil {
+		err = fmt.Errorf("encoding config %s: %w", d.path, err)
+		return nil, err
+	}
+	data := buf.Bytes()
+	return data, nil
 }
 
 // Check loads the config the document makes, with its fragments, without
@@ -302,16 +405,31 @@ func (d *Document) Check(ctx context.Context) (*Config, error) {
 	if err != nil {
 		return nil, err
 	}
-	return Load(ctx, d.path, withMainData(data))
+	cfg, err := d.check(ctx, data)
+	return cfg, err
+}
+
+// check loads the config data, the document rendered, makes with the
+// document's fragments.
+func (d *Document) check(ctx context.Context, data []byte) (*Config, error) {
+	cfg, err := Load(ctx, d.path, withMainData(data))
+	return cfg, err
 }
 
 // Save checks the config the document makes and then writes it atomically,
-// so an invalid config is never written.
+// so an invalid config is never written: what it writes is what it checked.
 func (d *Document) Save(ctx context.Context) error {
-	if _, err := d.Check(ctx); err != nil {
-		return fmt.Errorf("checking %s before writing it: %w", d.path, err)
+	data, err := d.Bytes()
+	if err != nil {
+		return err
 	}
-	return writeDocumentAtomic(d.path, d.root)
+	_, err = d.check(ctx, data)
+	if err != nil {
+		err = fmt.Errorf("checking %s before writing it: %w", d.path, err)
+		return err
+	}
+	err = writeConfigAtomic(d.path, data)
+	return err
 }
 
 // Path is the file the document is saved to.
@@ -319,10 +437,13 @@ func (d *Document) Path() string { return d.path }
 
 func encode(value any) (*yaml.Node, error) {
 	var n yaml.Node
-	if err := n.Encode(value); err != nil {
-		return nil, fmt.Errorf("encoding %T: %w", value, err)
+	err := n.Encode(value)
+	if err != nil {
+		err = fmt.Errorf("encoding %T: %w", value, err)
+		return nil, err
 	}
-	return &n, nil
+	node := &n
+	return node, nil
 }
 
 func mappingValue(m *yaml.Node, key string) *yaml.Node {
@@ -331,7 +452,8 @@ func mappingValue(m *yaml.Node, key string) *yaml.Node {
 	}
 	for i := 0; i+1 < len(m.Content); i += 2 {
 		if m.Content[i].Value == key {
-			return m.Content[i+1]
+			node := m.Content[i+1]
+			return node
 		}
 	}
 	return nil
@@ -383,18 +505,18 @@ func mergeMapping(old, next *yaml.Node) *yaml.Node {
 	return merged
 }
 
-// writeDocumentAtomic marshals root and writes it to path via a temp file +
-// rename, with 0600 permissions.
-func writeDocumentAtomic(path string, root *yaml.Node) error {
-	out, err := yaml.Marshal(root)
+// writeConfigAtomic writes data to the config file at path via a temp file
+// and rename, with 0600 permissions.
+func writeConfigAtomic(path string, data []byte) error {
+	err := os.MkdirAll(filepath.Dir(path), 0o700)
 	if err != nil {
-		return fmt.Errorf("marshaling config: %w", err)
+		err = fmt.Errorf("creating config dir: %w", err)
+		return err
 	}
-	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
-		return fmt.Errorf("creating config dir: %w", err)
-	}
-	if err := pathutil.WriteFileAtomic(path, out, 0o600); err != nil {
-		return fmt.Errorf("replacing config: %w", err)
+	err = pathutil.WriteFileAtomic(path, data, 0o600)
+	if err != nil {
+		err = fmt.Errorf("replacing config: %w", err)
+		return err
 	}
 	return nil
 }

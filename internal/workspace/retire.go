@@ -26,6 +26,10 @@ type RetireOptions struct {
 	Discard bool
 	// Timeout bounds archiving and removing each copy; 0 means none.
 	Timeout time.Duration
+	// Leased says the caller holds the agent's lease already -- a claim
+	// reclaiming the replica keeps it until the replica is made again -- so
+	// Retire takes none.
+	Leased bool
 }
 
 // Retired is what retiring copies did, and what to record of it.
@@ -52,13 +56,14 @@ func (r Retired) Paths() []string {
 }
 
 // Retire retires the agent's copies in a workspace: those at paths, or all
-// of them. It holds the agent's lease throughout, so no run starts meanwhile
-// -- a running agent is stopped first with opts.Stop, else its copies are
-// kept -- and then, for each copy, inspects it afresh, archives and verifies
-// its unique work (submodules' and LFS objects included), and deletes it.
-// It returns a tombstone for each copy removed and the catalog entry of each
-// archive, for the caller to record with the copies dropped. A copy that
-// can't be inspected, archived or deleted is kept.
+// of them. It holds the agent's lease throughout, or its caller does
+// (opts.Leased), so no run starts meanwhile -- a running agent is stopped
+// first with opts.Stop, else its copies are kept -- and then, for each
+// copy, inspects it afresh, archives and verifies its unique work
+// (submodules' and LFS objects included), and deletes it. It returns a
+// tombstone for each copy removed and the catalog entry of each archive,
+// for the caller to record with the copies dropped. A copy that can't be
+// inspected, archived or deleted is kept.
 func Retire(ctx context.Context, spec *Spec, ws *state.WorkspaceState, agent string, paths []string, opts RetireOptions) Retired {
 	var out Retired
 	var targets []Located
@@ -127,7 +132,7 @@ func archiveEntry(l Located, path, copyID string, now time.Time) state.ArchiveEn
 // takeLease takes the agent's replica whole for a retirement, stopping its
 // runs first when opts allow.
 func takeLease(opts RetireOptions, workspace, agent string) (*agents.Lease, error) {
-	if opts.StateDir == "" {
+	if opts.StateDir == "" || opts.Leased {
 		return nil, nil
 	}
 	path := agents.LeasePath(opts.StateDir, workspace, agent)
