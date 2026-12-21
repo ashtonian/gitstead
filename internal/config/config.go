@@ -231,7 +231,8 @@ type RepoSet struct {
 func (c *Config) FindSet(name string) (*RepoSet, bool) {
 	for i := range c.Sets {
 		if c.Sets[i].Name == name {
-			return &c.Sets[i], true
+			repoSet := &c.Sets[i]
+			return repoSet, true
 		}
 	}
 	return nil, false
@@ -339,7 +340,10 @@ type CloneConfig struct {
 }
 
 // SkipLFS reports whether Git LFS content is never downloaded.
-func (c CloneConfig) SkipLFS() bool { return c.LFS == "skip" }
+func (c CloneConfig) SkipLFS() bool {
+	skipLFS := c.LFS == "skip"
+	return skipLFS
+}
 
 // CloneOverride sets CloneConfig fields for an account or repos. A nil
 // pointer means "not set"; an empty sparse list checks out everything.
@@ -402,13 +406,15 @@ type CleanupConfig struct {
 // Untracks reports whether the policy stops tracking repos stale past the
 // grace period.
 func (c CleanupConfig) Untracks() bool {
-	return c.Policy == "remove" || c.TakesClones()
+	untracks := c.Policy == "remove" || c.TakesClones()
+	return untracks
 }
 
 // TakesClones reports whether the policy also takes their clones away:
 // remove_and_delete deletes them, archive moves them into the archive.
 func (c CleanupConfig) TakesClones() bool {
-	return c.Policy == "remove_and_delete" || c.Policy == "archive"
+	takesClones := c.Policy == "remove_and_delete" || c.Policy == "archive"
+	return takesClones
 }
 
 // BackupCfg controls backup behavior (renamed to avoid collision with gitops.BackupConfig).

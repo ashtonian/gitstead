@@ -49,10 +49,12 @@ func kindOf(t reflect.Type) mergeKind {
 		return mergeEntries
 	case t.Kind() == reflect.Slice:
 		elem := derefType(t.Elem())
-		if elem.Kind() != reflect.Struct {
+		kind := elem.Kind()
+		if kind != reflect.Struct {
 			return mergeOnce
 		}
-		if _, _, named := fieldByKey(elem, "name"); named {
+		_, _, named := fieldByKey(elem, "name")
+		if named {
 			return mergeByName
 		}
 		return mergeAppend
@@ -102,27 +104,34 @@ type ConflictError struct {
 
 func (e *ConflictError) Error() string {
 	if e.Files[0] == e.Files[1] {
-		return fmt.Sprintf("%s is set twice in %s, %s: each setting may be set once", e.Key, e.Files[0], e.twice())
+		msg := fmt.Sprintf("%s is set twice in %s, %s: each setting may be set once", e.Key, e.Files[0], e.twice())
+		return msg
 	}
-	return fmt.Sprintf("%s is set in both %s and %s: each setting may be set in only one file", e.Key, e.where(0), e.where(1))
+	msg := fmt.Sprintf("%s is set in both %s and %s: each setting may be set in only one file", e.Key, e.where(0), e.where(1))
+	return msg
 }
 
 // where is the file that set the key, naming the alias section it was in.
 func (e *ConflictError) where(i int) string {
 	if e.Aliases[i] == "" {
-		return e.Files[i]
+		where := e.Files[i]
+		return where
 	}
-	return fmt.Sprintf("%s (as machines.%s)", e.Files[i], e.Aliases[i])
+	where := fmt.Sprintf("%s (as machines.%s)", e.Files[i], e.Aliases[i])
+	return where
 }
 
 // twice says how one file set the key twice: in a machine's section and its
 // alias's, or in two aliases' sections.
 func (e *ConflictError) twice() string {
-	switch a, b := e.Aliases[0], e.Aliases[1]; {
+	a, b := e.Aliases[0], e.Aliases[1]
+	switch {
 	case a != "" && b != "":
-		return fmt.Sprintf("as machines.%s and as machines.%s, aliases of one machine", a, b)
+		twice := fmt.Sprintf("as machines.%s and as machines.%s, aliases of one machine", a, b)
+		return twice
 	case a != "" || b != "":
-		return fmt.Sprintf("in the machine's section and as machines.%s, its alias", a+b)
+		twice := fmt.Sprintf("in the machine's section and as machines.%s, its alias", a+b)
+		return twice
 	}
 	return "under two spellings of its name"
 }
@@ -155,7 +164,8 @@ func mergeSources(srcs []source) (map[string]any, error) {
 	root := reflect.TypeFor[Config]()
 	merged := map[string]any{}
 	for _, src := range srcs {
-		if err := m.fields(root, "", merged, src.tree, origin{file: src.path}); err != nil {
+		err = m.fields(root, "", merged, src.tree, origin{file: src.path})
+		if err != nil {
 			return nil, err
 		}
 	}
@@ -181,11 +191,14 @@ func machineAliases(srcs []source) (map[string]string, error) {
 				first, claimed := claims[key]
 				switch {
 				case !validMachineName(alias):
-					return nil, invalidConfig(where, fmt.Errorf("machines.%s.aliases: %w", name, machineNameError(alias)))
+					err := invalidConfig(where, fmt.Errorf("machines.%s.aliases: %w", name, machineNameError(alias)))
+					return nil, err
 				case strings.EqualFold(alias, name):
-					return nil, invalidConfig(where, fmt.Errorf("machines.%s.aliases: %q is the section's own name", name, alias))
+					err := invalidConfig(where, fmt.Errorf("machines.%s.aliases: %q is the section's own name", name, alias))
+					return nil, err
 				case claimed && !strings.EqualFold(first.machine, name):
-					return nil, invalidConfig(where, fmt.Errorf("machines.%s.aliases: %q is already machines.%s's alias, in %s: an alias names one machine", name, alias, first.machine, first.file))
+					err := invalidConfig(where, fmt.Errorf("machines.%s.aliases: %q is already machines.%s's alias, in %s: an alias names one machine", name, alias, first.machine, first.file))
+					return nil, err
 				case !claimed:
 					claims[key] = claim{name, src.path}
 				}
@@ -193,8 +206,10 @@ func machineAliases(srcs []source) (map[string]string, error) {
 		}
 	}
 	for _, d := range declaring {
-		if c, ok := claims[strings.ToLower(d.machine)]; ok {
-			return nil, invalidConfig("config "+d.file, fmt.Errorf("machines.%s.aliases: %s is an alias of machines.%s, in %s, so it can't have aliases of its own: list them with machines.%s's", d.machine, d.machine, c.machine, c.file, c.machine))
+		c, ok := claims[strings.ToLower(d.machine)]
+		if ok {
+			err := invalidConfig("config "+d.file, fmt.Errorf("machines.%s.aliases: %s is an alias of machines.%s, in %s, so it can't have aliases of its own: list them with machines.%s's", d.machine, d.machine, c.machine, c.file, c.machine))
+			return nil, err
 		}
 	}
 	out := make(map[string]string, len(claims))
@@ -219,7 +234,8 @@ func (m *merger) fields(t reflect.Type, at string, dst, src map[string]any, from
 	for _, key := range slices.Sorted(maps.Keys(src)) {
 		typ := reflect.TypeFor[any]() // a key no setting takes merges as one; the loader rejects it
 		name := key
-		if f, spelled, ok := fieldByKey(t, key); ok {
+		f, spelled, ok := fieldByKey(t, key)
+		if ok {
 			typ, name = f.Type, spelled
 		}
 		old, present := dst[name]
@@ -248,13 +264,15 @@ func (m *merger) value(t reflect.Type, path string, old any, present bool, src a
 	}
 	if kind == mergeOnce {
 		if present {
-			return nil, m.conflict(path, from)
+			err := m.conflict(path, from)
+			return nil, err
 		}
 		return src, nil
 	}
 	if kind == mergeByName {
 		for _, entry := range asList(src) {
-			if err := m.define(path, entry, from); err != nil {
+			err := m.define(path, entry, from)
+			if err != nil {
 				return nil, err
 			}
 		}
@@ -267,18 +285,23 @@ func (m *merger) value(t reflect.Type, path string, old any, present bool, src a
 		if old == nil {
 			return src, nil
 		}
-		return append(slices.Clone(asList(old)), asList(src)...), nil
+		values := append(slices.Clone(asList(old)), asList(src)...)
+		return values, nil
 	case mergeMachines:
-		return m.machines(path, asMap(old), asMap(src), from)
+		machines, err := m.machines(path, asMap(old), asMap(src), from)
+		return machines, err
 	case mergeFields:
 		out := cloneMap(old)
-		return out, m.fields(t, path, out, asMap(src), from)
+		err := m.fields(t, path, out, asMap(src), from)
+		return out, err
 	}
 	out := cloneMap(old)
 	for _, k := range slices.Sorted(maps.Keys(asMap(src))) {
 		entry := joinKey(path, k)
-		if _, set := out[k]; set {
-			return nil, m.conflict(entry, from)
+		_, set := out[k]
+		if set {
+			err := m.conflict(entry, from)
+			return nil, err
 		}
 		m.origins[entry] = from
 		out[k] = asMap(src)[k]
@@ -289,7 +312,8 @@ func (m *merger) value(t reflect.Type, path string, old any, present bool, src a
 // conflict is the error for what, which from sets again.
 func (m *merger) conflict(what string, from origin) *ConflictError {
 	first := m.origins[what]
-	return &ConflictError{Key: what, Files: [2]string{first.file, from.file}, Aliases: [2]string{first.alias, from.alias}}
+	conflict := &ConflictError{Key: what, Files: [2]string{first.file, from.file}, Aliases: [2]string{first.alias, from.alias}}
+	return conflict
 }
 
 // define records a file's definition of a named entry of the list at path,
@@ -299,7 +323,8 @@ func (m *merger) conflict(what string, from origin) *ConflictError {
 func (m *merger) define(path string, entry any, from origin) error {
 	var name string
 	for k, v := range asMap(entry) {
-		if s, ok := v.(string); ok && strings.EqualFold(k, "name") {
+		s, ok := v.(string)
+		if ok && strings.EqualFold(k, "name") {
 			name = s
 		}
 	}
@@ -307,8 +332,10 @@ func (m *merger) define(path string, entry any, from origin) error {
 		return nil // validation reports an entry with no name
 	}
 	what := fmt.Sprintf("%s entry %q", path, name)
-	if first, seen := m.origins[what]; seen && first != from {
-		return m.conflict(what, from)
+	first, seen := m.origins[what]
+	if seen && first != from {
+		err := m.conflict(what, from)
+		return err
 	}
 	m.origins[what] = from
 	return nil
@@ -324,13 +351,16 @@ func (m *merger) machines(path string, old, src map[string]any, from origin) (ma
 	section := reflect.TypeFor[Machine]()
 	for _, name := range slices.Sorted(maps.Keys(src)) {
 		machine, at := name, from
-		if aliased, ok := m.aliases[strings.ToLower(name)]; ok {
+		aliased, ok := m.aliases[strings.ToLower(name)]
+		if ok {
 			machine, at.alias = aliased, name
 		}
 		into := machine
-		if _, exact := out[machine]; !exact {
+		_, exact := out[machine]
+		if !exact {
 			for _, k := range slices.Sorted(maps.Keys(out)) {
-				if strings.EqualFold(k, machine) && (at.alias != "" || m.origins[joinKey(path, k)].file != from.file) {
+				matched := strings.EqualFold(k, machine) && (at.alias != "" || m.origins[joinKey(path, k)].file != from.file)
+				if matched {
 					into = k
 					break
 				}
@@ -401,5 +431,6 @@ func joinKey(at, key string) string {
 	if at == "" {
 		return key
 	}
-	return at + "." + key
+	s := at + "." + key
+	return s
 }

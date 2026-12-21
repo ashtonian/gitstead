@@ -34,16 +34,20 @@ func (f targetFlags) resolve(ctx *Context) (jump.Target, error) {
 	best := jump.Best(jump.Find(jump.OfKind(jump.Targets(st), f.Kind), query))
 	switch {
 	case len(best) == 0:
-		return jump.Target{}, fmt.Errorf("nothing matches %q; `gitstead status` and `gitstead ws ls` list what gitstead knows", query)
+		err = fmt.Errorf("nothing matches %q; `gitstead status` and `gitstead ws ls` list what gitstead knows", query)
+		return jump.Target{}, err
 	case len(best) == 1:
-		return best[0].Target, nil
+		target := best[0].Target
+		return target, nil
 	}
-	if ctx.JSON || !term.IsTerminal(int(os.Stdin.Fd())) || !term.IsTerminal(int(os.Stderr.Fd())) {
+	cantAsk := ctx.JSON || !term.IsTerminal(int(os.Stdin.Fd())) || !term.IsTerminal(int(os.Stderr.Fd()))
+	if cantAsk {
 		var labels []string
 		for _, m := range best {
 			labels = append(labels, m.Label)
 		}
-		return jump.Target{}, fmt.Errorf("%q matches %s; give more of the name", query, strings.Join(labels, ", "))
+		err = fmt.Errorf("%q matches %s; give more of the name", query, strings.Join(labels, ", "))
+		return jump.Target{}, err
 	}
 	var opts []huh.Option[int]
 	for i, m := range best {
@@ -56,7 +60,8 @@ func (f targetFlags) resolve(ctx *Context) (jump.Target, error) {
 	if err != nil {
 		return jump.Target{}, err
 	}
-	return best[chosen].Target, nil
+	target := best[chosen].Target
+	return target, nil
 }
 
 // PathCmd prints the path of a place gitstead knows.
@@ -70,7 +75,8 @@ func (c *PathCmd) Run(ctx *Context) error {
 		return err
 	}
 	if ctx.JSON {
-		return ctx.Emit(targetJSON(t))
+		err = ctx.Emit(targetJSON(t))
+		return err
 	}
 	fmt.Println(t.Path)
 	return nil
@@ -78,7 +84,8 @@ func (c *PathCmd) Run(ctx *Context) error {
 
 // targetJSON is a place gitstead knows, as path --json prints it.
 func targetJSON(t jump.Target) map[string]string {
-	return map[string]string{"label": t.Label, "kind": t.Kind, "path": t.Path, "repo": t.Repo}
+	fields := map[string]string{"label": t.Label, "kind": t.Kind, "path": t.Path, "repo": t.Repo}
+	return fields
 }
 
 // CdCmd changes the shell's directory to a place gitstead knows. A program
@@ -94,10 +101,12 @@ func (c *CdCmd) Run(ctx *Context) error {
 		return err
 	}
 	if ctx.JSON {
-		return ctx.Emit(targetJSON(t))
+		err = ctx.Emit(targetJSON(t))
+		return err
 	}
 	fmt.Println(t.Path)
-	if term.IsTerminal(int(os.Stdout.Fd())) {
+	fd := os.Stdout.Fd()
+	if term.IsTerminal(int(fd)) {
 		fmt.Fprintf(os.Stderr, "gitstead can't change your shell's directory itself; add `eval \"$(gitstead shell-init %s)\"` to your shell's rc file and `gitstead cd` will.\n", shellName())
 	}
 	return nil
@@ -112,14 +121,16 @@ type OpenCmd struct {
 
 func (c *OpenCmd) Run(ctx *Context) error {
 	if ctx.JSON {
-		return errNoJSON("open, which hands the folder to your editor or browser,")
+		err := errNoJSON("open, which hands the folder to your editor or browser,")
+		return err
 	}
 	t, err := c.resolve(ctx)
 	if err != nil {
 		return err
 	}
 	if c.Web {
-		return c.openWeb(ctx, t)
+		err = c.openWeb(ctx, t)
+		return err
 	}
 	cfg, err := ctx.LoadConfig()
 	if err != nil {
@@ -127,9 +138,11 @@ func (c *OpenCmd) Run(ctx *Context) error {
 	}
 	editor := editorFor(cfg)
 	if editor == "" {
-		return errors.New("no editor: set editor in config, or $VISUAL or $EDITOR")
+		err = errors.New("no editor: set editor in config, or $VISUAL or $EDITOR")
+		return err
 	}
-	return runEditor(editor, t.Path, t.Path)
+	err = runEditor(editor, t.Path, t.Path)
+	return err
 }
 
 // editorFor is the editor to open things in: config's editor, else $VISUAL,
@@ -154,8 +167,10 @@ func runEditor(editor, path, dir string) error {
 	cmd := exec.Command("/bin/sh", "-c", editor+` "$1"`, "gitstead-edit", path)
 	cmd.Dir = dir
 	cmd.Stdin, cmd.Stdout, cmd.Stderr = os.Stdin, os.Stdout, os.Stderr
-	if err := cmd.Run(); err != nil {
-		return fmt.Errorf("%s: %w", editor, err)
+	err := cmd.Run()
+	if err != nil {
+		err = fmt.Errorf("%s: %w", editor, err)
+		return err
 	}
 	return nil
 }
@@ -167,18 +182,22 @@ func (c *OpenCmd) openWeb(ctx *Context, t jump.Target) error {
 	}
 	repo := st.Repos[t.Repo]
 	if repo == nil || repo.Host == "" || repo.FullName == "" {
-		return fmt.Errorf("%s isn't one tracked repo, so it has no page to open", t.Label)
+		err = fmt.Errorf("%s isn't one tracked repo, so it has no page to open", t.Label)
+		return err
 	}
 	url := "https://" + repo.Host + "/" + repo.FullName
 	if repourl.HasCredentials(url) {
-		return fmt.Errorf("%s's URL can't be opened", t.Label)
+		err = fmt.Errorf("%s's URL can't be opened", t.Label)
+		return err
 	}
 	opener := "xdg-open"
 	if runtime.GOOS == "darwin" {
 		opener = "open"
 	}
-	if err := exec.Command(opener, url).Run(); err != nil {
-		return fmt.Errorf("%s %s: %w", opener, url, err)
+	err = exec.Command(opener, url).Run()
+	if err != nil {
+		err = fmt.Errorf("%s %s: %w", opener, url, err)
+		return err
 	}
 	return nil
 }
@@ -192,13 +211,15 @@ type ShellInitCmd struct {
 
 func (c *ShellInitCmd) Run(ctx *Context) error {
 	if ctx.JSON {
-		return errNoJSON("shell-init, which prints shell code,")
+		err := errNoJSON("shell-init, which prints shell code,")
+		return err
 	}
 	// Completion runs this binary, by its path, with the command line in
 	// COMP_LINE (see kongplete.Complete in main).
 	bin, err := os.Executable()
 	if err != nil {
-		return fmt.Errorf("finding the gitstead binary for completion: %w", err)
+		err = fmt.Errorf("finding the gitstead binary for completion: %w", err)
+		return err
 	}
 	bin = shellutil.Quote(bin)
 	switch c.Shell {
@@ -247,7 +268,8 @@ gitstead() {
 // shellName is the user's shell's name, for instructions.
 func shellName() string {
 	sh := os.Getenv("SHELL")
-	if i := strings.LastIndex(sh, "/"); i >= 0 {
+	i := strings.LastIndex(sh, "/")
+	if i >= 0 {
 		sh = sh[i+1:]
 	}
 	switch sh {

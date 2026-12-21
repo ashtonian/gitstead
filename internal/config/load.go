@@ -37,19 +37,22 @@ type loadOptions struct {
 // Without it, a missing file is ErrNotFound: a mistyped --config must not
 // silently run with zero discovery rules, which would mark every repo stale.
 func WithOptionalFile() Option {
-	return func(o *loadOptions) { o.optionalFile = true }
+	option := func(o *loadOptions) { o.optionalFile = true }
+	return option
 }
 
 // WithFlags sets config keys from command-line flags: p's keys, above the
 // file and the environment, and validated with them.
 func WithFlags(p koanf.Provider) Option {
-	return func(o *loadOptions) { o.flags = p }
+	option := func(o *loadOptions) { o.flags = p }
+	return option
 }
 
 // withMainData loads data as the config file's contents, with the file's
 // fragments as they are on disk.
 func withMainData(data []byte) Option {
-	return func(o *loadOptions) { o.mainData, o.mainGiven = data, true }
+	option := func(o *loadOptions) { o.mainData, o.mainGiven = data, true }
+	return option
 }
 
 // Defaults returns the config the struct-tag defaults make, normalized as
@@ -92,7 +95,8 @@ func Load(ctx context.Context, path string, opts ...Option) (*Config, error) {
 	var srcs []source
 	if path != "" {
 		var err error
-		if srcs, err = readSources(ctx, path, o); err != nil {
+		srcs, err = readSources(ctx, path, o)
+		if err != nil {
 			return nil, err
 		}
 	}
@@ -122,7 +126,8 @@ func Load(ctx context.Context, path string, opts ...Option) (*Config, error) {
 	}
 	cfg, err := pkgconfig.Load[Config](ctx, kopts...)
 	if err != nil {
-		return nil, loadError(describeFiles(path, files), err)
+		err = loadError(describeFiles(path, files), err)
+		return nil, err
 	}
 	return cfg, nil
 }
@@ -131,7 +136,8 @@ func Load(ctx context.Context, path string, opts ...Option) (*Config, error) {
 // merged: the config file, when it exists, then its fragments. None is an
 // empty list, never nil, so JSON shows [].
 func (c *Config) Files() []string {
-	return append([]string{}, c.files...)
+	files := append([]string{}, c.files...)
+	return files
 }
 
 // describeFiles names the config files read for path in an error: every one
@@ -139,9 +145,11 @@ func (c *Config) Files() []string {
 func describeFiles(path string, files []string) string {
 	switch {
 	case len(files) > 0:
-		return "config " + strings.Join(files, ", ")
+		s := "config " + strings.Join(files, ", ")
+		return s
 	case path != "":
-		return "config " + path
+		s := "config " + path
+		return s
 	}
 	return "config"
 }
@@ -150,7 +158,10 @@ func describeFiles(path string, files []string) string {
 // wrapping so Load reports it as the config being invalid.
 type invalidError struct{ err error }
 
-func (e *invalidError) Error() string { return e.err.Error() }
+func (e *invalidError) Error() string {
+	msg := e.err.Error()
+	return msg
+}
 func (e *invalidError) Unwrap() error { return e.err }
 
 // stepError is a post-load step's failure that names its own subject (the
@@ -158,7 +169,10 @@ func (e *invalidError) Unwrap() error { return e.err }
 // written.
 type stepError struct{ err error }
 
-func (e *stepError) Error() string { return e.err.Error() }
+func (e *stepError) Error() string {
+	msg := e.err.Error()
+	return msg
+}
 func (e *stepError) Unwrap() error { return e.err }
 
 // loadError is err, a failure loading the config read from where, in
@@ -172,15 +186,19 @@ func loadError(where string, err error) error {
 	)
 	switch {
 	case errors.As(err, &unknown):
-		return invalidConfig(where, describeUnknown(unknown))
+		err = invalidConfig(where, describeUnknown(unknown))
+		return err
 	case errors.As(err, &fields):
-		return invalidConfig(where, describeFields(fields))
+		err = invalidConfig(where, describeFields(fields))
+		return err
 	case errors.As(err, &invalid):
-		return invalidConfig(where, invalid.err)
+		err = invalidConfig(where, invalid.err)
+		return err
 	case errors.As(err, &step):
 		return step.err
 	}
-	return fmt.Errorf("%s: %w", where, err)
+	err = fmt.Errorf("%s: %w", where, err)
+	return err
 }
 
 // describeUnknown lists the keys that are not settings, each on a line of
@@ -193,26 +211,31 @@ func describeUnknown(e *pkgconfig.UnknownKeysError) error {
 			msgs[i] += fmt.Sprintf(" (did you mean %q?)", k.Suggestion)
 		}
 	}
-	return fmt.Errorf("\n  %s", strings.Join(msgs, "\n  "))
+	err := fmt.Errorf("\n  %s", strings.Join(msgs, "\n  "))
+	return err
 }
 
 // invalidConfig reports the problems with the config at where, a list of
 // problems starting on a line of its own.
 func invalidConfig(where string, problems error) error {
 	sep := " "
-	if strings.HasPrefix(problems.Error(), "\n") {
+	msg := problems.Error()
+	if strings.HasPrefix(msg, "\n") {
 		sep = ""
 	}
-	return fmt.Errorf("%s is invalid:%s%w", where, sep, problems)
+	err := fmt.Errorf("%s is invalid:%s%w", where, sep, problems)
+	return err
 }
 
 // normalize makes the config what commands use: layout's path_template in
 // place of the default, paths with ~ expanded, and the data directories
 // filled in where the config leaves them out.
 func normalize(_ context.Context, cfg *Config) error {
-	if t, ok := Layouts[cfg.Layout]; ok {
+	t, ok := Layouts[cfg.Layout]
+	if ok {
 		if cfg.PathTemplate != DefaultPathTemplate && cfg.PathTemplate != t {
-			return &invalidError{fmt.Errorf("set layout or path_template, not both (layout %q, path_template %q)", cfg.Layout, cfg.PathTemplate)}
+			err := &invalidError{fmt.Errorf("set layout or path_template, not both (layout %q, path_template %q)", cfg.Layout, cfg.PathTemplate)}
+			return err
 		}
 		cfg.PathTemplate = t
 	}

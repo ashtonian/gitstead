@@ -26,14 +26,19 @@ func SaveWorkspace(ctx context.Context, path string, w Workspace, overwrite bool
 	if err != nil {
 		return err
 	}
-	if doc.Has("workspaces", Named(w.Name)) && !overwrite {
-		return fmt.Errorf("%w: %q (use --force to overwrite)", ErrWorkspaceExists, w.Name)
-	}
-	if err := doc.Upsert("workspaces", Named(w.Name), w); err != nil {
+	named := Named(w.Name)
+	if doc.Has("workspaces", named) && !overwrite {
+		err = fmt.Errorf("%w: %q (use --force to overwrite)", ErrWorkspaceExists, w.Name)
 		return err
 	}
-	if err := doc.Save(ctx); err != nil {
-		return fmt.Errorf("saving workspace: %w", err)
+	err = doc.Upsert("workspaces", named, w)
+	if err != nil {
+		return err
+	}
+	err = doc.Save(ctx)
+	if err != nil {
+		err = fmt.Errorf("saving workspace: %w", err)
+		return err
 	}
 	return nil
 }
@@ -46,25 +51,32 @@ func loadOrInitDocument(path string) (*yaml.Node, error) {
 	switch {
 	case err == nil:
 		var root yaml.Node
-		if err := yaml.Unmarshal(data, &root); err != nil {
-			return nil, fmt.Errorf("parsing config %s: %w", path, err)
+		err = yaml.Unmarshal(data, &root)
+		if err != nil {
+			err = fmt.Errorf("parsing config %s: %w", path, err)
+			return nil, err
 		}
 		if root.Kind == 0 { // empty file -> start a fresh mapping
-			return newEmptyDocument(), nil
+			fresh := newEmptyDocument()
+			return fresh, nil
 		}
-		return &root, nil
+		parsed := &root
+		return parsed, nil
 	case os.IsNotExist(err):
-		return newEmptyDocument(), nil
+		fresh := newEmptyDocument()
+		return fresh, nil
 	default:
-		return nil, fmt.Errorf("reading config %s: %w", path, err)
+		err = fmt.Errorf("reading config %s: %w", path, err)
+		return nil, err
 	}
 }
 
 func newEmptyDocument() *yaml.Node {
-	return &yaml.Node{
+	emptyDocument := &yaml.Node{
 		Kind:    yaml.DocumentNode,
 		Content: []*yaml.Node{{Kind: yaml.MappingNode}},
 	}
+	return emptyDocument
 }
 
 // findOrCreateSeq returns the sequence node for the given top-level mapping key,

@@ -22,7 +22,8 @@ accounts:
   - name: other
     hosts: [gitlab.com]
 `
-	if err := os.WriteFile(path, []byte(original), 0o600); err != nil {
+	err := os.WriteFile(path, []byte(original), 0o600)
+	if err != nil {
 		t.Fatal(err)
 	}
 	doc, err := config.OpenDocument(path)
@@ -51,7 +52,9 @@ accounts:
 	if strings.Contains(got, "path_template") || strings.Contains(got, "~/.ssh/old") {
 		t.Errorf("stale values left in:\n%s", got)
 	}
-	if strings.Index(got, "name: work") > strings.Index(got, "name: other") {
+	work := strings.Index(got, "name: work")
+	other := strings.Index(got, "name: other")
+	if work > other {
 		t.Errorf("an upsert must replace the entry in place:\n%s", got)
 	}
 	cfg, err := config.Load(t.Context(), path)
