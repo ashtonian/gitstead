@@ -99,7 +99,11 @@ func unpushedTips(ctx context.Context, repoPath, keeper, base string, revs []str
 		return nil, err
 	}
 	named := strings.Fields(out)
-	tips := slices.DeleteFunc(named, func(commit string) bool { return !unpushed[commit] })
+	pushedOrBase := func(commit string) bool {
+		drop := !unpushed[commit]
+		return drop
+	}
+	tips := slices.DeleteFunc(named, pushedOrBase)
 	return tips, nil
 }
 
@@ -342,7 +346,8 @@ func (m *trialMerger) addsNothing(ctx context.Context, commit, tip string) (bool
 	if err != nil {
 		return false, err
 	}
-	return merged == tree, nil
+	unchanged := merged == tree
+	return unchanged, nil
 }
 
 // exitedWith reports whether err is a command's exit with the given status.
