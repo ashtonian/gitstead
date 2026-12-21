@@ -619,7 +619,7 @@ func TestMergeSources_OneFileIsItself(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		merged, err := mergeSources([]source{{path: "config.yaml", tree: tree}})
+		merged, _, err := mergeSources([]source{{path: "config.yaml", tree: tree}})
 		if err != nil {
 			t.Fatal(err)
 		}

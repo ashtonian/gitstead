@@ -100,7 +100,7 @@ func Load(ctx context.Context, path string, opts ...Option) (*Config, error) {
 			return nil, err
 		}
 	}
-	merged, err := mergeSources(srcs)
+	merged, origins, err := mergeSources(srcs)
 	if err != nil {
 		return nil, err
 	}
@@ -115,6 +115,7 @@ func Load(ctx context.Context, path string, opts ...Option) (*Config, error) {
 		pkgconfig.WithBaseProvider(confmap.Provider(merged, ""), nil),
 		pkgconfig.WithPostLoad(func(_ context.Context, cfg *Config) error {
 			cfg.files = files
+			cfg.origins = origins
 			return nil
 		}),
 		pkgconfig.WithPostLoad(loadManifest),

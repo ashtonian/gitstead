@@ -64,7 +64,7 @@ func (e *NoneFreeError) Error() string {
 	}
 	lines := []string{msg}
 	for _, h := range e.Held {
-		line := "  " + e.describe(h)
+		line := "  " + e.Describe(h)
 		lines = append(lines, line)
 	}
 	lines = append(lines, e.waysOut())
@@ -72,8 +72,8 @@ func (e *NoneFreeError) Error() string {
 	return text
 }
 
-// describe says how long held replica h has been idle and what holds it.
-func (e *NoneFreeError) describe(h HeldReplica) string {
+// Describe says how long held replica h has been idle and what holds it.
+func (e *NoneFreeError) Describe(h HeldReplica) string {
 	if !h.Retiring.IsZero() {
 		since := activity.Ago(e.Now.Sub(h.Retiring))
 		line := fmt.Sprintf("%s: retiring it began %s; 'gitstead ws retire %s %s' finishes it", h.Agent, since, e.Workspace, h.Agent)

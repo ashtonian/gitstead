@@ -153,12 +153,13 @@ type origin struct {
 }
 
 // mergeSources merges the files' trees, in order, into the one tree the
-// loader reads. A single file's tree is merged as it is, so one file loads as
-// it always has, unless it keys a machine's section by the machine's alias.
-func mergeSources(srcs []source) (map[string]any, error) {
+// loader reads, and returns where each key was set and each named entry
+// defined. A single file's tree is merged as it is, so one file loads as it
+// always has, unless it keys a machine's section by the machine's alias.
+func mergeSources(srcs []source) (map[string]any, map[string]origin, error) {
 	aliases, err := machineAliases(srcs)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	m := &merger{origins: map[string]origin{}, aliases: aliases}
 	root := reflect.TypeFor[Config]()
@@ -166,10 +167,10 @@ func mergeSources(srcs []source) (map[string]any, error) {
 	for _, src := range srcs {
 		err = m.fields(root, "", merged, src.tree, origin{file: src.path})
 		if err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 	}
-	return merged, nil
+	return merged, m.origins, nil
 }
 
 // machineAliases reads every file's machine aliases, so a section keyed by

@@ -304,7 +304,9 @@ With neither, a claim **reclaims** the replica holding work that has been
 idle longest past `reclaim_after` (`Spec.InspectHeld` dates it from state and
 its copies' reflogs, commits and changed files; `workspace.Reclaimable`
 chooses): it retires it under the claim's lease and makes it again, started
-afresh (`workspace_reclaim_impl.go`). **Retiring** an
+afresh (`workspace_reclaim_impl.go`). On a terminal, `ws run` refused so asks
+whether to reclaim a held replica now or raise `max_agents` where config sets
+it (`workspace_full_impl.go`, `config.RaiseMaxAgents`). **Retiring** an
 agent marks it retiring, archives each copy's unique work, removes the copies
 and records tombstones; an interrupted retire is left for `ws retire` to
 finish. `fleet` opens several workspaces' agents side by side through a

@@ -163,6 +163,29 @@ with how long ago it was last active and what holds it, and the ways out:
 <workspace> <agent>` archives its work and frees the seat. `reclaim_after: 0`
 never reclaims.
 
+On a terminal -- stdin and stderr both, as when you start an agent yourself --
+`ws run` asks instead of refusing, offering:
+
+- **Reclaim a held replica now**, longest idle first, each with how long ago
+  it was last active and what it holds. It is reclaimed as above, its work
+  archived where `gitstead archives restore` brings it back, however recently
+  it was active -- unless it showed work after it was listed, when `ws run`
+  asks again. A replica being retired, one whose copies can't be read and one
+  with a linked worktree are named under the question, not offered.
+- **Raise `max_agents` by one** and start a new replica. The setting is written
+  where it comes from for this workspace on this machine, in the config file:
+  the machine section's entry for the workspace, the workspace's own entry,
+  the machine section's `workspace_defaults` or `workspace_defaults`, the
+  first that sets it -- or the workspace's own entry, when that one is below
+  its `agents`. `workspace_defaults.max_agents` is every workspace's that
+  doesn't set its own, which the choice says. One a fragment sets is its
+  owner's to change, so it isn't offered, nor past 64, nor for a workspace not
+  created from config.
+- **Quit**, which refuses as above.
+
+A subagent's claim (`ws claim`, the worktree hooks), a run without a terminal
+and `--json` refuse as above, never asking.
+
 Commits are pushed once a branch on `origin` has them. So are those a clone
 started with, pushed to or fetched from the repo it was made from, while a
 branch there has them. One that repo fetched from the clone isn't, until the
@@ -445,7 +468,7 @@ that act on copies take `--agent` to pick one agent's.
 | `create <name>` | Create a workspace from flags (`--repo`, `--set` or `--path`; `--agents`, `--isolation`, `--branch`, `--base-ref`, `--root`), or the one config declares. `--save` (`--force`) writes it to config; `--open` with `--agent`/`--cmd` opens it. |
 | `ensure [name]` | Make what is missing of one workspace or all of them; list moves and removals for `gitstead apply`. Idempotent. |
 | `open <name>` | Open the agents with a launcher, as a fleet of one (see [Fleets](LAUNCHERS.md#fleets-and-launchers)), after making missing copies. `--launcher`, `--agent`, `--cmd`, `--fresh`, `--no-attach`, `--print`, `--no-ensure`. |
-| `run [name [agent]]` | Run the agent in its replica in this terminal, under its lease, then leave a shell there. Without the agent, claim a free replica, or make one up to `max_agents`, or reclaim one idle past `reclaim_after`. `--profile`, `--command`, `--fresh`, `--no-check`, `--no-shell`. |
+| `run [name [agent]]` | Run the agent in its replica in this terminal, under its lease, then leave a shell there. Without the agent, claim a free replica, or make one up to `max_agents`, or reclaim one idle past `reclaim_after`; with none of those on a terminal, ask whether to reclaim a held replica now or raise `max_agents` ([Reclaiming idle replicas](#reclaiming-idle-replicas)). `--profile`, `--command`, `--fresh`, `--no-check`, `--no-shell`. |
 | `claim` | Claim a replica for a running agent's subagent, for as long as the agent runs, and print its path. `--for`, `--at`, `--label`, `--hook claude-worktree-create`, `--json`. |
 | `release [path]` | Release a subagent's claim (from inside a run, only that run's); a vacant replica made past `agents` is removed (`--keep` keeps it). `--hook claude-worktree-remove`. |
 | `stop <name> [agent]` | End running agents as closing their terminals would; subagents' claims end with them. `--profile` (only that profile's runs), `--timeout`, `--kill`. |
@@ -476,7 +499,7 @@ own `remote_sync`, after its repos are fetched.
 | `workspace_defaults.root` | `~/workspaces` | Holds a directory per workspace. |
 | `workspace_defaults.isolation` | `worktree` | `worktree`, `clone`, `reference-clone` or `shared`. |
 | `workspace_defaults.agents` | `1` | Agents per workspace (1–64), each with a replica made up front. |
-| `workspace_defaults.max_agents` | `agents` | Replicas a declared workspace may grow to (0–64) as runs and subagents claim them; 0, or less than `agents`, is `agents`. |
+| `workspace_defaults.max_agents` | `agents` | Replicas a declared workspace may grow to (0–64) as runs and subagents claim them; 0, or less than `agents`, is `agents`. `ws run` raises it by one when you choose to, on a full workspace ([Reclaiming idle replicas](#reclaiming-idle-replicas)). |
 | `workspace_defaults.reclaim_after` | `72h` | How long a replica holding work no one runs in stays its last agent's after the last sign of work in it: a claim that finds no replica free, and no room for another, retires the one idle longest past it, its work archived, and starts it afresh ([Reclaiming idle replicas](#reclaiming-idle-replicas)). A Go duration (`36h`, `90m`); `0` never reclaims. Applies to declared workspaces that aren't `shared`. |
 | `workspace_defaults.runs_per_replica` | `one` | Runs a replica holds at once: `one`, of any profile, or `one_per_profile`, each profile's beside the others' (see [Several profiles in one replica](#several-profiles-in-one-replica)). A claimed replica is held whole either way. |
 | `workspace_defaults.agent_name` | `agent-{{.N}}` | Names agent N (`{{.N}}`, `{{.Workspace}}`). |

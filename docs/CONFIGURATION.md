@@ -512,9 +512,11 @@ Environment variables and flags still override the merged files, as they
 override one file. Every machine checks every section, whichever files they
 came from.
 
-**What gitstead writes.** `setup`, `clone --save`, `manifest import` and
-`ws create --save` edit `config.yaml` alone, never a fragment, which belongs to
-whoever links it, and keep its comments, order and indentation. A change to
+**What gitstead writes.** `setup`, `clone --save`, `manifest import`,
+`ws create --save` and `ws run`, raising `max_agents` when you choose to
+([Reclaiming idle replicas](WORKSPACES.md#reclaiming-idle-replicas)), edit
+`config.yaml` alone, never a fragment, which belongs to whoever links it, and
+keep its comments, order and indentation. A change to
 something a fragment sets -- a setting, or a named entry such as an account or
 a workspace -- is refused, naming the fragment, unless the fragment already
 has it so; a new entry, such as another repo or rule, goes into `config.yaml`

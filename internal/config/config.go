@@ -62,8 +62,10 @@ type Config struct {
 	// topLevel is the config as it was before.
 	machineApplied bool
 	topLevel       *Config
-	// files are the config files read, in the order they merged.
-	files []string
+	// files are the config files read, in the order they merged; origins
+	// where each key was set and each named entry defined (mergeSources).
+	files   []string
+	origins map[string]origin
 }
 
 // Account is one identity on one or more hosts: the SSH key and commit

@@ -100,6 +100,10 @@ type Context struct {
 	// Now reads the clock for what goes by how long ago something was, such
 	// as a replica's idle time; nil for time.Now. Use now() to read it.
 	Now func() time.Time
+	// Pick puts a choice to whoever is at the terminal; nil for a huh
+	// select on stderr when stdin and stderr are terminals. Use picker() to
+	// read it.
+	Pick Picker
 
 	// changes keeps what the plans the command applied did, for --json.
 	changes changesJSON

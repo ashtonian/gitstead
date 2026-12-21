@@ -84,11 +84,13 @@ func (c *WSRunCmd) run(ctx *Context) error {
 	if c.Agent == "" {
 		c.Fresh = true
 		holder.Command = agents.CommandFor(profile, false, true)
-		picked, err := claimReplica(ctx, cfg, st, c.Name, holder)
+		picked, claimCfg, err := claimOrAsk(ctx, cfg, st, c.Name, holder)
 		if err != nil {
 			return err
 		}
-		c.Agent, lease = picked.Agent, picked.Lease
+		cfg = claimCfg
+		c.Agent = picked.Agent
+		lease = picked.Lease
 		defer lease.Release()
 		if !ctx.Quiet {
 			fmt.Printf("gitstead: running in %s/%s\n", c.Name, c.Agent)

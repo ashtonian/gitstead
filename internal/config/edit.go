@@ -244,6 +244,48 @@ func (d *Document) Remove(seqKey string, match func(*yaml.Node) bool) error {
 	return nil
 }
 
+// SetEntryField sets field of the entry match selects in the sequence at the
+// dotted key seqKey, such as "workspaces" or "machines.laptop.workspaces",
+// keeping the comments on the rest of it. An entry a fragment holds is
+// refused, as is one the config file doesn't have.
+func (d *Document) SetEntryField(seqKey string, match func(*yaml.Node) bool, field string, value any) error {
+	node, err := encode(value)
+	if err != nil {
+		return err
+	}
+	frag, have := d.fragmentEntry(seqKey, match)
+	if have != nil {
+		err = &FragmentError{What: entryName(seqKey, have), Fragment: frag, Config: d.path}
+		return err
+	}
+	seq := valueAt(d.top(), seqKey)
+	var entry *yaml.Node
+	if seq != nil && seq.Kind == yaml.SequenceNode {
+		i := slices.IndexFunc(seq.Content, match)
+		if i >= 0 {
+			entry = seq.Content[i]
+		}
+	}
+	if entry == nil || entry.Kind != yaml.MappingNode {
+		err = fmt.Errorf("%s has no such %s entry", d.path, seqKey)
+		return err
+	}
+	setMappingValue(entry, field, node)
+	return nil
+}
+
+// valueAt is the value at the dotted key in mapping m; nil when there is none.
+func valueAt(m *yaml.Node, key string) *yaml.Node {
+	v := m
+	for _, p := range strings.Split(key, ".") {
+		v = mappingValue(v, p)
+		if v == nil {
+			return nil
+		}
+	}
+	return v
+}
+
 // fragmentSetting is the first fragment that sets the dotted key, and its
 // value there.
 func (d *Document) fragmentSetting(key string) (string, *yaml.Node) {
@@ -262,11 +304,11 @@ func (d *Document) fragmentSetting(key string) (string, *yaml.Node) {
 	return "", nil
 }
 
-// fragmentEntry is the first fragment whose top-level sequence seqKey holds
-// an entry match selects, and that entry.
+// fragmentEntry is the first fragment whose sequence at the dotted key
+// seqKey holds an entry match selects, and that entry.
 func (d *Document) fragmentEntry(seqKey string, match func(*yaml.Node) bool) (string, *yaml.Node) {
 	for _, f := range d.fragments {
-		seq := mappingValue(f.top, seqKey)
+		seq := valueAt(f.top, seqKey)
 		if seq == nil || seq.Kind != yaml.SequenceNode {
 			continue
 		}

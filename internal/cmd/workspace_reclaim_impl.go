@@ -21,6 +21,9 @@ type reclaimed struct {
 	picked   *workspace.Picked
 	idle     time.Duration
 	archives []state.ArchiveEntry
+	// chosen reports a replica someone chose to reclaim, not one idle past
+	// reclaim_after.
+	chosen bool
 }
 
 // reclaimForClaim is what a claim of spec for holder does when none
@@ -53,8 +56,15 @@ func reclaimForClaim(ctx *Context, cfg *config.Config, st *state.State, spec *wo
 		none.ReclaimAfter = spec.ReclaimAfter
 		return nil, none
 	}
-	// The retirement already archived the replica's work, and readying it
-	// may archive more: what is said of it goes out either way.
+	picked, err := readyReclaimed(ctx, cfg, st, spec, r)
+	return picked, err
+}
+
+// readyReclaimed makes r's replica of spec afresh for the claim holding its
+// lease and says so (reportReclaimed), releasing the lease when it can't.
+// The retirement already archived the replica's work, and readying it may
+// archive more: what is said of it goes out either way.
+func readyReclaimed(ctx *Context, cfg *config.Config, st *state.State, spec *workspace.Spec, r *reclaimed) (*workspace.Picked, error) {
 	_, fresh, err := readyReplica(ctx, cfg, st, spec.Name, r.picked, true)
 	r.archives = append(r.archives, fresh...)
 	reportReclaimed(ctx, spec, r)
@@ -64,6 +74,13 @@ func reclaimForClaim(ctx *Context, cfg *config.Config, st *state.State, spec *wo
 		return nil, err
 	}
 	return r.picked, nil
+}
+
+// takenFirst reports whether err, from taking a replica's lease, says a run
+// or a subagent's claim holds it.
+func takenFirst(err error) bool {
+	taken := errors.Is(err, agents.ErrRunning) || errors.Is(err, agents.ErrClaimed)
+	return taken
 }
 
 // inspectAgain reads the state again and inspects the named replicas of
@@ -98,14 +115,19 @@ func reclaimIdle(ctx *Context, cfg *config.Config, st *state.State, spec *worksp
 	candidates := workspace.Reclaimable(held, spec.ReclaimAfter, now)
 	for _, h := range candidates {
 		picked, err := workspace.TakeHeld(spec, st.Dir(), h.Agent, holder)
-		if errors.Is(err, agents.ErrRunEnded) {
-			return nil, tried, err
+		if takenFirst(err) {
+			continue
 		}
 		if err != nil {
-			continue // a run or claim took it first
+			err = fmt.Errorf("taking %s/%s to reclaim it: %w", spec.Name, h.Agent, err)
+			return nil, tried, err
 		}
 		tried = true
-		r, err := retireHeld(ctx, cfg, st, spec.Name, h.Agent, now)
+		idleStill := func(fresh workspace.HeldReplica) bool {
+			still := len(workspace.Reclaimable([]workspace.HeldReplica{fresh}, spec.ReclaimAfter, now)) == 1
+			return still
+		}
+		r, err := retireHeld(ctx, cfg, st, spec.Name, h.Agent, now, idleStill)
 		if err != nil {
 			picked.Release()
 			return nil, tried, err
@@ -122,13 +144,13 @@ func reclaimIdle(ctx *Context, cfg *config.Config, st *state.State, spec *worksp
 }
 
 // retireHeld retires agent's replica of workspace name, whose lease the
-// claim holds, once it is asked again as it is now: recorded, not being
-// retired, idle past reclaim_after by its runs and its copies, and with no
-// linked worktree retiring would cut off. Like ws retire, it marks the
+// claim holds, once it is inspected again and still qualifies as the claim
+// requires: idle past reclaim_after, for one a claim reclaims on its own,
+// or no busier than when someone chose it. Like ws retire, it marks the
 // replica retiring first, so nothing makes its copies again meanwhile, and
 // a retirement that keeps a copy leaves it marked, for ws retire to finish.
 // It returns nil when the replica no longer qualifies, or a copy was kept.
-func retireHeld(ctx *Context, cfg *config.Config, st *state.State, name, agent string, now time.Time) (*reclaimed, error) {
+func retireHeld(ctx *Context, cfg *config.Config, st *state.State, name, agent string, now time.Time, qualifies func(workspace.HeldReplica) bool) (*reclaimed, error) {
 	err := st.Reload()
 	if err != nil {
 		return nil, err
@@ -138,9 +160,9 @@ func retireHeld(ctx *Context, cfg *config.Config, st *state.State, name, agent s
 		return nil, nil
 	}
 	spec := workspace.FromState(cfg, st, ws)
-	fresh := spec.InspectHeld(ctx.GoCtx(), ws, []string{agent})
-	still := workspace.Reclaimable(fresh, spec.ReclaimAfter, now)
-	if len(still) == 0 {
+	inspected := spec.InspectHeld(ctx.GoCtx(), ws, []string{agent})
+	fresh := inspected[0]
+	if !qualifies(fresh) {
 		return nil, nil
 	}
 	err = st.Update(cfg.LockTimeout, func(locked *state.State) error {
@@ -171,7 +193,7 @@ func retireHeld(ctx *Context, cfg *config.Config, st *state.State, name, agent s
 	if len(retired.Kept) > 0 {
 		return nil, nil
 	}
-	idle := now.Sub(still[0].LastActive)
+	idle := now.Sub(fresh.LastActive)
 	r := &reclaimed{idle: idle, archives: retired.Archives}
 	return r, nil
 }
@@ -196,8 +218,11 @@ func reportReclaimed(ctx *Context, spec *workspace.Spec, r *reclaimed) {
 		where = "its work is archived: " + strings.Join(saved, ", ")
 	}
 	idle := activity.Ago(r.idle)
-	after := scheduler.FormatInterval(spec.ReclaimAfter)
-	fmt.Fprintf(os.Stderr, "gitstead: reclaimed %s/%s, last active %s (reclaim_after %s); %s\n", spec.Name, agent, idle, after, where)
-	detail := fmt.Sprintf("%s idle=%s archives=%s", agent, r.idle.Round(time.Second), strings.Join(ids, ","))
+	why := fmt.Sprintf("reclaim_after %s", scheduler.FormatInterval(spec.ReclaimAfter))
+	if r.chosen {
+		why = "as chosen"
+	}
+	fmt.Fprintf(os.Stderr, "gitstead: reclaimed %s/%s, last active %s (%s); %s\n", spec.Name, agent, idle, why, where)
+	detail := fmt.Sprintf("%s idle=%s chosen=%t archives=%s", agent, r.idle.Round(time.Second), r.chosen, strings.Join(ids, ","))
 	logEvent(ctx, "ws_reclaim", spec.Name, detail)
 }

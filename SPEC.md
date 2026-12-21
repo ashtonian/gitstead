@@ -1225,6 +1225,7 @@ only, and a fragment's content guards them:
 | `Delete(key)` | a fragment has a value at the dotted key | -- |
 | `Upsert(seq, match, v)` | a fragment's top-level `seq` holds an entry `match` selects | that entry decodes equal to `v` |
 | `Remove(seq, match)` | a fragment's top-level `seq` holds an entry `match` selects | -- |
+| `SetEntryField(seq, match, field, v)` | a fragment's `seq`, a dotted key such as `machines.<m>.workspaces`, holds an entry `match` selects (the main file must hold it) | -- |
 
 `Check(ctx)` loads the edited document with the fragments on disk
 (`Load` with the main file's bytes given). `Save` renders the document once,
@@ -1234,8 +1235,10 @@ another way) nor an invalid config is ever written, and what is written is
 what was checked. The document is rendered indented as the file was: the
 fewest leading spaces of any indented line other than a comment, or 4 for a
 file with none. `setup` loads its candidate config with `Check` for its
-review and checks; it, `clone --save`, `SaveWorkspace` (`ws create --save`)
-and `manifest import`'s binding write with `Save`.
+review and checks; it, `clone --save`, `SaveWorkspace` (`ws create --save`),
+`manifest import`'s binding and `ws run`'s raise of `max_agents`
+(`Config.RaiseMaxAgents`, which writes the key spelled as the file that sets
+it spells it, a machine's alias included) write with `Save`.
 
 ---
 
@@ -2350,7 +2353,8 @@ failed and other git errors are failures: exit 1 when every copy failed, else
 called from. Without a workspace, the folder it runs in names it, and the
 replica that folder is in names the agent. Without an agent it claims a
 replica (see [Claims](#claims)), whose lease it holds from then on, and runs
-the profile's `command`.
+the profile's `command`; with none to claim, on a terminal, it asks how to
+make room (see [Claims](#claims)).
 
 1. Check the agent's copies and print any issue (`--no-check` skips it).
 2. Take the lease `<state dir>/runs/<workspace>/<agent>.lease`: an exclusive
@@ -2585,6 +2589,25 @@ work with how long ago it was last active and what holds it (`Holds`, from
 `Pick`), or why it can't be reclaimed, and the ways out: `ws run <workspace>
 <agent>`, `ws retire <workspace> <agent>`, and whether claims reclaim there.
 Only declared workspaces grow; one made from flags has the replicas it has.
+
+`ws run` refused so on a terminal (stdin and stderr, not `--json`) asks
+instead (`claimOrAsk`, `workspace_full_impl.go`, through `Context.Pick`: a
+`huh` select on stderr): each held replica it can reclaim
+(`HeldReplica.CanReclaim`: known, not being retired, no linked worktree),
+longest idle first, then raising `max_agents` by one, then quitting. A
+replica chosen is taken (`workspace.TakeHeld`), inspected again under its
+lease and reclaimed as above only while it can be and shows no work newer
+than it was listed with; otherwise it asks again. The raise writes
+`max_agents` where it comes from for the workspace on this machine
+(`Config.MaxAgentsSetting`): the machine section's workspace entry, the
+workspace's entry, the machine section's `workspace_defaults`, then
+`workspace_defaults` -- the first that sets one at or above the workspace's
+`agents`, else the workspace's own entry -- in the config file
+(`Config.RaiseMaxAgents`, through `config.Document`), and reloads config and
+claims again. One a fragment holds (`FragmentError`), one at 64 and a
+workspace not created from config aren't offered, saying why. Quitting, or
+leaving the select, refuses with the `NoneFreeError`. `ws claim` and the
+worktree hooks never ask.
 
 `ws claim` takes a claim for a subagent of a running agent: `--for
 <workspace>/<agent>`, else `GITSTEAD_WORKSPACE`/`GITSTEAD_AGENT`, else the

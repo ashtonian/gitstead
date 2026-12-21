@@ -8,7 +8,6 @@ import (
 	"runtime"
 	"strings"
 
-	"charm.land/huh/v2"
 	"golang.org/x/term"
 
 	"github.com/ashtonian/gitstead/internal/config"
@@ -40,8 +39,8 @@ func (f targetFlags) resolve(ctx *Context) (jump.Target, error) {
 		target := best[0].Target
 		return target, nil
 	}
-	cantAsk := ctx.JSON || !term.IsTerminal(int(os.Stdin.Fd())) || !term.IsTerminal(int(os.Stderr.Fd()))
-	if cantAsk {
+	pick := ctx.picker()
+	if pick == nil {
 		var labels []string
 		for _, m := range best {
 			labels = append(labels, m.Label)
@@ -49,14 +48,12 @@ func (f targetFlags) resolve(ctx *Context) (jump.Target, error) {
 		err = fmt.Errorf("%q matches %s; give more of the name", query, strings.Join(labels, ", "))
 		return jump.Target{}, err
 	}
-	var opts []huh.Option[int]
-	for i, m := range best {
-		opts = append(opts, huh.NewOption(fmt.Sprintf("%s  %s", m.Label, tildify(m.Path)), i))
+	var options []string
+	for _, m := range best {
+		option := fmt.Sprintf("%s  %s", m.Label, tildify(m.Path))
+		options = append(options, option)
 	}
-	chosen := 0
-	// The picker draws on stderr: stdout carries the answer, often into $(...).
-	err = huh.NewForm(huh.NewGroup(huh.NewSelect[int]().Title("Which one?").Options(opts...).Value(&chosen))).
-		WithOutput(os.Stderr).Run()
+	chosen, err := pick(ctx.GoCtx(), "Which one?", "", options)
 	if err != nil {
 		return jump.Target{}, err
 	}
