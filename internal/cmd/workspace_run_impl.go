@@ -21,10 +21,10 @@ import (
 // the replica's, or under runs_per_replica: one_per_profile its profile's
 // beside other profiles' -- records the run, and then leaves a shell in the
 // replica. Without an agent it claims one: a free replica, else a new one up
-// to max_agents, held whole.
+// to max_agents, else one idle past reclaim_after made afresh, held whole.
 type WSRunCmd struct {
 	Name    string `arg:"" optional:"" help:"Workspace name (default the workspace whose folder this is)." predictor:"workspace"`
-	Agent   string `arg:"" optional:"" help:"The agent whose replica to run in (default the replica this is in; in the workspace's own folder, a free one, made if every one is busy and max_agents allows)."`
+	Agent   string `arg:"" optional:"" help:"The agent whose replica to run in (default the replica this is in; in the workspace's own folder, a free one, made if every one is busy and max_agents allows, else one idle past reclaim_after, its work archived and the replica made afresh)."`
 	Profile string `help:"Agent profile to run (default: the workspace's agent, else the first)."`
 	Command string `help:"Run this command instead of an agent profile."`
 	Fresh   bool   `help:"Start afresh even when the profile can resume a session."`

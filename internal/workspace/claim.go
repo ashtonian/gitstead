@@ -8,8 +8,10 @@ import (
 	"strings"
 	"time"
 
+	"github.com/ashtonian/gitstead/internal/activity"
 	agents "github.com/ashtonian/gitstead/internal/agent"
 	"github.com/ashtonian/gitstead/internal/gitops"
+	"github.com/ashtonian/gitstead/internal/scheduler"
 	"github.com/ashtonian/gitstead/internal/state"
 )
 
@@ -29,6 +31,13 @@ type NoneFreeError struct {
 	// in: someone's to resume, publish or retire. Unready names those the
 	// claim couldn't ready, and why each is said when it passes one over.
 	Running, Claimed, Unfinished, Unready []string
+	// Held describes the replicas Unfinished names, as of Now, for the ways
+	// out of each; a claim that refuses fills them in (Spec.DescribeHeld).
+	// ReclaimAfter is the spec's: how long such a replica stays its last
+	// agent's before a claim reclaims it.
+	Held         []HeldReplica
+	Now          time.Time
+	ReclaimAfter time.Duration
 }
 
 func (e *NoneFreeError) Error() string {
@@ -44,7 +53,54 @@ func (e *NoneFreeError) Error() string {
 	add("not ready to start afresh", e.Unready)
 	uses := strings.Join(parts, "; ")
 	msg := fmt.Sprintf("%s: all %d replicas max_agents allows are in use: %s", e.Workspace, e.Max, uses)
-	return msg
+	if len(e.Held) == 0 {
+		return msg
+	}
+	lines := []string{msg}
+	for _, h := range e.Held {
+		line := "  " + e.describe(h)
+		lines = append(lines, line)
+	}
+	lines = append(lines, e.waysOut())
+	text := strings.Join(lines, "\n")
+	return text
+}
+
+// describe says how long held replica h has been idle and what holds it.
+func (e *NoneFreeError) describe(h HeldReplica) string {
+	if !h.Retiring.IsZero() {
+		since := activity.Ago(e.Now.Sub(h.Retiring))
+		line := fmt.Sprintf("%s: retiring it began %s; 'gitstead ws retire %s %s' finishes it", h.Agent, since, e.Workspace, h.Agent)
+		return line
+	}
+	idle := "idle for how long can't be told"
+	if !h.LastActive.IsZero() {
+		idle = "last active " + activity.Ago(e.Now.Sub(h.LastActive))
+	}
+	holds := slices.Clone(h.Holds)
+	for _, w := range h.Worktrees {
+		holds = append(holds, "linked worktree "+w)
+	}
+	if h.Err != nil {
+		holds = append(holds, fmt.Sprintf("not reclaimable: %v", h.Err))
+	}
+	if len(holds) == 0 {
+		holds = append(holds, "nothing found now")
+	}
+	line := fmt.Sprintf("%s, %s: %s", h.Agent, idle, strings.Join(holds, "; "))
+	return line
+}
+
+// waysOut says how to free one of the held replicas.
+func (e *NoneFreeError) waysOut() string {
+	ways := fmt.Sprintf("Resume one with 'gitstead ws run %s <agent>', or archive its work and remove it with 'gitstead ws retire %s <agent>'.", e.Workspace, e.Workspace)
+	reclaim := "Claims don't reclaim them here: reclaim_after is 0, or config doesn't declare the workspace."
+	if e.ReclaimAfter > 0 {
+		after := scheduler.FormatInterval(e.ReclaimAfter)
+		reclaim = fmt.Sprintf("A claim reclaims one idle for reclaim_after (%s) that has no linked worktree.", after)
+	}
+	text := ways + " " + reclaim
+	return text
 }
 
 func (e *NoneFreeError) Unwrap() error { return ErrNoneFree }

@@ -10,6 +10,7 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
+	"time"
 
 	"github.com/ashtonian/gitstead/internal/config"
 	"github.com/ashtonian/gitstead/internal/logfile"
@@ -96,6 +97,9 @@ type Context struct {
 	// in-flight git and API operations stop cleanly. Use GoCtx() to read it
 	// (it falls back to context.Background() when unset, e.g. in tests).
 	Ctx context.Context
+	// Now reads the clock for what goes by how long ago something was, such
+	// as a replica's idle time; nil for time.Now. Use now() to read it.
+	Now func() time.Time
 
 	// changes keeps what the plans the command applied did, for --json.
 	changes changesJSON
@@ -109,6 +113,16 @@ type Context struct {
 	cfg    *config.Config
 	st     *state.State
 	logger *slog.Logger
+}
+
+// now is the time by c's clock (Now).
+func (c *Context) now() time.Time {
+	clock := time.Now
+	if c.Now != nil {
+		clock = c.Now
+	}
+	now := clock()
+	return now
 }
 
 // GoCtx returns the root context.Context for git/API operations, defaulting to

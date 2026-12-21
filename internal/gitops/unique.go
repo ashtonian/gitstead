@@ -419,23 +419,47 @@ func fileHasContent(path string) bool {
 }
 
 // countStatus counts changed and untracked entries in `git status
-// --porcelain=v1 -z` output. A rename or copy entry is followed by a separate
-// field holding its original path, which is not an entry of its own.
+// --porcelain=v1 -z` output.
 func countStatus(out []byte) (changed, untracked int) {
-	fields := bytes.Split(bytes.TrimSuffix(out, []byte{0}), []byte{0})
-	for i := 0; i < len(fields); i++ {
-		f := fields[i]
-		if len(f) < 3 {
-			continue
-		}
-		if f[0] == '?' && f[1] == '?' {
+	entries := statusEntries(out)
+	for _, e := range entries {
+		if e.untracked() {
 			untracked++
 			continue
 		}
 		changed++
+	}
+	return changed, untracked
+}
+
+// statusEntry is one entry of `git status --porcelain=v1 -z` output.
+type statusEntry struct {
+	code string // XY: the index's and the working tree's status
+	path string // from the top of the working tree, with '/'
+}
+
+func (e statusEntry) untracked() bool {
+	untracked := e.code == "??"
+	return untracked
+}
+
+// statusEntries parses `git status --porcelain=v1 -z` output. A rename or
+// copy entry is followed by a separate field holding its original path,
+// which is not an entry of its own.
+func statusEntries(out []byte) []statusEntry {
+	trimmed := bytes.TrimSuffix(out, []byte{0})
+	fields := bytes.Split(trimmed, []byte{0})
+	var entries []statusEntry
+	for i := 0; i < len(fields); i++ {
+		f := fields[i]
+		if len(f) < 4 {
+			continue
+		}
+		e := statusEntry{code: string(f[:2]), path: string(f[3:])}
+		entries = append(entries, e)
 		if f[0] == 'R' || f[0] == 'C' {
 			i++
 		}
 	}
-	return changed, untracked
+	return entries
 }

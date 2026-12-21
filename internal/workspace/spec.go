@@ -20,6 +20,7 @@ import (
 	"slices"
 	"sort"
 	"strings"
+	"time"
 
 	"github.com/ashtonian/gitstead/internal/config"
 	"github.com/ashtonian/gitstead/internal/hook"
@@ -42,6 +43,12 @@ type Spec struct {
 	// it always has, then those made when runs claim more (max_agents). A
 	// workspace config doesn't declare can have only those it has.
 	Claimable []string
+	// ReclaimAfter is how long a replica holding work no one runs in stays
+	// its last agent's before a claim finding none free reclaims it
+	// (reclaim_after; see Reclaimable). 0 when claims don't: reclaim_after
+	// is 0, or config doesn't declare the workspace, which then can't make a
+	// replica again. FromState sets it.
+	ReclaimAfter time.Duration
 	// Settings are what config says of its agents' commands.
 	Settings AgentSettings
 	// ProfilesShare makes a replica hold a run of each profile at once
@@ -241,6 +248,7 @@ func FromState(cfg *config.Config, st *state.State, ws *state.WorkspaceState) *S
 		if d != nil && ws.Declared && !spec.Shared() {
 			always, _ = decl.AgentNames()
 			spec.Claimable, _ = decl.ClaimNames()
+			spec.ReclaimAfter = *decl.ReclaimAfter
 		}
 	}
 	if always == nil {

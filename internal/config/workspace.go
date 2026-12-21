@@ -9,6 +9,7 @@ import (
 	"slices"
 	"strings"
 	"text/template"
+	"time"
 
 	"github.com/ashtonian/gitstead/internal/repourl"
 )
@@ -55,6 +56,12 @@ type WorkspaceDefaults struct {
 	// claim): past Agents, a replica is made when every other one is busy.
 	// 0, or a number below Agents, is Agents.
 	MaxAgents int `koanf:"max_agents" yaml:"max_agents,omitempty" validate:"min=0,max=64"`
+	// ReclaimAfter is how long a replica holding work no one runs in stays
+	// its last agent's after the last sign of work in it: a claim that finds
+	// no replica free, and no room for another, retires the one idle longest
+	// past it -- its work archived -- and makes it afresh. Any work in the
+	// replica starts the time over. 0 never reclaims one.
+	ReclaimAfter time.Duration `koanf:"reclaim_after" yaml:"reclaim_after" default:"72h" validate:"min=0"`
 	// RunsPerReplica is how many runs a replica holds at once: one, of any
 	// profile; or one_per_profile, so different profiles' agents work in
 	// the same replica side by side. A replica claimed for a run or a
@@ -100,6 +107,8 @@ type Workspace struct {
 	Isolation string `koanf:"isolation"   yaml:"isolation,omitempty" validate:"omitempty,oneof=worktree clone reference-clone shared"`
 	Agents    int    `koanf:"agents"      yaml:"agents,omitempty"    validate:"min=0,max=64"`
 	MaxAgents int    `koanf:"max_agents"  yaml:"max_agents,omitempty" validate:"min=0,max=64"`
+	// ReclaimAfter: see WorkspaceDefaults.ReclaimAfter; nil for that.
+	ReclaimAfter *time.Duration `koanf:"reclaim_after" yaml:"reclaim_after,omitempty" validate:"omitempty,min=0"`
 	// RunsPerReplica: see WorkspaceDefaults.RunsPerReplica.
 	RunsPerReplica string              `koanf:"runs_per_replica" yaml:"runs_per_replica,omitempty" validate:"omitempty,oneof=one one_per_profile"`
 	AgentName      string              `koanf:"agent_name"  yaml:"agent_name,omitempty"`
@@ -155,6 +164,9 @@ func (c *Config) WithDefaults(w Workspace) Workspace {
 	}
 	if w.MaxAgents < w.Agents {
 		w.MaxAgents = w.Agents
+	}
+	if w.ReclaimAfter == nil {
+		w.ReclaimAfter = &d.ReclaimAfter
 	}
 	if w.RunsPerReplica == "" {
 		w.RunsPerReplica = d.RunsPerReplica

@@ -715,6 +715,7 @@ workspace_defaults:
   isolation: worktree        # worktree | clone | reference-clone | shared
   agents: 1
   max_agents: 0              # replicas a declared workspace may grow to as runs and subagents claim them; 0 = agents
+  reclaim_after: 72h         # a claim with none free retires, archived, the replica holding work idle longest past this; 0 = never
   runs_per_replica: one      # one | one_per_profile: each profile's run beside the others'
   agent_name: "agent-{{.N}}"
   branch: "agents/{{.Workspace}}/{{.Agent}}"
@@ -2473,7 +2474,8 @@ being made; for each it takes the lease first and, for an existing replica,
 inspects it again under the lease, so concurrent claims never share a replica
 and work begun without a lease still counts. Neither: a `NoneFreeError`
 naming the replicas running, claimed for subagents and holding unfinished
-work. A replica with unique work and no holder is never handed on.
+work. A replica with unique work and no holder is never handed on as it is:
+past `reclaim_after` without work in it, a claim reclaims it (below).
 
 `gitops.Landed` takes the commits a clone's branches, tags, other refs and HEAD
 name that aren't pushed, nor reached by a tag of the repo the clone was made
@@ -2538,6 +2540,38 @@ every replica needs, when the submodules its base records can't be checked out,
 which would leave each replica tried with changes holding it, and when the
 replica it couldn't ready is one it just made. Each repo's fetch and each
 clone's has `sync.timeout_per_repo`.
+
+A claim that would refuse with replicas holding work first reclaims one
+(`workspace_reclaim_impl.go`), when the workspace is declared, isn't
+`shared`, and its `reclaim_after` isn't 0. `Spec.InspectHeld` dates each
+replica's last sign of work: its runs' `started`, `ended`, `waiting` and
+`stop_requested` and its copies' `published` in state; and in each copy, for
+the refs its own work moves (a clone's HEAD, branches and stash; a
+worktree's HEAD and agent branch, the repo's others being every worktree's),
+the newest reflog entry (`gitops.NewestReflogEntry`) and committer date
+(`gitops.NewestCommit`, which outlasts reflogs `git gc` expires), and the
+newest modification time of what `git status` reports
+(`gitops.NewestChange`). gitstead's own upkeep moves none of these:
+fetches write `refs/remotes`, backups `refs/gitstead`. A replica is
+reclaimable (`workspace.Reclaimable`) when all of that could be read and
+some of it was, it isn't being retired, no linked worktree would be cut off
+(any of a clone's; under worktree isolation, those inside the replica's
+folder that aren't its copies), and it has been idle at least
+`reclaim_after`; the longest idle goes first. For each, the claim takes the
+lease (`workspace.TakeHeld`) -- a run or claim that took it first keeps it
+-- reads state and asks again under it, marks the replica retiring and
+retires it as `ws retire` does, with that lease (`RetireOptions.Leased`),
+each copy's unique work archived and catalogued. A copy retiring keeps
+leaves the replica marked for `ws retire` to finish, and the claim goes on to
+the next. The replica it retired is made again (`Scope.Grow`) and readied as
+a new one, always started afresh, since a worktree made again comes back on
+its old agent branch. The claim says on stderr, whatever `--quiet` says, which
+replica it reclaimed, how long it had been idle and each archive with its
+`archives restore` command, and logs `ws_reclaim`. With none reclaimable the
+`NoneFreeError` lists each replica holding work with how long ago it was last
+active and what holds it (`DescribeHeld`), or why it can't be reclaimed, and
+the ways out: `ws run <workspace> <agent>`, `ws retire <workspace> <agent>`,
+and whether claims reclaim there.
 Only declared workspaces grow; one made from flags has the replicas it has.
 
 `ws claim` takes a claim for a subagent of a running agent: `--for
