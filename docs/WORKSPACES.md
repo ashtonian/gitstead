@@ -212,7 +212,7 @@ release on no branch is held. A tag or branch left on an experiment that was
 taken out before the merge still holds the replica, and so does a backup of
 lines that changed again: delete the ones you don't need. A branch merged only
 in part, or with conflicts resolved on the way or by a merge driver, still
-counts as unfinished too. Telling needs git 2.38 or later. For a clean copy level with its
+counts as unfinished too. Telling needs git 2.39 or later. For a clean copy level with its
 upstream, or of a replica made past `agents`, `ws prune --dry-run` says what
 work keeps it.
 

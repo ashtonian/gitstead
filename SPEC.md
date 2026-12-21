@@ -2495,7 +2495,7 @@ from (a worktree's HEAD, or its agent branch: the repo keeps the rest) nor on
 the base when that is a remote's branch, and asks of each whether its work is on
 the base: whether some commit on the base's first-parent line since the two
 forked stays as it is when the named commit is merged into it (`git merge-tree
---write-tree`, git 2.38). That holds for a squash, a rebase, a cherry-pick and a
+--write-tree --stdin`, git 2.39). That holds for a squash, a rebase, a cherry-pick and a
 merge commit, whatever landed before or after. Each named commit is asked about
 though another is built on it, so a branch or tag left on work that later
 commits took out again holds the copy. What was taken out before the merge and
@@ -2503,9 +2503,10 @@ no ref names doesn't: it is in the archive of the branch's commits. Commits that
 still have the fork's version of any file the branch changes are ruled out
 first, from one walk of the history. One branch left with none settles it, so
 each is asked that before any is merged. The rest are tried oldest first from
-the branch's last author date, then the earlier ones, at most 100 for a branch:
-one that landed costs about one merge, and that bounds one that didn't. Merges
-write to a temporary object directory, never to the repository, and every merge
+the branch's last author date, then the earlier ones, at most 100 for a branch,
+all by one git process given them at once and stopped at the first that shows
+the branch landed: one that landed costs about one merge, and that bounds one
+that didn't. Merges write to a temporary object directory, never to the repository, and every merge
 driver, git's `union` included, is replaced by one that conflicts: a driver may
 keep one side or both, so a merge it leaves unchanged proves nothing, and it is
 a command. Conflicts, a branch whose changes cancel out, unrelated histories, a

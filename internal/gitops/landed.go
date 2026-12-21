@@ -1,6 +1,7 @@
 package gitops
 
 import (
+	"bufio"
 	"bytes"
 	"context"
 	"errors"
@@ -35,7 +36,7 @@ const maxTrialMerges = 100
 // What can't be shown to have landed hasn't: a branch whose changes cancel
 // out, one merged with conflicts resolved on the way or by a merge driver,
 // one that shares no history with base, one not found in maxTrialMerges. It
-// needs git 2.38 (merge-tree --write-tree).
+// needs git 2.39 (merge-tree --stdin).
 func Landed(ctx context.Context, repoPath, keeper, base string, revs []string) (bool, error) {
 	tips, err := unpushedTips(ctx, repoPath, keeper, base, revs)
 	if err != nil {
@@ -114,13 +115,8 @@ func landedIn(ctx context.Context, repoPath string, commits []string, tip string
 		return false, err
 	}
 	defer merger.Close()
-	for _, commit := range commits {
-		unchanged, err := merger.addsNothing(ctx, commit, tip)
-		if err != nil || unchanged {
-			return unchanged, err
-		}
-	}
-	return false, nil
+	landed, err := merger.anyAddsNothing(ctx, commits, tip)
+	return landed, err
 }
 
 // landingCandidates returns up to maxTrialMerges commits on base's
@@ -331,23 +327,123 @@ func withoutMergeDrivers(ctx context.Context, repoPath string) ([]string, error)
 
 func (m *trialMerger) Close() { os.RemoveAll(m.objects) }
 
-// addsNothing reports whether merging tip into commit is clean and leaves
-// commit's files as they are.
-func (m *trialMerger) addsNothing(ctx context.Context, commit, tip string) (bool, error) {
-	args := append(slices.Clone(m.config), "merge-tree", "--write-tree", "--no-messages", commit, tip)
-	merged, err := gitWithEnv(ctx, m.repoPath, m.env, args...)
-	if exitedWith(err, 1) {
-		return false, nil // conflicts
-	}
+// anyAddsNothing reports whether merging tip into one of commits is clean and
+// leaves that commit's files as they are. One git process makes the merges,
+// in order, and is stopped at the first that does: a process per merge would
+// cost more than most merges do.
+func (m *trialMerger) anyAddsNothing(ctx context.Context, commits []string, tip string) (bool, error) {
+	trees, err := treesOf(ctx, m.repoPath, commits)
 	if err != nil {
 		return false, err
 	}
-	tree, err := Git(ctx, m.repoPath, "rev-parse", "--verify", commit+"^{tree}")
+	var input strings.Builder
+	for _, commit := range commits {
+		input.WriteString(commit + " " + tip + "\n")
+	}
+	mergeCtx, stop := context.WithCancel(ctx)
+	defer stop()
+	args := append(slices.Clone(m.config), "merge-tree", "--write-tree", "--stdin", "--name-only", "--no-messages")
+	cmd := gitCommand(mergeCtx, m.repoPath, m.env, args...)
+	// All of it at once: git before 2.49 holds its answers until its input ends.
+	cmd.Stdin = strings.NewReader(input.String())
+	var stderr bytes.Buffer
+	cmd.Stderr = &stderr
+	stdout, err := cmd.StdoutPipe()
 	if err != nil {
+		err = fmt.Errorf("git merge-tree --stdin: %w", err)
 		return false, err
 	}
-	unchanged := merged == tree
-	return unchanged, nil
+	err = cmd.Start()
+	if err != nil {
+		err = fmt.Errorf("git merge-tree --stdin: %w", err)
+		return false, err
+	}
+	answers := bufio.NewReader(stdout)
+	found := false
+	var readErr error
+	for i := range commits {
+		clean, merged, err := readMergeResult(answers)
+		if err != nil {
+			readErr = err
+			break
+		}
+		if clean && merged == trees[i] {
+			found = true
+			stop() // the merges after it can't change the answer
+			break
+		}
+	}
+	waitErr := cmd.Wait()
+	if found {
+		return true, nil
+	}
+	if waitErr != nil {
+		err = fmt.Errorf("git merge-tree --stdin: %w\n%s", waitErr, strings.TrimSpace(stderr.String()))
+		return false, err
+	}
+	if readErr != nil {
+		err = fmt.Errorf("git merge-tree --stdin: %w", readErr)
+		return false, err
+	}
+	return false, nil
+}
+
+// treesOf returns the tree of each of commits, in their order.
+func treesOf(ctx context.Context, repoPath string, commits []string) ([]string, error) {
+	args := []string{"rev-parse"}
+	for _, commit := range commits {
+		args = append(args, commit+"^{tree}")
+	}
+	out, err := Git(ctx, repoPath, args...)
+	if err != nil {
+		return nil, err
+	}
+	trees := strings.Fields(out)
+	if len(trees) != len(commits) {
+		err = fmt.Errorf("git rev-parse: %d trees for %d commits", len(trees), len(commits))
+		return nil, err
+	}
+	return trees, nil
+}
+
+// readMergeResult reads one merge's answer from git merge-tree --stdin
+// --name-only --no-messages: its status (1 clean, 0 conflicted) and tree,
+// then the paths in conflict, each ended by a NUL, and a NUL ending it.
+func readMergeResult(r *bufio.Reader) (bool, string, error) {
+	status, err := readNULField(r)
+	if err != nil {
+		return false, "", err
+	}
+	if status != "0" && status != "1" {
+		err = fmt.Errorf("unexpected merge status %q", status)
+		return false, "", err
+	}
+	tree, err := readNULField(r)
+	if err != nil {
+		return false, "", err
+	}
+	for {
+		path, err := readNULField(r)
+		if err != nil {
+			return false, "", err
+		}
+		if path == "" {
+			break
+		}
+	}
+	clean := status == "1"
+	return clean, tree, nil
+}
+
+// readNULField reads up to and through the next NUL, and returns what came
+// before it.
+func readNULField(r *bufio.Reader) (string, error) {
+	field, err := r.ReadString(0)
+	if err != nil {
+		return "", err
+	}
+	value := strings.TrimSuffix(field, "\x00")
+	return value, nil
 }
 
 // exitedWith reports whether err is a command's exit with the given status.
