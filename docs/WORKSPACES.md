@@ -129,9 +129,9 @@ request forgotten, running the profile's `command` rather than `resume`. With
 none free it makes the next one, up to `max_agents`, and starts that afresh
 too. Past that it fetches the replicas only commits hold, for up to 30 seconds,
 in case theirs have landed since, and looks at those again; what holds the
-others no fetch changes. It looks at the replicas `concurrency` at a time,
-each once a pass. Each replica's lease is taken before it is checked again,
-so runs started at once never share one.
+others no fetch changes. It looks at each replica once a pass, every copy of
+every replica at once, `concurrency` at a time. Each replica's lease is taken
+before it is checked again, so runs started at once never share one.
 
 ### Reclaiming idle replicas
 

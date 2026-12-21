@@ -97,7 +97,7 @@ gitstead [global flags] <command> [command flags] [args]
 | `--state` | `~/.local/share/gitstead/state.yaml` | State file path |
 | `--verbose` / `-v` | false | Verbose output |
 | `--quiet` / `-q` | false | Suppress non-error output |
-| `--concurrency` / `-j` | 8 | Max concurrent git operations: fetches, backups, the clones and other changes of different repos that `sync` and `apply` make, and the replicas a claim inspects |
+| `--concurrency` / `-j` | 8 | Max concurrent git operations: fetches, backups, the clones and other changes of different repos that `sync` and `apply` make, and the copies and replicas a claim inspects |
 | `--machine` | this machine's name | The `machines:` section of config to lay over the rest (config `machine`, `GITSTEAD_MACHINE`); see [Per-machine sections](#per-machine-sections) |
 
 ### Commands
@@ -2481,8 +2481,9 @@ being made; for each it takes the lease first and, for an existing replica,
 inspects it again under the lease, so concurrent claims never share a replica
 and work begun without a lease still counts. A pass looks at each replica no
 one holds once (`UniqueWorkOf` per copy, and the commits only its agent
-branch has), `concurrency` at a time, and adds the landed checks only for
-those holding commits. Neither: a `NoneFreeError` naming the replicas
+branch has), every copy of every replica at once, `concurrency` copies at a
+time, and adds the landed checks, copy by copy, only for those holding
+commits. Neither: a `NoneFreeError` naming the replicas
 running, claimed for subagents and holding unfinished work, with what holds
 each (`Holds`) and which a fetch may free (`Freeable`: commits alone hold
 them, or they couldn't be read), as the pass found them. A replica with
@@ -2583,8 +2584,8 @@ a new one, always started afresh, since a worktree made again comes back on
 its old agent branch. The claim says on stderr, whatever `--quiet` says, which
 replica it reclaimed, how long it had been idle and each archive with its
 `archives restore` command, and logs `ws_reclaim`. The held replicas are
-inspected once (`Spec.InspectHeld`, `concurrency` at a time) for both the
-reclaim and the refusal, and again only when the claim took a candidate's
+inspected once (`Spec.InspectHeld`, `concurrency` replicas at a time) for both
+the reclaim and the refusal, and again only when the claim took a candidate's
 lease. With none reclaimable the `NoneFreeError` lists each replica holding
 work with how long ago it was last active and what holds it (`Holds`, from
 `Pick`), or why it can't be reclaimed, and the ways out: `ws run <workspace>
