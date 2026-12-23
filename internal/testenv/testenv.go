@@ -25,6 +25,13 @@ func Main(m *testing.M) int {
 		fmt.Fprintln(os.Stderr, "testenv:", err)
 		return 1
 	}
+	// Run by an agent gitstead started, the tests would otherwise act as
+	// that agent: gitstead reads whose run it is in from these.
+	err = unsetOwnVars()
+	if err != nil {
+		fmt.Fprintln(os.Stderr, "testenv:", err)
+		return 1
+	}
 	root, err := os.MkdirTemp("", "gitstead-test-")
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "testenv:", err)
@@ -73,4 +80,20 @@ func Main(m *testing.M) int {
 	}
 	code := m.Run()
 	return code
+}
+
+// unsetOwnVars removes gitstead's own variables, every GITSTEAD_ one, from
+// the environment.
+func unsetOwnVars() error {
+	for _, kv := range os.Environ() {
+		name, _, _ := strings.Cut(kv, "=")
+		if !strings.HasPrefix(name, "GITSTEAD_") {
+			continue
+		}
+		err := os.Unsetenv(name)
+		if err != nil {
+			return err
+		}
+	}
+	return nil
 }

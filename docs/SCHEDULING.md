@@ -45,7 +45,7 @@ Nothing waits on a person or hangs forever:
 | `sync.inspect_timeout` | `1m` | One look at a working copy -- its git config and identity -- while planning (`plan`, `apply`, `sync`, `ws ensure`). |
 | `sync.api_timeout` | `60s` | One provider API request attempt. |
 | `sync.discovery_timeout` | `5m` | One discovery rule: listing plus language/topic lookups, retries and rate-limit waits. |
-| `sync.retries` | `2` | Further attempts at a failed fetch (0 to 10), within `sync.timeout_per_repo`. A fetch that finds git's lock taken isn't retried; the next run tries again. |
+| `sync.retries` | `2` | Further attempts at a failed fetch (0 to 10), within `sync.timeout_per_repo`. A fetch that finds git's lock taken isn't retried; the next run tries again, until the lock counts as [left behind](#when-the-sync-stops-or-keeps-failing). |
 | `sync.retry_backoff` | `2s` | The wait before the first retry, doubling before each one after. |
 | `lock_timeout` | `2m` | How long a command waits for another run's state write, or for a repo another command is deleting, moving or making a workspace copy of, before exiting 75. |
 | `token_command` | `30s` (fixed) | Running a provider's `token_command`. |
@@ -71,7 +71,7 @@ file keeps `log.level`.
 | `log.file` | `""` | Also append logs here (made `0600`, its directory `0700`); empty for stderr only. A file that can't be opened leaves logging on stderr and says so. Past 8 MiB it is moved to `<file>.1`, replacing the one there, when gitstead next opens it. |
 | `log.events` | `true` | Write the operation log. |
 | `notify.enabled` | `false` | Desktop notifications (`osascript` on macOS, `notify-send` on Linux); nothing elsewhere. |
-| `notify.on_error` | `true` | When a sync has failures. |
+| `notify.on_error` | `true` | When a sync has failures: it names up to three of what failed, and what has failed for the most runs in a row. |
 | `notify.on_stale` | `true` | When a sync finds repos gone upstream and marks them stale. |
 | `notify.on_completion` | `false` | After every sync, with what it fetched, backed up and failed. |
 | `notify.on_waiting` | `true` | When an agent is waiting for you (see [When an agent is waiting](WORKSPACES.md#when-an-agent-is-waiting-for-you)). |
@@ -154,6 +154,62 @@ the default file or sets `GITSTEAD_SCHEDULE_LOG` to its own. systemd runs log
 to the journal, which journald bounds. `log.file` is bounded the same way, when
 gitstead opens it.
 
+## When the sync stops, or keeps failing
+
+Nobody reads a background sync's log, so a sync that stops, or fails for the
+same repo on every run, goes unnoticed until something is missing. gitstead
+records what each run found, and `doctor`, `status`, `sync` and the
+notification say when it adds up to a problem.
+
+- **The sync has stopped.** The state file records when a sync last finished
+  (`last_sync`). With a background schedule installed -- gitstead's or
+  [another tool's](#a-schedule-another-tool-manages) -- and no sync for
+  `sync.stale_after`, or for twice the interval of gitstead's most frequent
+  schedule when that is longer, `doctor` fails:
+  `last sync 3d ago (2026-10-07 09:15), though a background sync is
+  installed: it has stopped, or fails before it reaches gitstead, so nothing
+  is fetched or backed up. 'gitstead sync' shows whether a sync works from
+  here; its schedule's output is in ~/.local/share/gitstead/gitstead.log`,
+  and `status` ends with the same in short. Whatever stops a schedule before
+  gitstead starts -- a wrapper that exits, a volume that isn't mounted, a
+  permission the scheduler's session lacks -- leaves nothing else to go by.
+  Run `gitstead sync` in a terminal: when it works there, the schedule's
+  environment is what differs. Read the log `doctor` names, and ask the
+  scheduler (`launchctl print gui/$(id -u)/com.ashtonian.gitstead`,
+  `systemctl --user status gitstead.timer`). With no schedule installed,
+  `doctor` only says when the last sync was.
+- **A repo or copy fails run after run.** Every run of `sync`, `backup`,
+  `ws backup` and the offsite push counts, for each tracked repo and
+  workspace copy, the runs in a row that failed for it (`failed_runs`), when
+  the first of them ran (`failing_since`) and what the latest said
+  (`last_failure`: one line, at most 300 bytes, with git's own reason). A run
+  that finds nothing wrong ends the count; one that didn't try the part that
+  failed -- a backup-only run after a failed fetch -- leaves it. From the
+  second failing run, `sync` adds `(failed 4 runs in a row, since 2026-10-07
+  09:15)` to the failure's line. `doctor` lists what is failing, the longest
+  first, ten at most and a count of the rest: a warning until one has failed
+  for `sync.stale_after`, a problem from then on. `status` counts what has
+  failed more than once. For a repo, `gitstead sync --repos <key>` tries it
+  again, and `gitstead remove <key>` stops tracking one whose upstream is
+  gone; for a copy, `gitstead ws backup <workspace>`.
+- **A git lock was left behind.** A git command that is killed leaves its
+  lock file (`index.lock`, `HEAD.lock`, `config.lock`, `packed-refs.lock`,
+  `shallow.lock`, `refs/stash.lock`), and git refuses to work in the
+  repository until someone deletes it. A sync passes a locked repository over
+  without failing, since a lock usually means a command at work. Once the
+  file is older than `sync.abandoned_lock_after` and no git command is
+  running in the repository -- in any of its worktrees, for a lock they share
+  -- the run fails for it instead, naming the file:
+  `a git lock was left behind: <repo>/.git/index.lock has been there since
+  2026-10-07 09:15:02 and no git command is running in the repository; delete
+  it`. When the file's age or the machine's processes can't be read, the
+  repository is passed over as before.
+
+| Setting | Default | Meaning |
+| --- | --- | --- |
+| `sync.stale_after` | `24h` | How long after the last sync, with a background schedule installed, `doctor` and `status` say the sync has stopped; and how long a repo or copy must have been failing for `doctor` to call it a problem rather than a warning. `0` turns both off. |
+| `sync.abandoned_lock_after` | `1h` | How old a git lock file must be, with no git command running in the repository, for a sync to fail for the repository instead of passing it over. `0` never fails for one. |
+
 ## A schedule another tool manages
 
 A config manager -- a dotfiles repo, home-manager, Ansible -- may own the
@@ -189,7 +245,9 @@ and scheduler -- is another tool's, and gitstead leaves it alone:
   (~/Library/LaunchAgents/com.ashtonian.gitstead.plist); doctor does not
   check its environment`. Check it with the scheduler (`launchctl print
   gui/$(id -u)/com.ashtonian.gitstead`, `systemctl --user status
-  gitstead.timer`) and its own log.
+  gitstead.timer`) and its own log. It does say when that sync has
+  [stopped](#when-the-sync-stops-or-keeps-failing): the state file records
+  every sync, whoever scheduled it.
 - **`discover`**'s preview counts it among the background syncs that apply
   changes on their next run.
 - **`sync`** bounds its log when it writes the default file or names its own

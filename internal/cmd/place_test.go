@@ -57,3 +57,34 @@ func TestPlaceOfTakesTheSpellingsTheFilesystemTakes(t *testing.T) {
 		t.Errorf("counterpart of %q in agent-2 = %q, want %q", at, got, wantCounterpart)
 	}
 }
+
+// TestCallerRunOf: the run a command was started under is another
+// workspace's agent's only when the workspace matches too.
+func TestCallerRunOf(t *testing.T) {
+	tests := []struct {
+		name             string
+		env              map[string]string
+		workspace, agent string
+		wantPID          int
+	}{
+		{"its own run", map[string]string{"GITSTEAD_WORKSPACE": "app", "GITSTEAD_AGENT": "agent-1", "GITSTEAD_RUN": "42"}, "app", "agent-1", 42},
+		{"another workspace's agent of the same name", map[string]string{"GITSTEAD_WORKSPACE": "tools", "GITSTEAD_AGENT": "agent-1", "GITSTEAD_RUN": "42"}, "app", "agent-1", 0},
+		{"another agent of its workspace", map[string]string{"GITSTEAD_WORKSPACE": "app", "GITSTEAD_AGENT": "agent-2", "GITSTEAD_RUN": "42"}, "app", "agent-1", 0},
+		{"a replica's shell, with no run", map[string]string{"GITSTEAD_WORKSPACE": "app", "GITSTEAD_AGENT": "agent-1", "GITSTEAD_RUN": ""}, "app", "agent-1", 0},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			for k, v := range tt.env {
+				t.Setenv(k, v)
+			}
+			got := callerRunOf(tt.workspace, tt.agent)
+			pid := 0
+			if got != nil {
+				pid = got.PID
+			}
+			if pid != tt.wantPID {
+				t.Errorf("callerRunOf(%q, %q) is the run with pid %d, want %d", tt.workspace, tt.agent, pid, tt.wantPID)
+			}
+		})
+	}
+}

@@ -104,6 +104,7 @@ func runCopy(ctx context.Context, log *slog.Logger, job copyJob) copyOutcome {
 		fctx, cancel := ctxutil.WithTimeout(ctx, job.sync.TimeoutPerRepo)
 		o.fetched, o.fetchErr = true, fetchWithRetry(fctx, gitops.Fetch, job.path, job.sshKey, job.sync)
 		o.fetchErr = ctxutil.TimedOut(fctx, o.fetchErr, "fetch", job.sync.TimeoutPerRepo, "sync.timeout_per_repo")
+		o.fetchErr = abandonedLock(fctx, job, o.fetchErr)
 		cancel()
 		if job.update && o.fetchErr == nil {
 			uctx, cancel := ctxutil.WithTimeout(ctx, job.sync.TimeoutPerRepo)
@@ -140,6 +141,21 @@ func runCopy(ctx context.Context, log *slog.Logger, job copyJob) copyOutcome {
 	}
 	o.at = time.Now()
 	return o
+}
+
+// abandonedLock turns a fetch passed over for git's lock (gitops.ErrLocked)
+// into a failure once the lock is one no git command holds any more (see
+// gitops.AbandonedLock): the next run would pass the copy over again, and
+// every run after it. Any other err is returned as it is.
+func abandonedLock(ctx context.Context, job copyJob, err error) error {
+	if !errors.Is(err, gitops.ErrLocked) {
+		return err
+	}
+	abandoned := gitops.AbandonedLock(ctx, job.path, job.sync.AbandonedLockAfter, time.Now())
+	if abandoned != nil {
+		return abandoned
+	}
+	return err
 }
 
 // failed reports the copy's failures; a fetch that found git's lock taken
@@ -190,6 +206,8 @@ func recordCopies(st *state.State, outcomes []copyOutcome) {
 					c.RecordBackup(o.saved(), o.backupErr, o.at)
 				}
 				o.recordOffsite(&c.OffsiteStatus)
+				standing := c.LastBackupError != "" || c.LastOffsiteError != ""
+				c.RecordRun(failureSummary(o.failed()), standing, o.at)
 			}
 			continue
 		}
@@ -225,6 +243,8 @@ func (o copyOutcome) recordRepo(repo *state.RepoState) {
 	case o.status != nil:
 		repo.Status = o.status.StatusString()
 	}
+	standing := repo.LastFetchError != "" || repo.LastBackupError != "" || repo.LastOffsiteError != ""
+	repo.RecordRun(failureSummary(o.failed()), standing, o.at)
 }
 
 // saved reports that a backup holds the copy's current state.

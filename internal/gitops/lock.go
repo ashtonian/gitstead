@@ -9,6 +9,9 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"time"
+
+	"github.com/ashtonian/gitstead/internal/proclist"
 )
 
 // ErrLocked indicates an operation was skipped because a git lock file
@@ -84,6 +87,82 @@ func IsLocked(ctx context.Context, repoPath string) (bool, string) {
 	return false, ""
 }
 
+// ErrLockAbandoned reports a git lock file that outlived the command that
+// made it. git refuses to work in the repository until someone deletes it.
+var ErrLockAbandoned = errors.New("a git lock was left behind")
+
+// AbandonedLock returns an error wrapping ErrLockAbandoned, naming the file,
+// when a lock file IsLocked finds in the repository at repoPath was last
+// written more than after before now and no git command is working in the
+// repository: in the worktree at repoPath for a lock of its own, in any of
+// the repository's worktrees for one they share. It returns nil otherwise,
+// when after is 0, and when the file's age, the worktrees or the processes
+// can't be read: a lock is only called abandoned on evidence.
+func AbandonedLock(ctx context.Context, repoPath string, after time.Duration, now time.Time) error {
+	if after <= 0 {
+		return nil
+	}
+	lock, shared := lockedFile(ctx, repoPath)
+	if lock == "" {
+		return nil
+	}
+	info, err := os.Stat(lock)
+	if err != nil {
+		return nil
+	}
+	written := info.ModTime()
+	if now.Sub(written) < after {
+		return nil
+	}
+	worktrees := []string{repoPath}
+	if shared {
+		list, listErr := WorktreeList(ctx, repoPath)
+		if listErr != nil {
+			return nil
+		}
+		worktrees = worktrees[:0]
+		for _, w := range list {
+			worktrees = append(worktrees, w.Path)
+		}
+	}
+	for _, worktree := range worktrees {
+		working, listErr := proclist.WorkingIn(ctx, worktree)
+		if listErr != nil {
+			return nil
+		}
+		if slices.ContainsFunc(working, isGitCommand) {
+			return nil
+		}
+	}
+	since := written.Local().Format(time.DateTime)
+	err = fmt.Errorf("%w: %s has been there since %s and no git command is running in the repository; delete it", ErrLockAbandoned, lock, since)
+	return err
+}
+
+// isGitCommand reports whether p is git or one of its helpers, such as
+// git-remote-https.
+func isGitCommand(p proclist.Process) bool {
+	is := p.Command == "git" || strings.HasPrefix(p.Command, "git-")
+	return is
+}
+
+// lockedFile returns the path of the lock file IsLocked finds in the
+// repository at repoPath, and whether the repository's worktrees share it;
+// "" when there is none.
+func lockedFile(ctx context.Context, repoPath string) (path string, shared bool) {
+	locked, name := IsLocked(ctx, repoPath)
+	if !locked {
+		return "", false
+	}
+	dirs := ResolveGitDirs(ctx, repoPath)
+	if slices.Contains(perWorktreeLockFiles, name) {
+		path = filepath.Join(dirs.GitDir, name)
+		return path, false
+	}
+	path = filepath.Join(dirs.CommonDir, name)
+	return path, true
+}
+
 // ErrBusy reports a repository a git command is working in: it holds one of
 // the repository's locks, or a rebase, merge, cherry-pick or revert is under
 // way. Archiving or deleting it then could catch it half-changed.
@@ -126,16 +205,11 @@ func CheckIdle(ctx context.Context, repoPath string, operations bool) error {
 // heldLock returns the path of a lock git holds in the repository at
 // repoPath, or "": the locks IsLocked checks, a lock on any ref, and gc's.
 func heldLock(ctx context.Context, repoPath string) string {
-	dirs := ResolveGitDirs(ctx, repoPath)
-	locked, name := IsLocked(ctx, repoPath)
-	if locked {
-		dir := dirs.CommonDir
-		if slices.Contains(perWorktreeLockFiles, name) {
-			dir = dirs.GitDir
-		}
-		lock := filepath.Join(dir, name)
+	lock, _ := lockedFile(ctx, repoPath)
+	if lock != "" {
 		return lock
 	}
+	dirs := ResolveGitDirs(ctx, repoPath)
 	gcPID := filepath.Join(dirs.CommonDir, "gc.pid")
 	if fileExists(gcPID) {
 		return gcPID

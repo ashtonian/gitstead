@@ -64,11 +64,40 @@ func runGit(cmd *exec.Cmd, args []string) ([]byte, error) {
 	if err != nil {
 		command := repourl.Redact("git " + strings.Join(args, " "))
 		said := repourl.Redact(strings.TrimSpace(stderr.String()))
-		err = fmt.Errorf("%s: %w\n%s", command, err, said)
+		err = &CommandError{Command: command, Err: err, Stderr: said}
 		return nil, err
 	}
 	out := stdout.Bytes()
 	return out, nil
+}
+
+// CommandError is a git command that failed: what ran, how it ended and
+// what it wrote to stderr, the first and last with credentials redacted.
+type CommandError struct {
+	Command string
+	Err     error
+	Stderr  string
+}
+
+func (e *CommandError) Error() string {
+	text := fmt.Sprintf("%s: %v\n%s", e.Command, e.Err, e.Stderr)
+	return text
+}
+
+func (e *CommandError) Unwrap() error { return e.Err }
+
+// Reason is the line of what git wrote that says why it failed: the first
+// it marks fatal: or error:, else the first; "" when it wrote nothing.
+func (e *CommandError) Reason() string {
+	lines := strings.Split(e.Stderr, "\n")
+	for _, line := range lines {
+		trimmed := strings.TrimSpace(line)
+		if strings.HasPrefix(trimmed, "fatal:") || strings.HasPrefix(trimmed, "error:") {
+			return trimmed
+		}
+	}
+	first := strings.TrimSpace(lines[0])
+	return first
 }
 
 // Git executes a git command in the given repo directory and returns stdout

@@ -98,6 +98,7 @@ type CopyState struct {
 	ManagedConfig map[string]string `yaml:"managed_config,omitempty" json:"managed_config,omitempty"`
 	BackupStatus  `yaml:",inline"`
 	OffsiteStatus `yaml:",inline"`
+	FailureStreak `yaml:",inline"`
 }
 
 // Replica returns the agent's replica, or nil.

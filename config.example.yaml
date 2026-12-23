@@ -370,6 +370,18 @@ sync:
   # Workspace copies are never updated. Per repo through overrides[].sync.
   update: "off"
 
+  # With a background schedule installed and no sync for this long -- or for
+  # twice the interval of gitstead's most frequent schedule, when that is
+  # longer -- doctor and status say the sync has stopped. It is also how long
+  # a repo or copy must have been failing for doctor to call it a problem
+  # rather than a warning. 0 turns both off.
+  stale_after: "24h"
+
+  # A sync passes over a repo whose git lock is taken. Once the lock file is
+  # this old and no git command is running in the repo, the sync fails for it
+  # instead, naming the file to delete. 0 never does.
+  abandoned_lock_after: "1h"
+
 # =============================================================================
 # Config Changes
 # =============================================================================

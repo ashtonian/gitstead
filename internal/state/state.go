@@ -99,6 +99,7 @@ type RepoState struct {
 	BackupStatus   `yaml:",inline"`
 	OffsiteStatus  `yaml:",inline"`
 	MirrorStatus   `yaml:",inline"`
+	FailureStreak  `yaml:",inline"`
 }
 
 // MirrorStatus is the repo's mirror, when it is mirrored.

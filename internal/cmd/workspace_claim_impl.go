@@ -103,7 +103,6 @@ func (c *WSClaimCmd) parent(st *state.State, at string) (string, agents.RunRef, 
 		err := fmt.Errorf("--for %q: give workspace/agent", c.For)
 		return "", agents.RunRef{}, err
 	}
-	caller := callerRun()
 	if c.For == "" {
 		name, agent = os.Getenv("GITSTEAD_WORKSPACE"), os.Getenv("GITSTEAD_AGENT")
 	}
@@ -124,7 +123,8 @@ func (c *WSClaimCmd) parent(st *state.State, at string) (string, agents.RunRef, 
 		parent := *held[0].Parent
 		return name, parent, nil
 	}
-	if caller != nil && caller.Agent == agent {
+	caller := callerRunOf(name, agent)
+	if caller != nil {
 		for _, h := range held {
 			run := h.Ref(agent)
 			if run.Is(*caller) {
@@ -154,6 +154,20 @@ func callerRun() *agents.RunRef {
 	}
 	ref := &agents.RunRef{Agent: agent, PID: pid}
 	return ref
+}
+
+// callerRunOf is callerRun when that is a run of workspace's agent, nil
+// otherwise: agents of different workspaces have the same names, so the
+// agent's alone doesn't say whose run this was started under.
+func callerRunOf(workspace, agent string) *agents.RunRef {
+	run := callerRun()
+	if run == nil || run.Agent != agent {
+		return nil
+	}
+	if os.Getenv("GITSTEAD_WORKSPACE") != workspace {
+		return nil
+	}
+	return run
 }
 
 // counterpart is r's folder that corresponds to at, in parent's replica:

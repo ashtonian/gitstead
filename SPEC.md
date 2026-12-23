@@ -579,7 +579,7 @@ itself. A malformed pattern in config fails validation.
 | `bootstrap` | One-command machine setup: init (if missing) → doctor → discover --apply → sync → install-agent. `--profile` (tag scope; also names the schedule and limits it to the tag), `--no-agent`, `--dry-run`. A schedule of that name another tool installed is left alone: the step is skipped, saying so, and bootstrap still succeeds. |
 | `plan [--json]` | Discover and show every change config asks for -- repos and workspaces -- with drift and blocked changes. Changes nothing. |
 | `apply [--yes]` | Discover and make every change, including moves and removals; asks before those unless `--yes` (refuses without a terminal). Saves state after each change; non-zero exit if any change failed or was blocked. |
-| `doctor` | Offline, read-only preflight: git present, config valid (naming the config file and fragments read, in merge order), base_dir writable, provider tokens resolve, configured SSH keys exist, whether a sync is running, state lock free within 5s (held longer, its holder is reported as stuck), each recorded schedule installed with its binary present and lingering on (systemd), doctor itself passing in each schedule's recorded environment, each schedule another tool installed under gitstead's naming reported at info (`background sync <job> is installed by another tool (<where>); doctor does not check its environment`), never as missing, tracked repos on disk with matching origin. Non-zero exit on failure. |
+| `doctor` | Offline, read-only preflight: git present, config valid (naming the config file and fragments read, in merge order), base_dir writable, provider tokens resolve, configured SSH keys exist, whether a sync is running, state lock free within 5s (held longer, its holder is reported as stuck), each recorded schedule installed with its binary present and lingering on (systemd), doctor itself passing in each schedule's recorded environment, each schedule another tool installed under gitstead's naming reported at info (`background sync <job> is installed by another tool (<where>); doctor does not check its environment`), never as missing, the last sync's age -- a failure when a schedule is installed and none has run for `sync.stale_after` (or twice the shortest recorded interval, if longer) --, tracked repos on disk with matching origin, each repo and workspace copy with `failed_runs` or a standing fetch, backup or offsite error (longest failing first, ten at most; a warning until it has failed for `sync.stale_after`, then a failure). Non-zero exit on failure. |
 | `install-agent` | Install a named background sync (`--name`, default `default`) running `sync --quiet` plus its selection (`--repos`/`--tag`/`--set`) every `--interval` (must divide an hour or a day). Records a stable binary path (refuses `/nix/store`, Cellar and temporary paths), the current `PATH` and a long-lived `SSH_AUTH_SOCK`; runs at nice 10 with idle I/O. launchd: LaunchAgent, or `--daemon` LaunchDaemon with `UserName` via sudo. systemd: `OnCalendar=` + `Persistent=true`; `--linger` enables lingering. cron: refuses to rewrite an unreadable crontab, backs it up first, touches only lines with its marker. Recorded in state under `schedules`; `--list`, `--uninstall`, `--print`. Another tool's schedule: `scheduler.Host.Definitions` finds every schedule defined under gitstead's naming -- launchd agents and daemons labelled `com.ashtonian.gitstead[.<name>]`, systemd user units `gitstead[-<name>].service`/`.timer`, crontab lines with the marker -- and one that state doesn't record by that name, kind and daemon flag is another tool's (`unmanagedSchedules`). Installing or (`--uninstall`) removing a schedule of its name and backend is refused, naming its files, with nothing changed, `--print` included; `--force` replaces it (removing one in another backend) or removes it. A crontab that can't be read fails the check. |
 | `run [--set/--tag/--repos] -- <cmd>` | Run a command in each matching repo (parallel, bounded by concurrency). `--fail-fast`; non-zero exit if any failed. |
 | `manifest export [--out]` / `import <file>` | Portable `{url,tags,path,account,ssh_key}` manifest of the tracked set, to rehydrate a new machine (captures manual adoptions). import is idempotent and clones over the url's transport, or a `repo` entry's over `CloneProtocolFor`. An entry naming an account (which must exist) or an SSH key is first kept where config reads it -- the shared `manifest:`, else config's `repos:`, edited in place -- so the clone gets that identity and key, and keeps them; export writes each repo's `repos:` or manifest binding. |
@@ -906,6 +906,17 @@ sync:
   # no tracked file has changes, and git isn't busy (gitops.CheckIdle).
   # Otherwise update_skipped records why. Workspace copies are never updated.
   update: "off"
+
+  # With a schedule installed (gitstead's, or another tool's under gitstead's
+  # naming) and last_sync older than max(stale_after, 2 x the shortest recorded
+  # schedule interval), doctor fails and status says so. Also the age at which
+  # doctor reports a failing repo or copy as a problem, not a warning. 0: off.
+  stale_after: "24h"
+
+  # A fetch that finds a git lock file older than this, with no git command
+  # working in the repository (any of its worktrees, for a shared lock), fails
+  # with gitops.ErrLockAbandoned instead of being passed over. 0: never.
+  abandoned_lock_after: "1h"
 
 # ============================================================================
 # Config Changes
@@ -1296,6 +1307,9 @@ repos:
     current_branch: "feat/backup"
     last_fetch: "2026-04-17T10:30:00Z"
     last_fetch_error: ""
+    failed_runs: 0                 # runs of sync, backup or the offsite push in a row that failed for it
+    failing_since: ""              # when the first of them ran
+    last_failure: ""               # what the latest said: one line, at most 300 bytes
     mirror_path: "/Volumes/backup/git-mirrors/github.com/ashtonian/gitstead.git"   # where its mirror is
     last_mirror: "2026-10-13T06:00:00Z"
     last_mirror_error: ""
@@ -1339,7 +1353,7 @@ workspaces:
             managed_config: {}   # a clone's managed git config
             published: 2026-10-12T17:00:00Z    # when ws publish last pushed the branch
             pr: https://github.com/ashtonian/gitstead/pull/42
-            last_backup: 2026-10-12T14:00:00Z   # backup and offsite status, as for repos
+            last_backup: 2026-10-12T14:00:00Z   # backup and offsite status, and failed_runs, failing_since and last_failure, as for repos
         retiring: ""             # when a retire began; set until it finishes
         port: 41000              # the agent's block of ports, given on first need, kept for the replica's life
         ports: 10

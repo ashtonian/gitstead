@@ -8,6 +8,7 @@ import (
 	"text/tabwriter"
 	"time"
 
+	"github.com/ashtonian/gitstead/internal/config"
 	"github.com/ashtonian/gitstead/internal/state"
 )
 
@@ -92,7 +93,7 @@ func (c *StatusCmd) Run(ctx *Context) error {
 		err = c.runJSON(ctx, st, pass)
 		return err
 	}
-	err = c.runTable(st, pass)
+	err = c.runTable(ctx, cfg, st, pass)
 	return err
 }
 
@@ -122,7 +123,7 @@ func (c *StatusCmd) runJSON(ctx *Context, st *state.State, pass func(string, *st
 	return err
 }
 
-func (c *StatusCmd) runTable(st *state.State, pass func(string, *state.RepoState) bool) error {
+func (c *StatusCmd) runTable(ctx *Context, cfg *config.Config, st *state.State, pass func(string, *state.RepoState) bool) error {
 	tw := tabwriter.NewWriter(os.Stdout, 0, 0, 2, ' ', 0)
 	fmt.Fprintln(tw, "REPO\tSTATUS\tBRANCH\tLAST FETCH\tBACKUP\tTAGS")
 
@@ -198,23 +199,39 @@ func (c *StatusCmd) runTable(st *state.State, pass func(string, *state.RepoState
 	if counts.mirrorFailing > 0 {
 		fmt.Printf("%d mirrors failing to update; `gitstead mirror` retries them and says why\n", counts.mirrorFailing)
 	}
+	printSyncHealth(ctx, cfg, st, time.Now())
 	return nil
 }
 
-func timeAgo(t time.Time) string {
-	d := time.Since(t)
-	var ago string
-	switch {
-	case d < time.Minute:
-		ago = fmt.Sprintf("%ds ago", int(d.Seconds()))
-	case d < time.Hour:
-		ago = fmt.Sprintf("%dm ago", int(d.Minutes()))
-	case d < 24*time.Hour:
-		ago = fmt.Sprintf("%dh ago", int(d.Hours()))
-	default:
-		ago = fmt.Sprintf("%dd ago", int(d.Hours()/24))
+// printSyncHealth ends the status table with what the cached status can't
+// show on its own: when the last sync ran, that the background sync has
+// stopped, and what has been failing run after run.
+func printSyncHealth(ctx *Context, cfg *config.Config, st *state.State, now time.Time) {
+	if !st.LastSync.IsZero() {
+		line := "Last sync " + ago(now.Sub(st.LastSync))
+		limit := syncStoppedAfter(cfg, st)
+		if syncStopped(st, syncScheduled(ctx, st), limit, now) {
+			line += ", though a background sync is installed: it has stopped; `gitstead doctor` says more"
+		}
+		fmt.Println(line)
 	}
-	return ago
+	var repeated []failingCopy
+	for _, f := range failingCopies(st) {
+		if f.FailedRuns > 1 {
+			repeated = append(repeated, f)
+		}
+	}
+	if len(repeated) == 0 {
+		return
+	}
+	longest := repeated[0]
+	fmt.Printf("%d failing run after run; the longest, %s, %d runs since %s; `gitstead doctor` says what to do\n",
+		len(repeated), longest.Label, longest.FailedRuns, longest.FailingSince.Local().Format("2006-01-02"))
+}
+
+func timeAgo(t time.Time) string {
+	text := ago(time.Since(t))
+	return text
 }
 
 // BootstrapCmd sets up a fresh machine in one command.

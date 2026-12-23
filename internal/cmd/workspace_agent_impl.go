@@ -144,8 +144,8 @@ func (c *WSWaitingCmd) note(ctx *Context, ws, agent string) error {
 	}
 	// The run this hook's agent is: ws run gives its command GITSTEAD_RUN.
 	pid := 0
-	run := callerRun()
-	if run != nil && run.Agent == agent {
+	run := callerRunOf(ws, agent)
+	if run != nil {
 		pid = run.PID
 	}
 	if c.Clear {

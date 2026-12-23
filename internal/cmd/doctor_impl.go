@@ -167,12 +167,16 @@ func (c *DoctorCmd) Run(ctx *Context) error {
 	}
 
 	if !c.Scheduled {
+		// With no way to read the machine's schedules, gitstead's own
+		// still say whether a sync is due.
+		scheduled := len(st.Schedules) > 0
 		host, newHostErr := newHost(ctx)
 		if newHostErr != nil {
 			d.warn(fmt.Sprintf("schedules: %v", newHostErr))
 		} else {
-			checkSchedules(ctx, st, host, d)
+			scheduled = checkSchedules(ctx, st, host, d)
 		}
+		checkLastSync(cfg, st, scheduled, time.Now(), d)
 	}
 
 	// --- Tracked repos: present on disk, origin still maps to the key ---
@@ -198,6 +202,7 @@ func (c *DoctorCmd) Run(ctx *Context) error {
 	if cloned > 0 && missing == 0 {
 		d.ok(fmt.Sprintf("%d tracked repos present on disk", cloned))
 	}
+	checkFailing(cfg, st, time.Now(), d)
 	checkWorkspaces(ctx, st, d)
 	checkLaunchers(cfg, d)
 	checkManifest(cfg, st, d)
@@ -349,8 +354,9 @@ func orInherited(v string) string {
 // environment -- PATH and agent captured at install, nothing else -- can do
 // what a sync needs, by running doctor there. A schedule another tool
 // installed under gitstead's naming is reported, not checked: what it runs,
-// and in what environment, is that tool's.
-func checkSchedules(ctx *Context, st *state.State, host scheduler.Host, d *doctorReport) {
+// and in what environment, is that tool's. It returns whether any schedule
+// is installed, gitstead's or another tool's.
+func checkSchedules(ctx *Context, st *state.State, host scheduler.Host, d *doctorReport) bool {
 	others, err := unmanagedSchedules(host, st, "")
 	if err != nil {
 		d.warn(fmt.Sprintf("looking for schedules other tools installed: %v", err))
@@ -363,7 +369,8 @@ func checkSchedules(ctx *Context, st *state.State, host scheduler.Host, d *docto
 		if len(others) == 0 {
 			d.info("no background schedule installed (`gitstead install-agent`)")
 		}
-		return
+		scheduled := len(others) > 0
+		return scheduled
 	}
 	for _, name := range slices.Sorted(maps.Keys(st.Schedules)) {
 		s := scheduleOf(st.Schedules[name])
@@ -403,6 +410,62 @@ func checkSchedules(ctx *Context, st *state.State, host scheduler.Host, d *docto
 		default:
 			d.ok(where + ": its environment passes doctor")
 		}
+	}
+	return true
+}
+
+// checkLastSync reports when the last sync ran, and that the background
+// sync has stopped when a schedule is installed and none has run for longer
+// than a schedule leaves between runs (see syncStoppedAfter). Whatever
+// stops a schedule before it reaches gitstead -- a wrapper that fails, a
+// volume not mounted -- leaves no other trace here.
+func checkLastSync(cfg *config.Config, st *state.State, scheduled bool, now time.Time, d *doctorReport) {
+	if st.LastSync.IsZero() {
+		if scheduled {
+			d.warn("a background sync is installed, but no sync has run yet; `gitstead sync` runs one now")
+		}
+		return
+	}
+	last := fmt.Sprintf("last sync %s (%s)", ago(now.Sub(st.LastSync)), st.LastSync.Local().Format("2006-01-02 15:04"))
+	limit := syncStoppedAfter(cfg, st)
+	if !syncStopped(st, scheduled, limit, now) {
+		d.ok(last)
+		return
+	}
+	logs := scheduleLogs(st)
+	for i, path := range logs {
+		logs[i] = tildify(path)
+	}
+	d.fail(fmt.Sprintf("%s, though a background sync is installed: it has stopped, or fails before it reaches gitstead, so nothing is fetched or backed up. `gitstead sync` shows whether a sync works from here; its schedule's output is in %s",
+		last, strings.Join(logs, ", ")))
+}
+
+// checkFailing names the repos and copies sync, backup or the offsite push
+// keeps failing for: a problem once one has failed for sync.stale_after, a
+// warning until then.
+func checkFailing(cfg *config.Config, st *state.State, now time.Time, d *doctorReport) {
+	failing := failingCopies(st)
+	if len(failing) == 0 {
+		if !st.LastSync.IsZero() {
+			d.ok("no repo or copy is failing to sync or back up")
+		}
+		return
+	}
+	shown := failing
+	if len(shown) > maxFailingShown {
+		shown = shown[:maxFailingShown]
+	}
+	for _, f := range shown {
+		msg := f.describe(now) + "; " + f.remedy()
+		if f.persistent(cfg.Sync.StaleAfter, now) {
+			d.fail(msg)
+		} else {
+			d.warn(msg)
+		}
+	}
+	rest := len(failing) - len(shown)
+	if rest > 0 {
+		d.warn(fmt.Sprintf("%d more repos and copies are failing; `gitstead status --errors` lists the repos", rest))
 	}
 }
 

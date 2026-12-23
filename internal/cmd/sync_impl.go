@@ -97,7 +97,7 @@ func (c *SyncCmd) Run(ctx *Context) error {
 			outcome, staleErr := cleanup.Run(st, discoveredKeys(scope.Discovered), scope.Rules)
 			tried++
 			if staleErr != nil {
-				failures = append(failures, syncError{"stale cleanup", staleErr})
+				failures = append(failures, syncError{repo: "stale cleanup", err: staleErr})
 			}
 			doc.Stale = &staleJSON{NewlyStale: outcome.NewlyStale, Reapable: outcome.Reapable, Reaped: outcome.Reaped}
 			for _, key := range slices.Sorted(maps.Keys(outcome.Kept)) {
@@ -108,7 +108,7 @@ func (c *SyncCmd) Run(ctx *Context) error {
 			}
 			for _, key := range slices.Sorted(maps.Keys(outcome.Kept)) {
 				tried++
-				failures = append(failures, syncError{key, fmt.Errorf("stale cleanup kept its files: %w", outcome.Kept[key])})
+				failures = append(failures, syncError{repo: key, err: fmt.Errorf("stale cleanup kept its files: %w", outcome.Kept[key])})
 			}
 		}
 	}
@@ -143,11 +143,11 @@ func (c *SyncCmd) Run(ctx *Context) error {
 		doc.Archives = &pruned
 		tried += len(pruned.Deleted) + len(pruned.Failed)
 		for _, f := range pruned.Failed {
-			failures = append(failures, syncError{f.Target, fmt.Errorf("pruning archive: %s", f.Error)})
+			failures = append(failures, syncError{repo: f.Target, err: fmt.Errorf("pruning archive: %s", f.Error)})
 		}
 		if err != nil {
 			tried++
-			failures = append(failures, syncError{"archives", err})
+			failures = append(failures, syncError{repo: "archives", err: err})
 		}
 		if len(pruned.Deleted) > 0 {
 			log.Info("pruned archives", "count", len(pruned.Deleted), "bytes", pruned.Bytes, "retention", cfg.Backup.ArchiveRetention)
@@ -168,7 +168,7 @@ func (c *SyncCmd) Run(ctx *Context) error {
 		for _, o := range mirrors {
 			tried++
 			if o.err != nil {
-				failures = append(failures, syncError{o.job.key, fmt.Errorf("mirror: %w", o.err)})
+				failures = append(failures, syncError{repo: o.job.key, err: fmt.Errorf("mirror: %w", o.err)})
 			} else {
 				mirrored++
 			}
@@ -207,12 +207,12 @@ func (c *SyncCmd) Run(ctx *Context) error {
 			log.Info("not fast-forwarded", "repo", o.job.label, "reason", o.updateSkipped)
 		}
 		for _, err := range o.failed() {
-			failures = append(failures, syncError{o.job.label, err})
+			failures = append(failures, syncError{repo: o.job.label, err: err, tracked: o.job.repoKey})
 		}
 	}
 
 	if cfg.Notify.Enabled {
-		notifySync(ctx, cfg.Notify, len(failures), fetched, backedUp, doc.Stale)
+		notifySync(ctx, cfg.Notify, st, failures, fetched, backedUp, doc.Stale)
 	}
 	pruned := 0
 	if doc.Archives != nil {
@@ -238,7 +238,7 @@ func (c *SyncCmd) Run(ctx *Context) error {
 		fmt.Println()
 	}
 	for _, e := range failures {
-		fmt.Fprintf(os.Stderr, "  %s: %v\n", e.repo, e.err)
+		fmt.Fprintf(os.Stderr, "  %s: %v%s\n", e.repo, e.err, streakNote(st, e.tracked))
 	}
 	doc.Changes, doc.Copies = ctx.changes, copiesJSON(outcomes)
 	doc.Fetched, doc.SkippedRecent, doc.SkippedLocked, doc.BackedUp, doc.Mirrored = fetched, skippedRecent, skippedLocked, backedUp, mirrored
@@ -278,6 +278,21 @@ type syncJSON struct {
 type syncError struct {
 	repo string
 	err  error
+	// tracked is the tracked repo's key when the failure is of its sync,
+	// backup or offsite push, which state counts run after run.
+	tracked string
+}
+
+// streakNote says, for a failure's line, that tracked repo key has failed
+// more runs than this one; "" when it hasn't, or key is "".
+func streakNote(st *state.State, key string) string {
+	repo := st.Repos[key]
+	if repo == nil || repo.FailedRuns < 2 {
+		return ""
+	}
+	since := repo.FailingSince.Local().Format("2006-01-02 15:04")
+	note := fmt.Sprintf(" (failed %d runs in a row, since %s)", repo.FailedRuns, since)
+	return note
 }
 
 // rotateScheduleLogs moves a background sync's output aside once it has
@@ -416,11 +431,18 @@ func splitJobs(jobs []copyJob) (repos, copies []copyJob) {
 }
 
 // notifySync sends the notifications notify asks for of a sync: its
-// failures, the repos it found gone upstream, and its summary.
-func notifySync(ctx *Context, n config.NotifyConfig, failed, fetched, backedUp int, stale *staleJSON) {
+// failures, naming what failed and what has failed longest (see
+// failureNote), the repos it found gone upstream, and its summary.
+func notifySync(ctx *Context, n config.NotifyConfig, st *state.State, failures []syncError, fetched, backedUp int, stale *staleJSON) {
 	send := func(title, msg string) { notify.Send(ctx.GoCtx(), n.Timeout, title, msg) }
+	failed := len(failures)
 	if n.OnError && failed > 0 {
-		send("gitstead sync errors", fmt.Sprintf("%d repos failed to sync", failed))
+		labels := make([]string, 0, failed)
+		for _, f := range failures {
+			labels = append(labels, f.repo)
+		}
+		note := failureNote(labels, failingCopies(st))
+		send("gitstead sync errors", note)
 	}
 	if n.OnStale && stale != nil && stale.NewlyStale > 0 {
 		send("gitstead: repos gone upstream", fmt.Sprintf("%d repos are no longer found upstream and are marked stale; gitstead status --stale lists them", stale.NewlyStale))
