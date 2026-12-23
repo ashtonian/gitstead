@@ -149,7 +149,9 @@ func reclaimIdle(ctx *Context, cfg *config.Config, st *state.State, spec *worksp
 // or no busier than when someone chose it. Like ws retire, it marks the
 // replica retiring first, so nothing makes its copies again meanwhile, and
 // a retirement that keeps a copy leaves it marked, for ws retire to finish.
-// It returns nil when the replica no longer qualifies, or a copy was kept.
+// A replica a process is working in is left as it is, unmarked, with the
+// process named. It returns nil when the replica no longer qualifies, is
+// left for that, or a copy was kept.
 func retireHeld(ctx *Context, cfg *config.Config, st *state.State, name, agent string, now time.Time, qualifies func(workspace.HeldReplica) bool) (*reclaimed, error) {
 	err := st.Reload()
 	if err != nil {
@@ -163,6 +165,11 @@ func retireHeld(ctx *Context, cfg *config.Config, st *state.State, name, agent s
 	inspected := spec.InspectHeld(ctx.GoCtx(), ws, []string{agent})
 	fresh := inspected[0]
 	if !qualifies(fresh) {
+		return nil, nil
+	}
+	err = workspace.Occupied(ctx.GoCtx(), ws, agent)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "gitstead: leaving %s/%s as it is: %v\n", name, agent, err)
 		return nil, nil
 	}
 	err = st.Update(cfg.LockTimeout, func(locked *state.State) error {

@@ -61,6 +61,20 @@ type RunRef struct {
 	Started      time.Time `json:"started"`
 }
 
+// RunGone reports whether the process that took the lease h describes has
+// exited. For a lease that is still held, that is a run killed outright
+// while the agent it started lives on, holding the lease it inherited. A
+// pid that was given to another process since reads as alive, so this is
+// for telling a person, not for deciding whom to signal.
+func (h Holder) RunGone() bool {
+	if h.Claim() || h.PID <= 0 {
+		return false
+	}
+	err := syscall.Kill(h.PID, 0)
+	gone := errors.Is(err, syscall.ESRCH)
+	return gone
+}
+
 // Claim reports whether h is a subagent's claim rather than a run's lease.
 func (h Holder) Claim() bool {
 	claimed := h.Parent != nil
@@ -94,10 +108,13 @@ func (r RunRef) Is(other RunRef) bool {
 }
 
 // Lease is an agent's claim on its replica while it runs: an exclusive
-// flock on a file under the state directory. The kernel releases it when
-// the holder exits, however it exits, so a held lease always means a live
-// run. A subagent's claim is the same file holding a Holder whose Parent
-// names a run: held while that run's own lease is.
+// flock on a file under the state directory. The lock belongs to the open
+// file, which the run hands to the agent it starts (Files), so the kernel
+// releases it only once the run and everything it started have exited,
+// however they exit: a held lease always means something of the run is
+// alive, though the run's own process may be gone (Holder.RunGone). A
+// subagent's claim is the same file holding a Holder whose Parent names a
+// run: held while that run's own lease is.
 //
 // Runs of different profiles can share a replica (AcquireShared): each
 // holds a shared flock on the replica's lease, so nothing takes the replica
@@ -439,8 +456,26 @@ func decode(f *os.File) (Holder, bool) {
 	return h, true
 }
 
+// Files are the lease's open files, for the run to hand to the agent it
+// starts (exec.Cmd.ExtraFiles). The lock is on the open file, not the
+// process: while the agent, or anything it started, still has one of these
+// open, the lease stays held, so a run that is killed doesn't leave a live
+// agent in a replica that looks free.
+func (l *Lease) Files() []*os.File {
+	if l == nil || l.f == nil {
+		return nil
+	}
+	files := []*os.File{l.f}
+	if l.shared != nil {
+		files = append(files, l.shared)
+	}
+	return files
+}
+
 // Release gives the lease up: its own, then its share of the replica,
-// which records nothing of it.
+// which records nothing of it. Both are unlocked, not just closed: the
+// agent's processes may still have them open (Files), and closing this
+// process's descriptor alone would leave the lease theirs.
 func (l *Lease) Release() {
 	if l == nil || l.f == nil {
 		return
@@ -450,6 +485,7 @@ func (l *Lease) Release() {
 	l.f.Close()
 	l.f = nil
 	if l.shared != nil {
+		_ = syscall.Flock(int(l.shared.Fd()), syscall.LOCK_UN)
 		l.shared.Close()
 		l.shared = nil
 	}

@@ -275,7 +275,12 @@ deleted or moved meanwhile
 ```
 
 An agent's **lease** (`runs/<workspace>/<agent>.lease`, an flock) is held
-while it runs; nothing removes its copies while it is held. Where profiles
+while it runs; nothing removes its copies while it is held. `ws run` takes
+it and the agent inherits it, so it outlives a `ws run` that is killed for
+as long as the agent, or anything the agent started, does; a run that ends
+in order unlocks it outright. Separately from the lease, no folder is
+deleted while a process has its working directory there
+(`gitops.CheckUnoccupied`). Where profiles
 share replicas (`runs_per_replica: one_per_profile`), each profile's run holds
 its own lease (`runs/<workspace>/<agent>/<profile>.lease`) and a *shared*
 flock on the replica's, so runs of different profiles go side by side, the
@@ -346,7 +351,7 @@ its holder dies.
 | Sync run | `state.yaml.sync.lock` | a whole `sync` | one sync at a time; another just skips |
 | Muxy projects | `state.yaml.muxy-projects.lock` | while a command's Muxy projects are synced; up to `lock_timeout` to get it | one sync of Muxy projects at a time, each from the state the last left |
 | Repo | `.git/gitstead.lock` | shared while a copy is made from the repo, until recorded; exclusive while it is deleted, archived or moved | a repo is never deleted or moved from under a copy being made of it |
-| Agent lease | `runs/<ws>/<agent>.lease` | while the agent runs; shared while profiles' runs share the replica; for a subagent's claim, no lock, only the claiming run's identity, held while that run's own lease is | its copies aren't removed, and no other run or claim takes the replica, while it works |
+| Agent lease | `runs/<ws>/<agent>.lease` | while the agent runs, the agent inheriting it from `ws run`; shared while profiles' runs share the replica; for a subagent's claim, no lock, only the claiming run's identity, held while that run's own lease is | its copies aren't removed, and no other run or claim takes the replica, while it works |
 | Profile lease | `runs/<ws>/<agent>/<profile>.lease` | while that profile runs in a replica profiles share | the same profile never runs twice in one replica |
 | Manifest | `locks/manifest-<digest>.lock` | one manifest write | the shared manifest, written by several machines' runs |
 | Operation log | `events.jsonl.lock` | one append or trim | no line lost to a concurrent trim |
@@ -446,6 +451,7 @@ The ones that shape the code most:
 | `internal/setup` | `gitstead setup`'s logic: detecting what the machine has, proposing answers, rendering them into config, checking it, and the shell's startup-file line. |
 | `internal/repourl` | Parsing remote URLs into host/owner/name keys. |
 | `internal/pathtemplate`, `internal/pathutil`, `internal/shellutil`, `internal/ctxutil`, `internal/procutil` | Path templates; deletion guards, renames that never replace, moves across filesystems and durable writes; shell quoting; optional deadlines; commands that never prompt and die with their context. |
+| `internal/proclist` | Which processes work in a folder or hold a file open, from `/proc` on Linux and `lsof` on macOS: what keeps a folder from being deleted under them, and what still holds a lease whose run is gone. |
 | `internal/gitenv` | Dropping the variables that tie git to the caller's repository (`GIT_DIR` and the rest), before anything is started. |
 | `internal/scheduler` | launchd, systemd and cron installation. |
 | `internal/oplog`, `internal/logfile`, `internal/notify` | The operation log; rotating the plain-text logs, `log.file` and the scheduled sync's output, past their bound; desktop notifications. |

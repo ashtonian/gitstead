@@ -385,7 +385,7 @@ type WSRemoveCmd struct {
 	Force   bool          `help:"Discard copies' unique work instead of archiving it."`
 	Offsite bool          `help:"Push each copy's WIP and unpushed commits offsite (remote_sync) before deleting it; a copy that can't be pushed is kept."`
 	Stop    bool          `help:"Stop running agents first, instead of keeping their copies."`
-	Timeout time.Duration `help:"With --stop, how long to wait for each run to end." default:"30s"`
+	Timeout time.Duration `help:"With --stop, how long to wait for each run to end, and then for what it started to leave the replica." default:"30s"`
 }
 
 func (c *WSRemoveCmd) Run(ctx *Context) error {

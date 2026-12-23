@@ -27,7 +27,7 @@ type WSRetireCmd struct {
 	Agents  []string      `arg:"" optional:"" help:"Agents to retire."`
 	All     bool          `help:"Retire every agent of the workspace."`
 	Stop    bool          `help:"Stop running agents first, instead of keeping their copies."`
-	Timeout time.Duration `help:"With --stop, how long to wait for each run to end." default:"30s"`
+	Timeout time.Duration `help:"With --stop, how long to wait for each run to end, and then for what it started to leave the replica." default:"30s"`
 	Force   bool          `help:"Discard the copies' unique work instead of archiving it."`
 	Yes     bool          `help:"Skip confirmation."`
 }
@@ -143,7 +143,7 @@ func (c *WSRetireCmd) Run(ctx *Context) error {
 	if spec.Shared() {
 		if c.Stop {
 			for _, a := range names {
-				_, err = agentsStop(st.Dir(), c.Name, a, c.Timeout)
+				_, err = agentsStop(ctx.GoCtx(), st.Dir(), c.Name, a, c.Timeout)
 				if err != nil {
 					return err
 				}
@@ -499,8 +499,8 @@ func lastURL(text string) string {
 }
 
 // agentsStop ends the agent's runs, if it is running.
-func agentsStop(stateDir, workspace, agent string, timeout time.Duration) (bool, error) {
-	ended, err := agents.StopAll(agents.LeasePath(stateDir, workspace, agent), timeout, false)
+func agentsStop(ctx context.Context, stateDir, workspace, agent string, timeout time.Duration) (bool, error) {
+	ended, err := agents.StopAll(ctx, agents.LeasePath(stateDir, workspace, agent), timeout, false)
 	if err == nil && !ended {
 		err = fmt.Errorf("%s/%s is still running after %s; gitstead ws stop --kill ends it", workspace, agent, timeout)
 	}

@@ -2359,8 +2359,12 @@ make room (see [Claims](#claims)).
 1. Check the agent's copies and print any issue (`--no-check` skips it).
 2. Take the lease `<state dir>/runs/<workspace>/<agent>.lease`: an exclusive
    non-blocking flock, holding a JSON record of the run (pid, profile, command,
-   launcher, terminal session). Held by another run, refuse. The kernel drops
-   the lock when the holder exits, so a held lease always means a live run.
+   launcher, terminal session). Held by another run, refuse. The agent the
+   run starts inherits the lease's descriptors (`Lease.Files`, as the
+   command's extra files), and the kernel drops the lock only when every
+   process holding them has exited: a held lease always means a live run or
+   a live agent. A run killed outright therefore leaves its agent holding the
+   replica (`Holder.RunGone`: the recorded pid is gone, the lock still held).
    Under `runs_per_replica: one_per_profile` (`Spec.ProfilesShare`,
    `workspace.TakeRun`) a named agent's run takes instead a shared flock on
    that lease and an exclusive one on its profile's,
@@ -2390,7 +2394,9 @@ make room (see [Claims](#claims)).
    on SIGTERM or SIGHUP hangs up: SIGHUP to the terminal's foreground group
    (the agent's job) and to the shell, which doesn't pass it on itself.
 5. Record the end and exit status (128+n for signal n), release the lease --
-   which ends the claims the run took for subagents -- and exec an
+   an explicit unlock, since something the agent started may still have the
+   descriptors open, which ends the claims the run took for subagents -- and
+   exec an
    interactive shell in the replica, with the same environment (`--no-shell`
    exits instead). A replica made past `agents` stays for a resume in place
    and the next claim; `ws release` and `ws prune` remove it.
@@ -2655,7 +2661,17 @@ in a workspace through `ws run`.
 `--timeout` for the lease to be released; with `--kill`, it then SIGKILLs the
 holder and every descendant (from `ps`). It records `stop_requested`, so the
 agent shows as `stopping` meanwhile. A copy is never removed while its agent
-holds the lease, and a removed replica's lease file is deleted.
+holds the lease, and a removed replica's lease file is deleted. Before it
+signals, `agent.Stop` checks that the recorded pid still has the lease file
+open (`proclist.HoldingOpen`): when it doesn't, the run is gone and the pid
+may be another process's by now, so it signals nothing and fails with
+`ErrRunGone`, naming the processes that hold the lease.
+
+Processes are listed without cgo (`internal/proclist`): from `/proc` on
+Linux, from `lsof` on macOS, a quarter to half a second a call there, so
+only removal and stopping ask, never a claim. `WorkingIn` gives the
+processes whose working directory is a folder or below it, leaving out the
+asking process and its ancestors; `HoldingOpen`, those with a file open.
 
 `ws stop` refuses a claim (`ErrClaimed`) rather than signal the parent's pid,
 and stopping every agent of a workspace passes over claims, which end with
@@ -2784,14 +2800,22 @@ recorded as the copy's `pr`.
 1. Take the agent's lease (`gitstead retire` as its holder), so no `ws run`
    starts. Held by a run: with `--stop`, `agent.Stop` it and take the lease;
    otherwise keep every copy.
-2. Per copy, `RemoveCopy`: `gitops.InspectUniqueWork` (working tree, index,
+2. Keep every copy while a process is working in the replica's folder
+   (`gitops.CheckUnoccupied`, `ErrOccupied` naming each): deleting it would
+   pull the folder from under a shell or a server no lease speaks for. After
+   a stop, wait up to `--timeout` again for what the run started to go.
+   `gitops.RemoveClone` and `RemoveWorktree` ask the same of each folder
+   they delete, tracked repos' included, and a failure to list processes
+   counts as occupied. A claim reclaiming an idle replica asks before it
+   marks the replica retiring (`workspace.Occupied`), and leaves it unmarked.
+3. Per copy, `RemoveCopy`: `gitops.InspectUniqueWork` (working tree, index,
    untracked files, stashes, unpushed commits, detached commits, an
    operation in progress, and each checked-out submodule from `git submodule
    status --recursive`); if anything would be lost, archive it (a verified
    bundle, one per submodule with work, the clone's `lfs/objects` hardlinked
    or copied to `<id>.lfs`, and `<id>.json` describing it all); then `git
    worktree remove` or delete the clone. Any failure keeps the copy.
-3. Return a tombstone per copy removed and a catalog entry per archive; the
+4. Return a tombstone per copy removed and a catalog entry per archive; the
    caller drops the copies and records both (`State.Bury`, keeping the newest
    500 tombstones), then removes empty directories and the lease files of
    replicas that are gone.

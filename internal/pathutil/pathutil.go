@@ -51,13 +51,12 @@ func SafeRemoveAll(path string) error {
 		return err
 	}
 	// WalkDir doesn't follow symlinks, so nothing outside the tree changes.
-	makeWritable := func(p string, d fs.DirEntry, walkErr error) error {
-		if walkErr == nil && d.IsDir() {
+	_ = filepath.WalkDir(abs, func(p string, d fs.DirEntry, err error) error {
+		if err == nil && d.IsDir() {
 			_ = os.Chmod(p, 0o700) // what still can't go, RemoveAll reports
 		}
 		return nil
-	}
-	_ = filepath.WalkDir(abs, makeWritable)
+	})
 	err = os.RemoveAll(abs)
 	return err
 }

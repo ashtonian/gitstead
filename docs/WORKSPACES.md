@@ -85,15 +85,31 @@ status is recorded and a shell is left in the replica (`--no-shell` to exit
 too).
 
 While it runs, the agent holds a *lease*: a lock on
-`<state dir>/runs/<workspace>/<agent>.lease` that the system releases when the
-run ends, however it ends. A second `ws run` of the same agent is refused --
+`<state dir>/runs/<workspace>/<agent>.lease` that `ws run` takes and hands to
+the agent it starts, and releases when the agent exits. If `ws run` itself is
+killed -- its terminal's process ended, the machine short of memory -- the
+lease stays with the agent, and with whatever the agent started that is still
+running, until the last of them exits: a replica is never free while its
+agent still works in it. A second `ws run` of the same agent is refused --
 of the same profile, where profiles share replicas (see
 [below](#several-profiles-in-one-replica)) -- and no command removes a copy
 whose agent holds its lease, or that is claimed for a subagent (`ws rm
 --delete`, `ws prune`, `remove-copy` on apply). `gitstead ws stop <workspace>
 [agent]` ends runs the way closing their terminal would -- SIGHUP to the agent
 and its shell -- waiting up to `--timeout` (30s); `--kill` then kills what is
-left. `--profile` ends only that profile's runs.
+left. `--profile` ends only that profile's runs. When a run's own process is
+gone and what it started still holds the replica, `ws stop` signals nothing:
+it fails, naming those processes, and the replica is free once they have
+ended.
+
+Nor is a copy removed while any process is working in it, lease or not: a
+shell left open in a replica, a server an agent started and left behind. The
+copy is kept and the processes are named (`a process is working in it: zsh
+(pid 4127)`); once they have exited or changed folder, the same command
+removes it. The command asking, and the shells it was started from, don't
+count, so `ws retire` typed inside a replica still retires it. A claim that
+would reclaim an idle replica leaves one a process is working in, says so,
+and takes the next.
 
 `ws status` shows each agent's state: `ready` (copies made, never run),
 `running` (and since when it has been waiting for you, if it is), `claimed`
@@ -234,6 +250,8 @@ records can't be checked out, the claim fails instead of trying the others.
 A run's lease covers what runs under it. A shell or an agent working in a
 replica outside `ws run` -- the shell a run leaves behind included -- holds
 none, so once the replica is vacant a claim may start it afresh under it.
+Its folder is never deleted from under it, though (see
+[Running agents](#running-agents)).
 
 A running agent claims a replica for a subagent with `gitstead ws claim`. It
 finds the agent from the environment `ws run` sets, else from the replica it
@@ -436,7 +454,9 @@ When an agent is done, `gitstead ws retire <workspace> <agent...>` (or
 `--all`) removes its copies without losing anything:
 
 1. It takes the agent's lease, so no run starts meanwhile; a running agent is
-   kept unless `--stop` ends its run first.
+   kept unless `--stop` ends its run first. A replica a process is still
+   working in is kept too, with the process named; after `--stop` ended a
+   run, what the run started has `--timeout` again to leave the replica.
 2. Each copy is inspected afresh -- changed and untracked files, stashes,
    unpushed commits, a detached HEAD, an unfinished rebase or merge, and
    the same inside each submodule -- and what would be lost is written to a

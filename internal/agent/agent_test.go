@@ -118,7 +118,7 @@ func TestHelperRun(t *testing.T) {
 		signal.Ignore(syscall.SIGTERM)
 		time.Sleep(time.Minute)
 	}
-	_, _ = Run(RunOptions{Dir: os.TempDir(), Command: "exec sleep 60", Shell: "/bin/sh"})
+	_, _ = Run(RunOptions{Dir: os.TempDir(), Command: "exec sleep 60", Shell: "/bin/sh", Lease: l})
 	os.Exit(0)
 }
 
@@ -150,11 +150,11 @@ func startHelper(t *testing.T, path string, stubborn bool) *exec.Cmd {
 func TestStop(t *testing.T) {
 	path := LeasePath(t.TempDir(), "app", "agent-1")
 	startHelper(t, path, false)
-	ended, err := Stop(path, 10*time.Second, false)
+	ended, err := Stop(context.Background(), path, 10*time.Second, false)
 	if err != nil || !ended {
 		t.Fatalf("Stop = %v, %v", ended, err)
 	}
-	ended, err = Stop(path, time.Second, false)
+	ended, err = Stop(context.Background(), path, time.Second, false)
 	if !ended || err != nil {
 		t.Errorf("stopping what isn't running = %v, %v", ended, err)
 	}
@@ -163,11 +163,11 @@ func TestStop(t *testing.T) {
 func TestStop_KillsWhatWontEnd(t *testing.T) {
 	path := LeasePath(t.TempDir(), "app", "agent-1")
 	startHelper(t, path, true)
-	ended, err := Stop(path, 300*time.Millisecond, false)
+	ended, err := Stop(context.Background(), path, 300*time.Millisecond, false)
 	if ended || err != nil {
 		t.Fatalf("without --kill, Stop = %v, %v; want it still running", ended, err)
 	}
-	ended, err = Stop(path, 300*time.Millisecond, true)
+	ended, err = Stop(context.Background(), path, 300*time.Millisecond, true)
 	if !ended || err != nil {
 		t.Fatalf("with --kill, Stop = %v, %v", ended, err)
 	}
@@ -232,7 +232,7 @@ func TestClaim(t *testing.T) {
 	if !errors.Is(err, ErrClaimed) {
 		t.Errorf("a second claim = %v, want ErrClaimed", err)
 	}
-	ended, err := Stop(claimPath, time.Second, true)
+	ended, err := Stop(context.Background(), claimPath, time.Second, true)
 	if ended || !errors.Is(err, ErrClaimed) {
 		t.Errorf("Stop on a claim = %v, %v; it must refuse rather than signal the parent", ended, err)
 	}
