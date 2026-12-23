@@ -34,8 +34,10 @@ func restoreBackup(ctx *Context, localPath, label string, b gitops.BackupInfo, i
 		switch {
 		case into != "":
 			into = config.ExpandHome(into)
-			if err := gitops.RestoreBackupInto(ctx.GoCtx(), localPath, b, into); err != nil {
-				return fmt.Errorf("restoring backup %s of %s into %s: %w", b.ID, label, into, err)
+			err := gitops.RestoreBackupInto(ctx.GoCtx(), localPath, b, into)
+			if err != nil {
+				err = fmt.Errorf("restoring backup %s of %s into %s: %w", b.ID, label, into, err)
+				return err
 			}
 			doc.Into = into
 			fmt.Printf("Restored backup %s of %s into %s.\n", b.ID, label, into)
@@ -43,14 +45,18 @@ func restoreBackup(ctx *Context, localPath, label string, b gitops.BackupInfo, i
 			if !force {
 				rs, err := gitops.GetStatus(ctx.GoCtx(), localPath)
 				if err != nil {
-					return fmt.Errorf("reading status of %s: %w", label, err)
+					err = fmt.Errorf("reading status of %s: %w", label, err)
+					return err
 				}
 				if rs.StatusString() != "clean" {
-					return fmt.Errorf("%s has uncommitted changes; commit or stash them, use --into, or pass --force", label)
+					err = fmt.Errorf("%s has uncommitted changes; commit or stash them, use --into, or pass --force", label)
+					return err
 				}
 			}
-			if err := gitops.ApplyBackup(ctx.GoCtx(), localPath, b); err != nil {
-				return fmt.Errorf("applying backup %s onto %s: %w", b.ID, label, err)
+			err := gitops.ApplyBackup(ctx.GoCtx(), localPath, b)
+			if err != nil {
+				err = fmt.Errorf("applying backup %s onto %s: %w", b.ID, label, err)
+				return err
 			}
 			doc.Applied = true
 			fmt.Printf("Applied backup %s onto %s.\n", b.ID, label)
@@ -77,18 +83,21 @@ func (c *RestoreCmd) Run(ctx *Context) error {
 	if err != nil {
 		return err
 	}
-	b, err := gitops.FindBackup(ctx.GoCtx(), repo.LocalPath, cfg.ResolveForRepo(key).Backup.PatchDir, c.ID)
+	patchDir := cfg.ResolveForRepo(key).Backup.PatchDir
+	b, err := gitops.FindBackup(ctx.GoCtx(), repo.LocalPath, patchDir, c.ID)
 	if err != nil {
 		return err
 	}
 	doc, err := restoreBackup(ctx, repo.LocalPath, key, b, c.Into, c.Apply, c.Force)
-	return ctx.finish(doc, err)
+	err = ctx.finish(doc, err)
+	return err
 }
 
 // resolveOneRepo finds the single tracked repo matching ref (exact key or glob).
 func resolveOneRepo(st *state.State, ref string) (string, *state.RepoState, error) {
-	if r, ok := st.Repos[ref]; ok {
-		return ref, r, nil
+	exact, tracked := st.Repos[ref]
+	if tracked {
+		return ref, exact, nil
 	}
 	var matches []string
 	for key := range st.Repos {
@@ -98,11 +107,15 @@ func resolveOneRepo(st *state.State, ref string) (string, *state.RepoState, erro
 	}
 	switch len(matches) {
 	case 0:
-		return "", nil, fmt.Errorf("no tracked repo matches %q", ref)
+		err := fmt.Errorf("no tracked repo matches %q", ref)
+		return "", nil, err
 	case 1:
-		return matches[0], st.Repos[matches[0]], nil
+		key := matches[0]
+		return key, st.Repos[key], nil
 	default:
 		sort.Strings(matches)
-		return "", nil, fmt.Errorf("%q matches %d repos; be more specific: %s", ref, len(matches), strings.Join(matches, ", "))
+		listed := strings.Join(matches, ", ")
+		err := fmt.Errorf("%q matches %d repos; be more specific: %s", ref, len(matches), listed)
+		return "", nil, err
 	}
 }
