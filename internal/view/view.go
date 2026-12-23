@@ -73,7 +73,10 @@ type CopyRow struct {
 	Behind     int           `json:"behind"`
 	LastBackup time.Time     `json:"last_backup,omitzero"`
 	PR         string        `json:"pr,omitempty"`
-	Issues     []string      `json:"issues,omitempty"`
+	// Issues are what a person should look at; Notes how the copy differs
+	// from one just set up and brought up to date (workspace.CopyHealth).
+	Issues []string `json:"issues,omitempty"`
+	Notes  []string `json:"notes,omitempty"`
 }
 
 // Options shape a collection.
@@ -168,7 +171,7 @@ func copyRow(ctx context.Context, st *state.State, spec *workspace.Spec, l works
 	h := hs[0]
 	row := CopyRow{
 		Workspace: spec.Name, Agent: l.Agent, Label: l.Label(spec), Path: l.Path, Repo: l.Repo,
-		Branch: h.Branch, State: h.State(), Ahead: h.Ahead, Behind: h.Behind, Issues: h.Issues,
+		Branch: h.Branch, State: h.State(), Ahead: h.Ahead, Behind: h.Behind, Issues: h.Issues, Notes: h.Notes,
 	}
 	runs := held[spec.Name+"/"+l.Agent]
 	ws := st.Workspaces[spec.Name]

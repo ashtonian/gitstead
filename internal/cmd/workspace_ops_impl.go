@@ -54,13 +54,19 @@ func (c *WSStatusCmd) Run(ctx *Context) error {
 	for _, h := range hs {
 		fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%d/%d\t%s\n",
 			shortLabel(spec, h.Located), dashIfEmpty(h.Branch), h.State(), dashIfEmpty(h.Upstream),
-			h.Ahead, h.Behind, strings.Join(h.Issues, "; "))
+			h.Ahead, h.Behind, strings.Join(h.Remarks(), "; "))
 	}
 	tw.Flush()
-	if workspace.OK(hs) {
-		fmt.Printf("\n%s: %d %s, all up to date\n", c.Name, len(hs), plural(len(hs), "copy", "copies"))
-	} else {
-		fmt.Printf("\n%s: %d of %d copies need attention\n", c.Name, workspace.Flagged(hs), len(hs))
+	copies := plural(len(hs), "copy", "copies")
+	flagged := workspace.Flagged(hs)
+	switch {
+	case flagged > 0:
+		fmt.Printf("\n%s: %d of %d copies need attention\n", c.Name, flagged, len(hs))
+	case workspace.OK(hs):
+		fmt.Printf("\n%s: %d %s, all up to date\n", c.Name, len(hs), copies)
+	default:
+		// Work in a copy puts it on its own branch, or behind: nothing to act on.
+		fmt.Printf("\n%s: %d %s, none needs attention\n", c.Name, len(hs), copies)
 	}
 	return nil
 }
@@ -110,7 +116,7 @@ func (c *WSOverviewCmd) Run(ctx *Context) error {
 	for _, r := range rows {
 		s := r.h.State()
 		counts[s]++
-		fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%d/%d\t%s\n", r.h.Label(r.spec), dashIfEmpty(r.runs[r.h.Agent].state), dashIfEmpty(r.h.Branch), s, r.h.Ahead, r.h.Behind, strings.Join(r.h.Issues, "; "))
+		fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%d/%d\t%s\n", r.h.Label(r.spec), dashIfEmpty(r.runs[r.h.Agent].state), dashIfEmpty(r.h.Branch), s, r.h.Ahead, r.h.Behind, strings.Join(r.h.Remarks(), "; "))
 	}
 	tw.Flush()
 	var parts []string
@@ -139,24 +145,25 @@ func (c *WSCheckCmd) Run(ctx *Context) error {
 		return err
 	}
 	hs := workspace.Health(ctx.GoCtx(), spec, targets)
-	flagged := workspace.Flagged(hs)
-	needAttention := problems(flagged, "%s: %d copies need attention", c.Name, flagged)
+	remarked := workspace.Remarked(hs)
+	failed := problems(remarked, "%s: %d of %d copies are not set up and up to date", c.Name, remarked, len(hs))
 	if ctx.JSON {
 		views := healthViews(spec, hs)
-		err = ctx.finish(views, needAttention)
+		err = ctx.finish(views, failed)
 		return err
 	}
 	for _, h := range hs {
-		if len(h.Issues) == 0 {
+		remarks := h.Remarks()
+		if len(remarks) == 0 {
 			if !ctx.Quiet {
 				fmt.Printf("  ok    %s (%s)\n", shortLabel(spec, h.Located), dashIfEmpty(h.Branch))
 			}
 			continue
 		}
-		fmt.Printf("  FLAG  %s: %s\n", shortLabel(spec, h.Located), strings.Join(h.Issues, "; "))
+		fmt.Printf("  FLAG  %s: %s\n", shortLabel(spec, h.Located), strings.Join(remarks, "; "))
 	}
-	if !workspace.OK(hs) {
-		return needAttention
+	if failed != nil {
+		return failed
 	}
 	if !ctx.Quiet {
 		fmt.Printf("%s: all %d copies up to date\n", c.Name, len(hs))
@@ -738,7 +745,10 @@ type copyStatusJSON struct {
 	Upstream  string    `json:"upstream,omitempty"`
 	Ahead     int       `json:"ahead"`
 	Behind    int       `json:"behind"`
-	Issues    []string  `json:"issues,omitempty"`
+	// Issues are what a person should look at; Notes how the copy differs
+	// from one just set up and brought up to date (workspace.CopyHealth).
+	Issues []string `json:"issues,omitempty"`
+	Notes  []string `json:"notes,omitempty"`
 }
 
 // agentRun is an agent's lifecycle state and its runs.
@@ -984,7 +994,7 @@ func healthView(spec *workspace.Spec, h workspace.CopyHealth) copyStatusJSON {
 	view := copyStatusJSON{
 		Workspace: spec.Name, Agent: h.Agent, Repo: h.Repo, Path: h.Path, Branch: h.Branch,
 		State: h.State(), Present: h.Present, Dirty: h.Dirty, Untracked: h.Untracked, Locked: h.Locked,
-		Stuck: h.Stuck, Upstream: h.Upstream, Ahead: h.Ahead, Behind: h.Behind, Issues: h.Issues,
+		Stuck: h.Stuck, Upstream: h.Upstream, Ahead: h.Ahead, Behind: h.Behind, Issues: h.Issues, Notes: h.Notes,
 	}
 	return view
 }

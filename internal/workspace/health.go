@@ -3,6 +3,7 @@ package workspace
 import (
 	"context"
 	"fmt"
+	"slices"
 
 	"golang.org/x/sync/errgroup"
 
@@ -39,7 +40,19 @@ type CopyHealth struct {
 	Upstream  string
 	Ahead     int
 	Behind    int
-	Issues    []string // what a person should look at
+	// Issues are what a person should look at: a copy missing, a git lock,
+	// a rebase, merge or cherry-pick under way, something unreadable.
+	Issues []string
+	// Notes are how the copy differs from one just set up and brought up
+	// to date, as work in it makes it: on another branch than its agent's,
+	// behind what it is compared with.
+	Notes []string
+}
+
+// Remarks are everything said of the copy: its issues, then its notes.
+func (h CopyHealth) Remarks() []string {
+	remarks := slices.Concat(h.Issues, h.Notes)
+	return remarks
 }
 
 // State is the copy's state in a word: missing, rebase, merge, cherry-pick,
@@ -59,17 +72,30 @@ func (h CopyHealth) State() string {
 	}
 }
 
-// OK reports whether every copy is set up and up to date.
+// OK reports whether every copy is set up and up to date: nothing is
+// remarked of any.
 func OK(hs []CopyHealth) bool {
-	ok := Flagged(hs) == 0
+	ok := Remarked(hs) == 0
 	return ok
 }
 
-// Flagged counts the copies with issues.
+// Flagged counts the copies with issues: those a person should look at.
 func Flagged(hs []CopyHealth) int {
 	n := 0
 	for _, h := range hs {
 		if len(h.Issues) > 0 {
+			n++
+		}
+	}
+	return n
+}
+
+// Remarked counts the copies with an issue or a note: those not as they
+// were set up, or not up to date.
+func Remarked(hs []CopyHealth) int {
+	n := 0
+	for _, h := range hs {
+		if len(h.Issues) > 0 || len(h.Notes) > 0 {
 			n++
 		}
 	}
@@ -137,7 +163,7 @@ func copyHealth(ctx context.Context, spec *Spec, t Located) CopyHealth {
 		h.Issues = append(h.Issues, h.Stuck+" in progress")
 	}
 	if t.Branch != "" && rs.CurrentBranch != t.Branch {
-		h.Issues = append(h.Issues, fmt.Sprintf("on branch %q, expected %q", rs.CurrentBranch, t.Branch))
+		h.Notes = append(h.Notes, fmt.Sprintf("on branch %q, not %q", rs.CurrentBranch, t.Branch))
 	}
 
 	b := spec.baselineOf(ctx, t, rs.Upstream)
@@ -154,7 +180,7 @@ func copyHealth(ctx context.Context, spec *Spec, t Located) CopyHealth {
 	case err != nil:
 		h.Issues = append(h.Issues, fmt.Sprintf("can't compare with %s: %v", b.Ref, err))
 	case behind > 0:
-		h.Issues = append(h.Issues, fmt.Sprintf("behind %s by %d", b.Ref, behind))
+		h.Notes = append(h.Notes, fmt.Sprintf("behind %s by %d", b.Ref, behind))
 	}
 	h.Ahead, h.Behind = ahead, behind
 	return h

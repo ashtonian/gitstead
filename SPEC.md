@@ -2333,6 +2333,15 @@ and untracked work is reported but isn't a failure: agents are expected to
 have WIP. `workspace.Spec.Baseline` is this comparison for `ws status`,
 `ws check`, `ws overview` and `ws pull` alike.
 
+`workspace.CopyHealth` keeps two lists. `Issues` are what a person should
+look at: a missing copy, a git lock, a rebase, merge or cherry-pick under
+way, a status that can't be read, a base that doesn't resolve. `Notes` are
+how a copy differs from one just set up and brought up to date, as work in
+it makes it: on another branch than its agent's, or behind what it is
+compared with. `ws status` counts the copies with issues as needing
+attention and shows both; `ws check` fails on either (`workspace.Remarked`).
+`--json` carries them as `issues` and `notes`.
+
 A copy is read with one `git status --porcelain=v2 --branch
 --untracked-files=normal --no-renames` (`gitops.GetStatus`): its branch, what
 is staged, changed and untracked, and its upstream with the commits ahead of

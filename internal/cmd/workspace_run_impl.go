@@ -105,8 +105,9 @@ func (c *WSRunCmd) run(ctx *Context) error {
 	if !c.NoCheck && ws.Isolation != config.IsolationShared {
 		spec := workspace.FromState(cfg, st, ws)
 		for _, h := range workspace.Health(ctx.GoCtx(), spec, workspace.OfAgent(spec.Targets(), c.Agent)) {
-			if len(h.Issues) > 0 {
-				fmt.Printf("gitstead: %s: %s\n", h.Label(spec), strings.Join(h.Issues, "; "))
+			remarks := h.Remarks()
+			if len(remarks) > 0 {
+				fmt.Printf("gitstead: %s: %s\n", h.Label(spec), strings.Join(remarks, "; "))
 			}
 		}
 	}

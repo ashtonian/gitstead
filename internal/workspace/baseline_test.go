@@ -4,6 +4,7 @@ import (
 	"context"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -95,7 +96,7 @@ func TestUpdateToBase(t *testing.T) {
 			}
 			head := f.pushUpstream(t, "second")
 			h := f.health(t)
-			if !strings.Contains(strings.Join(h.Issues, ";"), "behind origin/HEAD by 1") {
+			if !slices.Contains(h.Notes, "behind origin/HEAD by 1") {
 				t.Fatalf("before: %+v", h)
 			}
 
@@ -108,7 +109,7 @@ func TestUpdateToBase(t *testing.T) {
 				t.Errorf("HEAD = %s, want %s", got, head)
 			}
 			h = f.health(t)
-			if len(h.Issues) != 0 || h.Behind != 0 {
+			if len(h.Remarks()) != 0 || h.Behind != 0 {
 				t.Errorf("after: %+v", h)
 			}
 			out, skipped, err = workspace.UpdateToBase(ctx, f.copy.Path, b.Ref, false)
@@ -134,7 +135,7 @@ func TestUpdateToBase(t *testing.T) {
 				t.Fatalf("rebase: %q, %v, %v", out, skipped, err)
 			}
 			h = f.health(t)
-			if len(h.Issues) != 0 || h.Ahead != 1 || h.Behind != 0 {
+			if len(h.Remarks()) != 0 || h.Ahead != 1 || h.Behind != 0 {
 				t.Errorf("after the rebase: %+v", h)
 			}
 		})

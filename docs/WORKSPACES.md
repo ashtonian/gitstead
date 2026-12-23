@@ -123,6 +123,16 @@ of each profile, each `running` or not, with its status probe's
 still holds the replica is shown as that (`run_gone` under `--json`);
 `ws stop` names what holds it.
 
+Each copy's row notes what is unusual about it, and the last line counts the
+copies that need someone: one missing, holding a git lock, in the middle of a
+rebase, merge or cherry-pick, or that can't be read or compared. A copy on
+another branch than its agent's, or behind what it is compared with, is noted
+and not counted: that is what work in a copy looks like, and `ws pull` brings
+it up to date when you want it to be. Under `--json` the first are a copy's
+`issues` and the second its `notes`, in `ws overview` and `top` too.
+`ws check` asks the stricter question, whether every copy is as it was set up
+and up to date, and fails on either.
+
 With `--idle`, `ws status` also says what the replica of each agent no run
 or claim is in is to a claim: `free`, or holding work, with when it last
 showed work and when a claim that finds none free may reclaim it (after

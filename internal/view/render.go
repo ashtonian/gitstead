@@ -72,6 +72,7 @@ func Render(s Snapshot, o RenderOptions) string {
 				notes = append(notes, c.WaitingFor)
 			}
 			notes = append(notes, c.Issues...)
+			notes = append(notes, c.Notes...)
 			if c.PR != "" {
 				notes = append(notes, c.PR)
 			}

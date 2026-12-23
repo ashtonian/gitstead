@@ -4,6 +4,7 @@ import (
 	"context"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -53,18 +54,23 @@ func TestHealth(t *testing.T) {
 	mustGit(t, work, "push", "-q", "origin", "HEAD:main")
 	mustGit(t, source, "fetch", "-q", "origin")
 	hs = health()
-	if hs[0].Behind != 1 || !strings.Contains(strings.Join(hs[0].Issues, ";"), "behind origin/HEAD by 1") {
-		t.Errorf("a copy behind its base: %+v", hs[0])
+	if hs[0].Behind != 1 || len(hs[0].Issues) != 0 || !slices.Equal(hs[0].Notes, []string{"behind origin/HEAD by 1"}) {
+		t.Errorf("a copy behind its base, which is noted and nobody's to look at: %+v", hs[0])
 	}
 
 	mustGit(t, copyPath, "checkout", "-q", "-b", "elsewhere")
 	hs = health()
-	if !strings.Contains(strings.Join(hs[0].Issues, ";"), `on branch "elsewhere"`) {
-		t.Errorf("a copy on another branch: %+v", hs[0])
+	if len(hs[0].Issues) != 0 || !slices.Contains(hs[0].Notes, `on branch "elsewhere", not "agents/ws/agent-1"`) {
+		t.Errorf("a copy on another branch, which is noted and nobody's to look at: %+v", hs[0])
 	}
 	hs = health()
 	if workspace.OK(hs) {
-		t.Error("OK with flagged copies")
+		t.Error("OK with a copy missing and another behind")
+	}
+	flagged := workspace.Flagged(hs)
+	remarked := workspace.Remarked(hs)
+	if flagged != 1 || remarked != 2 {
+		t.Errorf("%d flagged and %d remarked, want the missing copy flagged and both remarked", flagged, remarked)
 	}
 }
 
@@ -94,7 +100,7 @@ func TestHealth_ComparesWithWhatItWasBranchedFrom(t *testing.T) {
 	mustGit(t, work, "push", "-q", "origin", "HEAD:main")
 	mustGit(t, source, "fetch", "-q", "origin")
 	hs := workspace.Health(ctx, spec, spec.Targets())
-	if hs[0].Behind != 1 || !strings.Contains(strings.Join(hs[0].Issues, ";"), "behind origin/main by 1") {
+	if hs[0].Behind != 1 || !slices.Contains(hs[0].Notes, "behind origin/main by 1") {
 		t.Errorf("compared with the source's upstream: %+v", hs[0])
 	}
 

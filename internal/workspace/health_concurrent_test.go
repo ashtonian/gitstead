@@ -95,7 +95,7 @@ func TestHealth_CountsAgainstTheUpstream(t *testing.T) {
 	if h.Upstream != "origin/feature" || h.Ahead != 2 || h.Behind != 1 {
 		t.Errorf("upstream %q ahead %d behind %d, want origin/feature ahead 2 behind 1", h.Upstream, h.Ahead, h.Behind)
 	}
-	if len(h.Issues) != 1 || h.Issues[0] != "behind origin/feature by 1" {
-		t.Errorf("issues %q, want the one saying it is behind origin/feature by 1", h.Issues)
+	if len(h.Notes) != 1 || h.Notes[0] != "behind origin/feature by 1" {
+		t.Errorf("notes %q, want the one saying it is behind origin/feature by 1", h.Notes)
 	}
 }
