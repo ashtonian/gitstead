@@ -60,7 +60,9 @@ cover every group's workspaces; `fleet ls --json` lists the groups (`name`,
 `workspaces`, `agent`, `launcher`, `opened`) under `groups` in place of the
 fleet's `launcher`. Two groups that open one workspace in Muxy share its
 project, and `prune_projects` keeps a project any fleet or group still
-records; under `open: state` only the first fills its tabs, since that mode
+records. A sync forgets the record of a fleet or group that has left config,
+and of a workspace `ws open` opened that is gone, so neither holds a project
+after it; under `open: state` only the first fills its tabs, since that mode
 adds tabs only to a project with none, so such a fleet wants
 `launchers.muxy.open: sessions` or `layout`. `workspaces`, `agent` and `launcher` beside
 `groups` are an error: the fleet is one group or several.

@@ -1375,6 +1375,9 @@ workspaces:
             exit_code: 0
 
 # What each fleet's last open left: the launcher, and the Muxy projects made.
+# One per fleet, per group of a fleet of several (<fleet>-<group>) and per
+# workspace `ws open` opened; a sync drops those of fleets and groups config
+# no longer has and of workspaces that are gone.
 fleets:
   daily: {name: daily, launcher: muxy, opened: 2026-10-12T15:00:00Z, muxy_projects: {app: "8f2c..."}}
 
