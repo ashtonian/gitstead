@@ -2,7 +2,6 @@ package gitops
 
 import (
 	"context"
-	"errors"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -20,6 +19,9 @@ type RepoStatus struct {
 	InRebase      bool
 	InMerge       bool
 	InCherryPick  bool
+	// Unborn is a branch with no commit yet, as in a repository nobody has
+	// committed to.
+	Unborn bool
 	// Upstream is the branch's upstream, such as "origin/main", when it has
 	// one whose ref exists. Ahead counts the commits HEAD has that it lacks,
 	// Behind the reverse.
@@ -27,9 +29,6 @@ type RepoStatus struct {
 	Ahead    int
 	Behind   int
 }
-
-// ErrNoCommits reports a repository whose branch has no commit yet.
-var ErrNoCommits = errors.New("the repository has no commits yet")
 
 // statusArgs asks git for all of a RepoStatus at once. One status reads the
 // index once and walks the working tree once, and skips the directories
@@ -64,9 +63,6 @@ func GetStatus(ctx context.Context, repoPath string) (*RepoStatus, error) {
 		return nil, err
 	}
 	report := parseStatus(out)
-	if report.unborn {
-		return nil, ErrNoCommits
-	}
 	rs := report.RepoStatus
 	if report.submoduleUntracked && !rs.HasUnstaged {
 		// Whether files a submodule doesn't track make this repo modified
@@ -91,8 +87,6 @@ func GetStatus(ctx context.Context, repoPath string) (*RepoStatus, error) {
 // statusReport is what one git status says.
 type statusReport struct {
 	RepoStatus
-	// unborn is a branch with no commit.
-	unborn bool
 	// named is the upstream git names, whose ref may be gone; compared says
 	// git counted commits against it, which it does only for a ref that
 	// exists.
@@ -134,7 +128,7 @@ func (r *statusReport) branch(header string) {
 	name, value, _ := strings.Cut(header, " ")
 	switch name {
 	case "branch.oid":
-		r.unborn = value == "(initial)"
+		r.Unborn = value == "(initial)"
 	case "branch.head":
 		r.CurrentBranch = value
 		if value == "(detached)" {
@@ -181,13 +175,17 @@ func parseAheadBehind(counts string) (ahead, behind int) {
 	return ahead, behind
 }
 
-// StatusString returns a summary status string for state tracking.
+// StatusString is the state in a word, for tables and state tracking:
+// conflict, dirty, empty (no commit yet, and no files either) or clean.
 func (rs *RepoStatus) StatusString() string {
 	if rs.InMerge || rs.InRebase || rs.InCherryPick {
 		return "conflict"
 	}
 	if rs.HasStaged || rs.HasUnstaged || rs.HasUntracked {
 		return "dirty"
+	}
+	if rs.Unborn {
+		return "empty"
 	}
 	return "clean"
 }

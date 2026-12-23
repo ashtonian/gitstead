@@ -128,7 +128,7 @@ func (c *StatusCmd) runTable(ctx *Context, cfg *config.Config, st *state.State, 
 	tw := tabwriter.NewWriter(os.Stdout, 0, 0, 2, ' ', 0)
 	fmt.Fprintln(tw, "REPO\tSTATUS\tBRANCH\tLAST FETCH\tBACKUP\tTAGS")
 
-	var counts struct{ dirty, errors, stale, clean, total, mirrorFailing int }
+	var counts struct{ dirty, errors, stale, empty, clean, total, mirrorFailing int }
 	// Collect and sort keys
 	keys := make([]string, 0, len(st.Repos))
 	for k := range st.Repos {
@@ -149,6 +149,8 @@ func (c *StatusCmd) runTable(ctx *Context, cfg *config.Config, st *state.State, 
 			counts.errors++
 		case "stale":
 			counts.stale++
+		case "empty":
+			counts.empty++
 		default:
 			counts.clean++
 		}
@@ -189,6 +191,9 @@ func (c *StatusCmd) runTable(ctx *Context, cfg *config.Config, st *state.State, 
 	}
 	if counts.stale > 0 {
 		parts = append(parts, fmt.Sprintf("%d stale", counts.stale))
+	}
+	if counts.empty > 0 {
+		parts = append(parts, fmt.Sprintf("%d empty", counts.empty))
 	}
 	if counts.clean > 0 {
 		parts = append(parts, fmt.Sprintf("%d clean", counts.clean))

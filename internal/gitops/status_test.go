@@ -2,7 +2,6 @@ package gitops_test
 
 import (
 	"context"
-	"errors"
 	"os"
 	"path/filepath"
 	"testing"
@@ -321,14 +320,26 @@ func TestGetStatus(t *testing.T) {
 	}
 }
 
+// A repository nobody has committed to is empty, and dirty once it has files.
 func TestGetStatus_NoCommits(t *testing.T) {
 	repo := filepath.Join(t.TempDir(), "repo")
 	mustGit(t, filepath.Dir(repo), "init", "-q", "-b", "main", repo)
-	writeFile(t, filepath.Join(repo, "a.txt"), []byte("a\n"))
 
-	_, err := gitops.GetStatus(context.Background(), repo)
-	if !errors.Is(err, gitops.ErrNoCommits) {
-		t.Fatalf("got %v, want ErrNoCommits", err)
+	rs, err := gitops.GetStatus(context.Background(), repo)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !rs.Unborn || rs.CurrentBranch != "main" || rs.StatusString() != "empty" {
+		t.Errorf("got %+v (%s), want an unborn main that is empty", *rs, rs.StatusString())
+	}
+
+	writeFile(t, filepath.Join(repo, "a.txt"), []byte("a\n"))
+	rs, err = gitops.GetStatus(context.Background(), repo)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !rs.Unborn || !rs.HasUntracked || rs.StatusString() != "dirty" {
+		t.Errorf("got %+v (%s), want an unborn main that is dirty", *rs, rs.StatusString())
 	}
 }
 

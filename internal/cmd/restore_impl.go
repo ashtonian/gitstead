@@ -48,7 +48,8 @@ func restoreBackup(ctx *Context, localPath, label string, b gitops.BackupInfo, i
 					err = fmt.Errorf("reading status of %s: %w", label, err)
 					return err
 				}
-				if rs.StatusString() != "clean" {
+				state := rs.StatusString()
+				if state == "dirty" || state == "conflict" {
 					err = fmt.Errorf("%s has uncommitted changes; commit or stash them, use --into, or pass --force", label)
 					return err
 				}

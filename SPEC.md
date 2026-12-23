@@ -1307,7 +1307,7 @@ repos:
     stale_since: ""                # when discovery first missed it; cleanup's grace period runs from here
 
     # --- What the last run found ---
-    status: "dirty"                # clean, dirty, conflict, error, missing, stale
+    status: "dirty"                # clean, dirty, conflict, empty (no commits yet), error, missing, stale
     current_branch: "feat/backup"
     last_fetch: "2026-04-17T10:30:00Z"
     last_fetch_error: ""

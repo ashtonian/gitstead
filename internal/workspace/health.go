@@ -165,6 +165,11 @@ func copyHealth(ctx context.Context, spec *Spec, t Located) CopyHealth {
 	if t.Branch != "" && rs.CurrentBranch != t.Branch {
 		h.Notes = append(h.Notes, fmt.Sprintf("on branch %q, not %q", rs.CurrentBranch, t.Branch))
 	}
+	if rs.Unborn {
+		// Nothing to compare with a base until the branch has a commit.
+		h.Notes = append(h.Notes, "no commits yet")
+		return h
+	}
 
 	b := spec.baselineOf(ctx, t, rs.Upstream)
 	h.Upstream = b.Upstream

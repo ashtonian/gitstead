@@ -43,10 +43,11 @@ type RepoRow struct {
 	Problem string `json:"problem,omitempty"`
 }
 
-// Attention reports whether the repo needs a look: not clean, ahead or
-// behind, or with an error.
+// Attention reports whether the repo needs a look: neither clean nor
+// empty, ahead or behind, or with an error.
 func (r RepoRow) Attention() bool {
-	needsLook := r.State != "clean" || r.Ahead > 0 || r.Behind > 0 || r.Problem != ""
+	settled := r.State == "clean" || r.State == "empty"
+	needsLook := !settled || r.Ahead > 0 || r.Behind > 0 || r.Problem != ""
 	return needsLook
 }
 
