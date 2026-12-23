@@ -658,15 +658,20 @@ type RemoveOptions struct {
 	// Repo is the tracked repo the clone is, or is a copy of, recorded in its
 	// archive.
 	Repo string
+	// Guard refuses a clone or worktree whose folder is, or holds, one
+	// gitstead keeps (see pathutil.NewGuard), before anything is archived.
+	// Its zero value refuses only what is never gitstead's to delete.
+	Guard pathutil.Guard
 }
 
 // RemoveClone deletes the clone at repoPath. Unless opts.Discard is set it
 // first archives the clone's unique work into archiveDir; if that work cannot
 // be inspected or archived the clone is left in place and an error is
-// returned. A clone with linked worktrees on disk, that git is busy in, or
-// that a process is working in (ErrOccupied), is always left in place,
-// discard or not. A clone already gone from disk counts as removed. It
-// returns the archive path, or "" when there was nothing to save.
+// returned. A clone opts.Guard refuses (pathutil.ErrProtected), with linked
+// worktrees on disk, that git is busy in, or that a process is working in
+// (ErrOccupied), is always left in place, discard or not. A clone already
+// gone from disk counts as removed. It returns the archive path, or "" when
+// there was nothing to save.
 func RemoveClone(ctx context.Context, repoPath, archiveDir, name string, opts RemoveOptions) (string, error) {
 	if !filepath.IsAbs(repoPath) {
 		err := fmt.Errorf("refusing to remove clone at non-absolute path %q", repoPath)
@@ -675,6 +680,10 @@ func RemoveClone(ctx context.Context, repoPath, archiveDir, name string, opts Re
 	_, err := os.Lstat(repoPath)
 	if errors.Is(err, fs.ErrNotExist) {
 		return "", nil
+	}
+	err = opts.Guard.Check(repoPath)
+	if err != nil {
+		return "", err
 	}
 	linked, err := LinkedWorktrees(ctx, repoPath)
 	if err != nil {
@@ -705,7 +714,7 @@ func RemoveClone(ctx context.Context, repoPath, archiveDir, name string, opts Re
 			return "", err
 		}
 	}
-	err = pathutil.SafeRemoveAll(repoPath)
+	err = opts.Guard.RemoveAll(repoPath)
 	if err != nil {
 		return archived, err
 	}
@@ -800,11 +809,16 @@ func ArchiveClone(ctx context.Context, repoPath, dir, name string) (string, erro
 // RemoveWorktree removes the linked worktree at path from source. Unless
 // opts.Discard is set it first archives what removal would lose (the working
 // tree, index and detached-HEAD commits); branches stay in source, its base.
-// On an inspection or archive failure, or while git is busy in it or a
-// process is working in it (ErrOccupied), the worktree is left in place.
-// The worktree's backup refs go with it.
+// On an inspection or archive failure, when opts.Guard refuses it
+// (pathutil.ErrProtected), or while git is busy in it or a process is
+// working in it (ErrOccupied), the worktree is left in place. The
+// worktree's backup refs go with it.
 func RemoveWorktree(ctx context.Context, source, path, archiveDir, name string, opts RemoveOptions) (string, error) {
-	err := CheckIdle(ctx, path, true)
+	err := opts.Guard.Check(path)
+	if err != nil {
+		return "", err
+	}
+	err = CheckIdle(ctx, path, true)
 	if err != nil {
 		err = fmt.Errorf("keeping %s: %w", path, err)
 		return "", err

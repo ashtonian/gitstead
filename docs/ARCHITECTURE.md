@@ -232,7 +232,10 @@ Every path that deletes a working copy -- `remove --delete`, stale cleanup,
 ```
 take the repo lock, exclusive  --> wait up to lock_timeout, else keep it (exit 75)
 re-read state                  --> a copy made from it meanwhile, or it moved? keep it
+check the folder               --> is, or holds, a configured folder, or holds another
+                                   repo or copy on record? keep it
 check git is idle              --> index.lock, a ref lock, gc, rebase/merge under way? keep it
+check nothing works in it      --> a process with its working directory there? keep it
 inspect unique work            --> uncommitted, untracked, stash, unpushed refs,
                                    submodules', LFS objects
   nothing unique               --> delete
@@ -241,6 +244,14 @@ inspect unique work            --> uncommitted, untracked, stash, unpushed refs,
 record the archive             --> catalog in state; `archives ls` also finds any on disk
                                    that a run interrupted before recording
 ```
+
+The folder check is `pathutil.Guard`, made from the configured folders
+(`base_dir`, the workspace roots, the archive, backup, mirror, cache and state
+folders) and every folder state records, as state is when the deletion
+starts. It runs before anything is archived, and again as the folder is
+deleted. Deletions without one -- a staging folder, an archive's own files --
+keep the rules that need no configuration: never `/`, the home folder, or a
+path of fewer than three components.
 
 A **complete** bundle holds the repo's whole history and restores from
 itself alone. A workspace copy's bundle is **thin**: only what the default

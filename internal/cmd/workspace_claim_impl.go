@@ -615,7 +615,8 @@ func reapOnDemand(ctx *Context, cfg *config.Config, st *state.State, name, agent
 	if !vacant {
 		return false, nil
 	}
-	opts := workspace.RetireOptions{StateDir: st.Dir(), ArchiveDir: cfg.Backup.ArchiveDir, Timeout: cfg.Sync.CloneTimeout}
+	guard := deletionGuard(cfg, st)
+	opts := workspace.RetireOptions{StateDir: st.Dir(), ArchiveDir: cfg.Backup.ArchiveDir, Timeout: cfg.Sync.CloneTimeout, Guard: guard}
 	retired := workspace.Retire(ctx.GoCtx(), spec, ws, agent, nil, opts)
 	byAgent := map[string]workspace.Retired{agent: retired}
 	err = recordRetired(cfg, st, name, byAgent, false)

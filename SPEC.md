@@ -2814,7 +2814,16 @@ recorded as the copy's `pr`.
    they delete, tracked repos' included, and a failure to list processes
    counts as occupied. A claim reclaiming an idle replica asks before it
    marks the replica retiring (`workspace.Occupied`), and leaves it unmarked.
-3. Per copy, `RemoveCopy`: `gitops.InspectUniqueWork` (working tree, index,
+3. Per copy, `RemoveCopy`: keep one whose folder `RetireOptions.Guard`
+   refuses (`pathutil.Guard`, `ErrProtected`): a folder that is, or holds, one
+   gitstead is configured to work in -- `base_dir`, a workspace root, the
+   archive, backup, mirror, cache and state folders -- or that holds another
+   repo or copy on record that is on disk. A command makes the guard from
+   config and state as they are when it deletes (`deletionGuard`; a plan's
+   action, `reconcile.Env.Guard`), `remove --delete` and stale cleanup from
+   state re-read once the repo's lock is held; `ws rm --delete` asks it of
+   the workspace's cache folder too. Then `gitops.InspectUniqueWork`
+   (working tree, index,
    untracked files, stashes, unpushed commits, detached commits, an
    operation in progress, and each checked-out submodule from `git submodule
    status --recursive`); if anything would be lost, archive it (a verified
@@ -2853,6 +2862,10 @@ made again.
   fast-forward or rebase cleanly as it was (see [Pull](#pull)).
 - A tracked repo with workspace copies, or with linked worktrees, is never
   untracked or deleted (`remove`, stale cleanup) until they are gone.
+- No deletion takes more than the clone or copy it is of: a folder that is,
+  or holds, a configured one, or that holds another repo or copy on record,
+  is kept (`pathutil.Guard`, see [Retire](#retire)), as is one a process is
+  working in.
 - Every archive -- of a retired copy, of a repo `remove --delete` or stale
   cleanup deleted, or of a clone `remove --archive` or `cleanup.policy:
   archive` moved whole -- is catalogued under `archives:` in state; `gitstead

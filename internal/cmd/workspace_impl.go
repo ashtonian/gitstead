@@ -452,7 +452,8 @@ func (c *WSRemoveCmd) Run(ctx *Context) error {
 			return err
 		}
 	}
-	opts := workspace.RetireOptions{StateDir: st.Dir(), ArchiveDir: cfg.Backup.ArchiveDir, Stop: c.Stop, StopTimeout: c.Timeout, Discard: c.Force, Timeout: cfg.Sync.CloneTimeout}
+	guard := deletionGuard(cfg, st)
+	opts := workspace.RetireOptions{StateDir: st.Dir(), ArchiveDir: cfg.Backup.ArchiveDir, Stop: c.Stop, StopTimeout: c.Timeout, Discard: c.Force, Timeout: cfg.Sync.CloneTimeout, Guard: guard}
 	retired := map[string]workspace.Retired{}
 	var doc retiredJSON
 	kept := 0
@@ -495,7 +496,9 @@ func (c *WSRemoveCmd) Run(ctx *Context) error {
 		err = ctx.finish(doc, outcome(kept, len(copies), "copies of %q could not be removed and are still recorded", c.Name))
 		return err
 	}
-	err = workspace.RemoveCache(spec.Settings.CacheDir)
+	// Made anew: the copies just removed are no longer recorded.
+	guard = deletionGuard(cfg, st)
+	err = workspace.RemoveCache(guard, spec.Settings.CacheDir)
 	if err != nil {
 		ctx.Logger().Warn("workspace removed, but not its agents' cache", "workspace", c.Name, "error", err)
 	}

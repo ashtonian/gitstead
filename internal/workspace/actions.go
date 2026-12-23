@@ -443,7 +443,7 @@ func removeWorkspace(name, cacheDir string) reconcile.RunFunc {
 			return nil
 		}
 		if len(errs) == 0 {
-			err = RemoveCache(cacheDir)
+			err = RemoveCache(opts.Guard, cacheDir)
 			if err != nil {
 				errs = append(errs, err)
 			}
@@ -454,8 +454,12 @@ func removeWorkspace(name, cacheDir string) reconcile.RunFunc {
 	return run
 }
 
+// retireOptions is how a plan's action retires copies. The guard is made
+// from state as it is when the action runs: the actions before it may have
+// made copies.
 func retireOptions(env *reconcile.Env) RetireOptions {
-	opts := RetireOptions{StateDir: env.StateDir, ArchiveDir: env.ArchiveDir, Timeout: env.CloneTimeout}
+	guard := env.Guard()
+	opts := RetireOptions{StateDir: env.StateDir, ArchiveDir: env.ArchiveDir, Timeout: env.CloneTimeout, Guard: guard}
 	return opts
 }
 

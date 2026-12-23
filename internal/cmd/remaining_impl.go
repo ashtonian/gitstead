@@ -75,7 +75,7 @@ func (c *RemoveCmd) Run(ctx *Context) error {
 	}
 	var archives []state.ArchiveEntry
 	untrack := map[string]string{} // key -> the path it was removed at
-	take := repoTaker(st.Path(), cfg.Backup.ArchiveDir, cfg.LockTimeout)
+	take := repoTaker(cfg, st)
 	// Each clone is taken -- locked, and checked against state as it is
 	// then -- for as long as deleting or archiving it takes, so no workspace
 	// copy is made from it meanwhile.
@@ -112,7 +112,7 @@ func (c *RemoveCmd) Run(ctx *Context) error {
 			untrack[key] = repo.LocalPath
 			return nil
 		}
-		opts := gitops.RemoveOptions{KeepHistory: taken.leansOn, Repo: key}
+		opts := gitops.RemoveOptions{KeepHistory: taken.leansOn, Repo: key, Guard: taken.guard}
 		archived, removeErr := gitops.RemoveClone(rctx, repo.LocalPath, cfg.Backup.ArchiveDir, key, opts)
 		if removeErr != nil {
 			removeErr = timedOut(removeErr)

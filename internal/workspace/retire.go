@@ -11,6 +11,7 @@ import (
 	agents "github.com/ashtonian/gitstead/internal/agent"
 	"github.com/ashtonian/gitstead/internal/ctxutil"
 	"github.com/ashtonian/gitstead/internal/gitops"
+	"github.com/ashtonian/gitstead/internal/pathutil"
 	"github.com/ashtonian/gitstead/internal/state"
 )
 
@@ -31,6 +32,9 @@ type RetireOptions struct {
 	// reclaiming the replica keeps it until the replica is made again -- so
 	// Retire takes none.
 	Leased bool
+	// Guard refuses a copy whose folder is, or holds, one gitstead keeps
+	// (see pathutil.NewGuard): it is kept, with nothing archived.
+	Guard pathutil.Guard
 }
 
 // Retired is what retiring copies did, and what to record of it.
@@ -107,7 +111,8 @@ func Retire(ctx context.Context, spec *Spec, ws *state.WorkspaceState, agent str
 	now := time.Now()
 	for _, l := range targets {
 		rctx, cancel := ctxutil.WithTimeout(ctx, opts.Timeout)
-		archived, err := RemoveCopy(rctx, spec.Isolation, l.Copy, opts.ArchiveDir, ArchiveName(l), opts.Discard)
+		how := Removal{ArchiveDir: opts.ArchiveDir, Name: ArchiveName(l), Discard: opts.Discard, Guard: opts.Guard}
+		archived, err := RemoveCopy(rctx, spec.Isolation, l.Copy, how)
 		err = ctxutil.TimedOut(rctx, err, "archiving and removing "+l.Path, opts.Timeout, "sync.clone_timeout")
 		cancel()
 		if err != nil {

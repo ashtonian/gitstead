@@ -105,12 +105,13 @@ func AgentEnv(st *state.State, update Update, s AgentSettings, ws, agent string)
 	return environ, nil
 }
 
-// RemoveCache deletes a workspace's shared cache directory, if there is one.
-func RemoveCache(dir string) error {
+// RemoveCache deletes a workspace's shared cache directory, if there is one
+// and guard allows it.
+func RemoveCache(guard pathutil.Guard, dir string) error {
 	if dir == "" {
 		return nil
 	}
-	err := pathutil.SafeRemoveAll(dir)
+	err := guard.RemoveAll(dir)
 	if err != nil {
 		err = fmt.Errorf("deleting the workspace's cache %s: %w", dir, err)
 		return err

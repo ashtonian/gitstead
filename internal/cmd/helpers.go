@@ -14,6 +14,7 @@ import (
 	"github.com/ashtonian/gitstead/internal/gitops"
 	"github.com/ashtonian/gitstead/internal/hook"
 	"github.com/ashtonian/gitstead/internal/oplog"
+	"github.com/ashtonian/gitstead/internal/pathutil"
 	"github.com/ashtonian/gitstead/internal/state"
 	"github.com/ashtonian/gitstead/internal/workspace"
 )
@@ -50,6 +51,37 @@ func stateUpdater(cfg *config.Config, st *state.State) func(change func(*state.S
 	return update
 }
 
+// configuredRoots are the folders gitstead is configured to work in: where
+// repos, workspaces and their caches, archives, backups, mirrors and its own
+// state go. Each holds everything of its kind, so none is ever deleted.
+func configuredRoots(cfg *config.Config, st *state.State) []string {
+	roots := []string{
+		config.ExpandHome(cfg.BaseDir), cfg.WorkspaceDefaults.Root, cfg.WorkspaceDefaults.CacheRoot,
+		cfg.Backup.ArchiveDir, cfg.Backup.PatchDir, cfg.Mirror.Dir, st.Dir(),
+	}
+	for _, o := range cfg.Overrides {
+		if o.BaseDir != "" {
+			base := config.ExpandHome(o.BaseDir)
+			roots = append(roots, base)
+		}
+	}
+	for _, w := range cfg.Workspaces {
+		if w.Root != "" {
+			roots = append(roots, w.Root)
+		}
+	}
+	return roots
+}
+
+// deletionGuard refuses the deletion of a folder that is, or holds, a
+// configured one (see configuredRoots) or one st records, as st is now.
+func deletionGuard(cfg *config.Config, st *state.State) pathutil.Guard {
+	roots := configuredRoots(cfg, st)
+	recorded := st.Paths()
+	guard := pathutil.NewGuard(roots, recorded)
+	return guard
+}
+
 // hookRunner runs hooks within hooks.timeout, logging each checkout's last
 // run of each event under <state dir>/hooks; echo also gets the output.
 func hookRunner(cfg *config.Config, st *state.State, echo io.Writer) hook.Runner {
@@ -71,7 +103,7 @@ func agentEnv(cfg *config.Config, st *state.State, ws, agent string) ([]string, 
 // configured cleanup policy, deleting clones through archivingRemover or
 // moving them into the archive through cloneArchiver.
 func staleCleanup(ctx *Context, cfg *config.Config, st *state.State) discovery.Cleanup {
-	take := repoTaker(st.Path(), cfg.Backup.ArchiveDir, cfg.LockTimeout)
+	take := repoTaker(cfg, st)
 	remove := archivingRemover(ctx.GoCtx(), ctx.Logger(), cfg.Backup.ArchiveDir, cfg.Sync.CloneTimeout, take)
 	if cfg.Cleanup.Policy == "archive" {
 		remove = cloneArchiver(ctx.GoCtx(), ctx.Logger(), cfg.Backup.ArchiveDir, cfg.Sync.CloneTimeout, take)
@@ -94,22 +126,26 @@ func discoveredKeys[V any](discovered map[string]V) map[string]bool {
 }
 
 // takenRepo is a tracked repo's clone, locked for deleting or archiving it,
-// and whether archives lean on it, as they were once the lock was held.
+// with whether archives lean on it and what guards its deletion, as state
+// was once the lock was held.
 type takenRepo struct {
 	release func()
 	leansOn bool
+	guard   pathutil.Guard
 }
 
 // repoTaker returns what takes repo key's clone at path for deleting or
-// archiving it: its lock (see gitops.LockRepo), waiting up to wait, then a
-// check against state as it is now that the repo is still tracked at path
-// and no workspace copy was made from it meanwhile, and whether archives in
-// archiveDir lean on it. A clone not on disk needs no lock.
-func repoTaker(statePath, archiveDir string, wait time.Duration) func(ctx context.Context, key, path string) (takenRepo, error) {
+// archiving it: its lock (see gitops.LockRepo), waiting up to lock_timeout,
+// then a check against state as it is now that the repo is still tracked
+// at path and no workspace copy was made from it meanwhile, whether
+// archives in the archive folder lean on it, and the guard against deleting
+// what that state keeps. A clone not on disk needs no lock.
+func repoTaker(cfg *config.Config, st *state.State) func(ctx context.Context, key, path string) (takenRepo, error) {
+	statePath := st.Path()
 	take := func(ctx context.Context, key, path string) (takenRepo, error) {
 		taken := takenRepo{release: func() {}}
 		if gitops.HasGitDir(path) {
-			release, lockErr := gitops.LockRepo(ctx, path, true, wait)
+			release, lockErr := gitops.LockRepo(ctx, path, true, cfg.LockTimeout)
 			if lockErr != nil {
 				return taken, lockErr
 			}
@@ -129,7 +165,8 @@ func repoTaker(statePath, archiveDir string, wait time.Duration) func(ctx contex
 			taken.release()
 			return taken, err
 		}
-		taken.leansOn = leansOn(fresh, archiveDir, key, path)
+		taken.leansOn = leansOn(fresh, cfg.Backup.ArchiveDir, key, path)
+		taken.guard = deletionGuard(cfg, fresh)
 		return taken, nil
 	}
 	return take
@@ -173,7 +210,7 @@ func archivingRemover(ctx context.Context, log *slog.Logger, archiveDir string, 
 		defer taken.release()
 		rctx, cancel := ctxutil.WithTimeout(ctx, timeout)
 		defer cancel()
-		opts := gitops.RemoveOptions{KeepHistory: taken.leansOn, Repo: key}
+		opts := gitops.RemoveOptions{KeepHistory: taken.leansOn, Repo: key, Guard: taken.guard}
 		archived, err := gitops.RemoveClone(rctx, repo.LocalPath, archiveDir, key, opts)
 		err = ctxutil.TimedOut(rctx, err, "archiving and deleting "+repo.LocalPath, timeout, "sync.clone_timeout")
 		if err != nil {

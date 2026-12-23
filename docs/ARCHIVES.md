@@ -27,6 +27,21 @@ way, and gets its own bundle; a clone's Git LFS objects are kept beside its
 bundle (hardlinked).
 Every archive is recorded in the catalog, `gitstead archives ls`.
 
+Some folders are kept whatever they hold, and the command says why:
+
+- One a process is working in -- a shell left open there, a server left
+  running (`a process is working in it: zsh (pid 4127)`). Deleting it would
+  pull the folder from under the process; the same command removes it once
+  the process has exited or changed folder.
+- One that is, or holds, a folder gitstead is configured to work in:
+  `base_dir`, a workspace root, the archive, backup, mirror, cache and state
+  folders. A repo tracked at `base_dir` itself, or one whose ignored files
+  are a workspace's replicas, would otherwise take everything in it along,
+  unarchived.
+- One that holds another repo or copy on record (`it holds <path>, which
+  gitstead keeps too; remove that first`): remove or move the inner one, then
+  delete the outer.
+
 A replica handed to a new run or subagent keeps its copies but starts their
 branch over. Commits only that branch has, which is how work merged by squash
 or rebase looks once its remote branch is gone

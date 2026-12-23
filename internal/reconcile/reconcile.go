@@ -27,6 +27,7 @@ import (
 	"time"
 
 	"github.com/ashtonian/gitstead/internal/hook"
+	"github.com/ashtonian/gitstead/internal/pathutil"
 	"github.com/ashtonian/gitstead/internal/state"
 )
 
@@ -201,10 +202,19 @@ type Env struct {
 	// StateDir is the state file's directory, where agents' runs keep their
 	// leases.
 	StateDir string
-	// KeepDirs are directories never removed when a move leaves its old
-	// parents empty, such as base_dir and the workspace root.
+	// KeepDirs are the folders gitstead is configured to work in, such as
+	// base_dir and the workspace root: never deleted, nor removed when a
+	// move leaves them empty.
 	KeepDirs []string
 	Now      func() time.Time
+}
+
+// Guard refuses the deletion of a folder that is, or holds, one of KeepDirs
+// or a folder State records. It reads State, so it is for serial actions.
+func (env *Env) Guard() pathutil.Guard {
+	recorded := env.State.Paths()
+	guard := pathutil.NewGuard(env.KeepDirs, recorded)
+	return guard
 }
 
 // Time is the current time, from Now when set.
