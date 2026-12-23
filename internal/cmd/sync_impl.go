@@ -7,6 +7,7 @@ import (
 	"maps"
 	"os"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/ashtonian/gitstead/internal/config"
@@ -157,6 +158,20 @@ func (c *SyncCmd) Run(ctx *Context) error {
 		}
 	}
 
+	// Workspaces shrink once this run has fetched: whether a replica holds
+	// work is asked of its remote.
+	if !c.NoFetch {
+		retired, kept := shrinkWorkspaces(ctx, cfg, st, time.Now())
+		doc.RetiredReplicas = retired
+		tried += len(retired) + len(kept)
+		for _, k := range kept {
+			failures = append(failures, syncError{repo: k.label, err: fmt.Errorf("retiring the idle replica: %w", k.err)})
+		}
+		if len(retired) > 0 {
+			log.Info("retired idle replicas", "replicas", retired)
+		}
+	}
+
 	// Mirrors after fetches, which a slow mirror mustn't hold up.
 	mirrored := 0
 	if !c.NoFetch {
@@ -221,8 +236,8 @@ func (c *SyncCmd) Run(ctx *Context) error {
 	if doc.Archives != nil {
 		pruned = len(doc.Archives.Deleted)
 	}
-	logEvent(ctx, "sync", "", fmt.Sprintf("fetched=%d backed_up=%d mirrored=%d failed=%d skipped_recent=%d skipped_locked=%d maintained=%d temp_pack_bytes=%d archives_pruned=%d",
-		fetched, backedUp, mirrored, len(failures), skippedRecent, skippedLocked, maintained, tempPackBytes, pruned))
+	logEvent(ctx, "sync", "", fmt.Sprintf("fetched=%d backed_up=%d mirrored=%d failed=%d skipped_recent=%d skipped_locked=%d maintained=%d temp_pack_bytes=%d archives_pruned=%d replicas_retired=%d",
+		fetched, backedUp, mirrored, len(failures), skippedRecent, skippedLocked, maintained, tempPackBytes, pruned, len(doc.RetiredReplicas)))
 	if !ctx.Quiet {
 		fmt.Printf("Synced: %d fetched, %d skipped (recent), %d skipped (locked), %d failed, %d backed up",
 			fetched, skippedRecent, skippedLocked, len(failures), backedUp)
@@ -237,6 +252,10 @@ func (c *SyncCmd) Run(ctx *Context) error {
 		}
 		if pruned > 0 {
 			fmt.Printf(", %d archives pruned (%s)", pruned, gitops.FormatBytes(doc.Archives.Bytes))
+		}
+		if len(doc.RetiredReplicas) > 0 {
+			replicas := plural(len(doc.RetiredReplicas), "idle replica", "idle replicas")
+			fmt.Printf(", %d %s retired (%s)", len(doc.RetiredReplicas), replicas, strings.Join(doc.RetiredReplicas, ", "))
 		}
 		fmt.Println()
 	}
@@ -275,7 +294,10 @@ type syncJSON struct {
 	TempPackBytes int64 `json:"temp_pack_bytes"`
 	// Archives is what archive retention deleted; nil when it is off.
 	Archives *archivePrune `json:"archives,omitempty"`
-	Failures []targetError `json:"failures,omitempty"`
+	// RetiredReplicas are the replicas made past their workspaces' agents
+	// that this run retired, vacant for shrink_after: workspace/agent.
+	RetiredReplicas []string      `json:"retired_replicas,omitempty"`
+	Failures        []targetError `json:"failures,omitempty"`
 }
 
 type syncError struct {

@@ -49,6 +49,11 @@ type Spec struct {
 	// is 0, or config doesn't declare the workspace, which then can't make a
 	// replica again. FromState sets it.
 	ReclaimAfter time.Duration
+	// ShrinkAfter is how long a replica made past the agents the workspace
+	// always has stays once it is vacant, before a sync retires it
+	// (shrink_after; see Shrinkable). 0 when none does: shrink_after is 0,
+	// or config doesn't declare the workspace. FromState sets it.
+	ShrinkAfter time.Duration
 	// Settings are what config says of its agents' commands.
 	Settings AgentSettings
 	// ProfilesShare makes a replica hold a run of each profile at once
@@ -253,6 +258,7 @@ func FromState(cfg *config.Config, st *state.State, ws *state.WorkspaceState) *S
 			always, _ = decl.AgentNames()
 			spec.Claimable, _ = decl.ClaimNames()
 			spec.ReclaimAfter = *decl.ReclaimAfter
+			spec.ShrinkAfter = *decl.ShrinkAfter
 		}
 	}
 	if always == nil {

@@ -237,7 +237,8 @@ check the folder               --> is, or holds, a configured folder, or holds a
 check git is idle              --> index.lock, a ref lock, gc, rebase/merge under way? keep it
 check nothing works in it      --> a process with its working directory there? keep it
 inspect unique work            --> uncommitted, untracked, stash, unpushed refs,
-                                   submodules', LFS objects
+                                   submodules', LFS objects; never ignored files,
+                                   which are deleted unarchived
   nothing unique               --> delete
   something unique             --> bundle it, then verify the bundle; write its .json
                                    description; sync it all to disk; then delete

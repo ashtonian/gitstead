@@ -664,6 +664,10 @@ workspace_defaults:
   # or edited file: it archives the work (gitstead archives restore brings
   # it back) and starts the replica afresh. 0 never reclaims.
   reclaim_after: 72h
+  # A replica made past agents that is vacant, with no run or claim in it,
+  # is retired by the sync that finds it without a sign of work for this
+  # long, so a workspace that grew goes back to its agents. 0 never does.
+  shrink_after: 72h
   # Runs a replica holds at once: one, of any profile; or one_per_profile,
   # each profile's run beside the others' (claude and codex on one branch).
   # A replica claimed for a run or a subagent is held whole either way.

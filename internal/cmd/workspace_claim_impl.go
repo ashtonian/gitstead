@@ -230,7 +230,7 @@ func (c *WSWhereCmd) Run(ctx *Context) error {
 // WSReleaseCmd releases a subagent's claim.
 type WSReleaseCmd struct {
 	Target string `arg:"" optional:"" help:"The claimed replica: a path in it, or workspace/agent (default the current folder)."`
-	Keep   bool   `help:"Keep a replica made past the workspace's agents even when it holds no unique work; by default it is removed."`
+	Keep   bool   `help:"Keep a replica made past the workspace's agents even when it holds no unique work; by default it is removed. A sync still retires it once it is idle for shrink_after."`
 	Hook   string `help:"Read what to release from an agent's hook input on stdin: claude-worktree-remove." enum:",claude-worktree-remove" default:""`
 }
 

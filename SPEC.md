@@ -718,6 +718,7 @@ workspace_defaults:
   agents: 1
   max_agents: 0              # replicas a declared workspace may grow to as runs and subagents claim them; 0 = agents
   reclaim_after: 72h         # a claim with none free retires, archived, the replica holding work idle longest past this; 0 = never
+  shrink_after: 72h          # a sync retires a vacant replica made past agents once it is idle this long; 0 = never
   runs_per_replica: one      # one | one_per_profile: each profile's run beside the others'
   agent_name: "agent-{{.N}}"
   branch: "agents/{{.Workspace}}/{{.Agent}}"
@@ -2672,6 +2673,18 @@ workspace not created from config aren't offered, saying why. Quitting, or
 leaving the select, refuses with the `NoneFreeError`. `ws claim` and the
 worktree hooks never ask.
 
+A declared workspace also shrinks back to its `agents`. After its fetches,
+`sync` (not `--no-fetch`) asks each workspace for the replicas due
+(`Spec.Shrinkable`): made past `agents` (`Replica.OnDemand`), in no run or
+claim (`workspace.AgentState`), reclaimable in kind
+(`HeldReplica.CanReclaim`) and without a sign of work (`Spec.InspectHeld`)
+for `shrink_after`. Each is then retired as `ws release` retires one
+(`reapOnDemand`): fetched, kept unless vacant, and retired under its lease,
+which a run or claim that took it meanwhile keeps. The run reports them as
+`retired_replicas`, counts one it couldn't retire among its failures, and
+logs `replicas_retired` in its `sync` event. `shrink_after: 0`, a workspace
+config doesn't declare and a `shared` one retire none.
+
 `ws claim` takes a claim for a subagent of a running agent: `--for
 <workspace>/<agent>`, else `GITSTEAD_WORKSPACE`/`GITSTEAD_AGENT`, else the
 replica `--at` (default the current folder) is in. That agent's lease must be
@@ -2882,7 +2895,9 @@ recorded as the copy's `pr`.
    status --recursive`); if anything would be lost, archive it (a verified
    bundle, one per submodule with work, the clone's `lfs/objects` hardlinked
    or copied to `<id>.lfs`, and `<id>.json` describing it all); then `git
-   worktree remove` or delete the clone. Any failure keeps the copy.
+   worktree remove` or delete the clone. Any failure keeps the copy. Files
+   git ignores are not inspected or archived: they are deleted with the
+   folder.
 4. Return a tombstone per copy removed and a catalog entry per archive; the
    caller drops the copies and records both (`State.Bury`, keeping the newest
    500 tombstones), then removes empty directories and the lease files of

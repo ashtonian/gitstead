@@ -170,6 +170,7 @@ workspace_defaults:
   agents: 2          # agent-1 and agent-2 always exist
   max_agents: 8      # agent-3 .. agent-8 are made when every other one is busy
   reclaim_after: 72h # past that, a replica holding work idle this long is reclaimed
+  shrink_after: 72h  # and a vacant one made past agents, idle this long, is retired
 ```
 
 `gitstead ws run` without an agent *claims* one: in the workspace's own
@@ -311,6 +312,33 @@ its agent hasn't taken in yet stays, released or not, until a claim reclaims it
 idle past `reclaim_after`, archiving those commits. A workspace never has
 more than `max_agents` replicas, and `ws open` and fleets open only the ones
 it always has.
+
+### Shrinking back
+
+A workspace that grew for a burst of work goes back to its `agents` by
+itself. A replica made past them that was not vacant when its claim was
+released, or whose claim ended with its run, stays until its work lands;
+from then on nothing would remove it but `ws prune`. So each `gitstead sync`
+retires the ones that are due:
+
+- **Which.** A replica made past `agents`, with no run or claim in it, that
+  has shown no work for `shrink_after` (72h by default) -- the same signs of
+  work as [reclaiming](#reclaiming-idle-replicas) counts -- and that, fetched
+  afresh, is vacant. The agents a workspace always has are never retired,
+  nor is a replica holding work, one being retired, or one with a linked
+  worktree retiring it would remove.
+- **What happens.** It is retired as `ws release` retires a vacant one: its
+  copies removed, its branch's merged commits archived, its seat free for
+  the next claim to make again. The sync's summary names the replicas it
+  retired (`retired_replicas` under `--json`), and one it could not retire
+  is one of the run's failures.
+- **Keeping one.** `ws release --keep` keeps a vacant replica only until
+  `shrink_after` passes without work in it. To keep replicas for good, raise
+  `agents`; `shrink_after: 0` never retires one. `sync --no-fetch` retires
+  none, since it can't ask the remote what a replica still holds.
+
+Retiring a replica removes its folder, and with it the files git ignores
+there: see [What removal keeps](#what-removal-keeps).
 
 Claude Code's subagents and `--worktree` sessions get claimed replicas through
 its worktree hooks, which replace the worktrees it makes itself. The claim
@@ -489,7 +517,8 @@ already open is found instead. For other hosts it prints the compare URL. The
 request's URL is recorded and shown by `ws status`.
 
 When an agent is done, `gitstead ws retire <workspace> <agent...>` (or
-`--all`) removes its copies without losing anything:
+`--all`) removes its copies and keeps the work in them
+([what that covers](#what-removal-keeps)):
 
 1. It takes the agent's lease, so no run starts meanwhile; a running agent is
    kept unless `--stop` ends its run first. A replica a process is still
@@ -511,6 +540,22 @@ retire cut short is never undone by making its copies again.
 same way. `gitstead archives ls` lists what was saved, from copies and from
 repos `remove --delete`, `remove --archive` or stale cleanup took away;
 `gitstead archives show <id>` prints the restore steps.
+
+### What removal keeps
+
+Retiring a copy keeps what git can tell is the copy's own: changed and
+untracked files, stashes, commits no remote has, an unfinished rebase or
+merge, and the same in its submodules.
+
+It does not keep the files git ignores. A `.env`, build output, a dependency
+folder, a local database: they are in no archive and no backup, and go with
+the folder. That holds however a copy goes: `ws retire`, `ws rm --delete`,
+`ws prune`, `ws release` of a replica made past `agents`, a claim
+[reclaiming](#reclaiming-idle-replicas) an idle replica, a sync
+[shrinking](#shrinking-back) a workspace, and removals on `gitstead apply`.
+Keep such files outside the replica, or have a `post_create` hook make them
+again in each new copy; it can copy them from the repo's clone,
+`$GITSTEAD_SOURCE`.
 
 A workspace created from flags or adopted is kept as recorded: `ws ensure`
 makes its missing copies again, including those `ws create` couldn't make
@@ -559,6 +604,7 @@ own `remote_sync`, after its repos are fetched.
 | `workspace_defaults.agents` | `1` | Agents per workspace (1–64), each with a replica made up front. |
 | `workspace_defaults.max_agents` | `agents` | Replicas a declared workspace may grow to (0–64) as runs and subagents claim them; 0, or less than `agents`, is `agents`. `ws run` raises it by one when you choose to, on a full workspace ([Reclaiming idle replicas](#reclaiming-idle-replicas)). |
 | `workspace_defaults.reclaim_after` | `72h` | How long a replica holding work no one runs in stays its last agent's after the last sign of work in it: a claim that finds no replica free, and no room for another, retires the one idle longest past it, its work archived, and starts it afresh ([Reclaiming idle replicas](#reclaiming-idle-replicas)). A Go duration (`36h`, `90m`); `0` never reclaims. Applies to declared workspaces that aren't `shared`. |
+| `workspace_defaults.shrink_after` | `72h` | How long a vacant replica made past `agents` stays after the last sign of work in it: the `sync` that finds it idle that long, with no run or claim in it, retires it ([Shrinking back](#shrinking-back)). A Go duration; `0` never retires one. Applies to declared workspaces that aren't `shared`. |
 | `workspace_defaults.runs_per_replica` | `one` | Runs a replica holds at once: `one`, of any profile, or `one_per_profile`, each profile's beside the others' (see [Several profiles in one replica](#several-profiles-in-one-replica)). A claimed replica is held whole either way. |
 | `workspace_defaults.agent_name` | `agent-{{.N}}` | Names agent N (`{{.N}}`, `{{.Workspace}}`). |
 | `workspace_defaults.branch` | `agents/{{.Workspace}}/{{.Agent}}` | A new copy's branch (`{{.Workspace}}`, `{{.Agent}}`, `{{.N}}`, `{{.Repo}}`). |
@@ -566,5 +612,5 @@ own `remote_sync`, after its repos are fetched.
 | `workspace_defaults.agent` | the first profile | The agent profile workspaces' agents run. |
 | `workspaces[].name` | required | Letters, digits, `-` and `_`. |
 | `workspaces[].repos` / `.set` / `.path` | one required | The repos, or the shared folder. |
-| `workspaces[].root`, `.isolation`, `.agents`, `.max_agents`, `.reclaim_after`, `.runs_per_replica`, `.agent_name`, `.branch`, `.base_ref`, `.agent` | `workspace_defaults` | Per-workspace settings. |
+| `workspaces[].root`, `.isolation`, `.agents`, `.max_agents`, `.reclaim_after`, `.shrink_after`, `.runs_per_replica`, `.agent_name`, `.branch`, `.base_ref`, `.agent` | `workspace_defaults` | Per-workspace settings. |
 | `workspaces[].remote_sync` | the repo's | `remote_sync` for the workspace's copies. |

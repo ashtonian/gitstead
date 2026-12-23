@@ -23,7 +23,8 @@ Runs on **macOS and Linux**. Requires `git` on `PATH`.
   kept in that context's own dotfiles; preview configuration changes with
   `plan` before applying them.
 - **Bounded upkeep.** Sync clears the half-written packs interrupted fetches
-  leave behind, runs git's maintenance, and prunes old archives.
+  leave behind, runs git's maintenance, prunes old archives, and retires the
+  idle replicas a workspace grew for a burst of work.
 
 Backups leave the working tree, index and branches untouched. Branch
 fast-forwarding, offsite pushes and cleanup follow explicit configuration;

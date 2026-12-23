@@ -27,6 +27,11 @@ way, and gets its own bundle; a clone's Git LFS objects are kept beside its
 bundle (hardlinked).
 Every archive is recorded in the catalog, `gitstead archives ls`.
 
+Files git ignores are not work in this sense. A `.env`, build output, a
+dependency folder: none is inspected, archived or backed up, and all are
+deleted with the folder. Move what you need out first, or have a
+`post_clone` or `post_create` hook make it again.
+
 Some folders are kept whatever they hold, and the command says why:
 
 - One a process is working in -- a shell left open there, a server left
