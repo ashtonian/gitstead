@@ -516,6 +516,10 @@ type NotifyConfig struct {
 	OnStale      bool `koanf:"on_stale"      yaml:"on_stale"      default:"true"`
 	// OnWaiting notifies when an agent is waiting for you.
 	OnWaiting bool `koanf:"on_waiting" yaml:"on_waiting" default:"true"`
+	// OnReclaim notifies when a claim reclaims an idle replica, archiving
+	// the work in it: the agent that claimed it is told on its own screen,
+	// which you may not be watching.
+	OnReclaim bool `koanf:"on_reclaim" yaml:"on_reclaim" default:"true"`
 	// WaitingAfter is how long an agent in a tmux pane must be quiet, after
 	// working, to count as waiting for you; 0 stops watching panes, leaving
 	// only what agents say themselves (`gitstead ws waiting`).

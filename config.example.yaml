@@ -596,6 +596,7 @@ notify:
   on_completion: false     # Notify on every sync (noisy for cron)
   on_stale: true           # Notify when new stale repos detected
   on_waiting: true         # Notify when an agent is waiting for you
+  on_reclaim: true         # Notify when a claim reclaims an idle replica, archiving its work
   # An agent in a tmux pane that printed for a while and then nothing for this
   # long counts as waiting; 0 = only what agents report (gitstead ws waiting).
   waiting_after: "30s"

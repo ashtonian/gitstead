@@ -207,7 +207,9 @@ any work in it, once that is `reclaim_after` (72h by default):
   files -- archived and catalogued, then made again and started afresh at its
   base. The claim says which replica it reclaimed, how long it had been idle,
   and for each archive the command that brings the work back:
-  `gitstead archives restore <id> --to <dir>`.
+  `gitstead archives restore <id> --to <dir>`. It says so where it ran, which
+  is usually an agent's screen, and with `notify.enabled` in a desktop
+  notification too (`notify.on_reclaim`, on by default).
 - **What it leaves alone.** A replica being retired, one whose copies can't be
   read, and one with a linked worktree retiring it would remove -- any of a
   clone of its own, or under worktree isolation one made inside its folder.

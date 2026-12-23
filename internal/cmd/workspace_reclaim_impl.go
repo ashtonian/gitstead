@@ -10,6 +10,7 @@ import (
 	"github.com/ashtonian/gitstead/internal/activity"
 	agents "github.com/ashtonian/gitstead/internal/agent"
 	"github.com/ashtonian/gitstead/internal/config"
+	"github.com/ashtonian/gitstead/internal/notify"
 	"github.com/ashtonian/gitstead/internal/scheduler"
 	"github.com/ashtonian/gitstead/internal/state"
 	"github.com/ashtonian/gitstead/internal/workspace"
@@ -67,7 +68,7 @@ func reclaimForClaim(ctx *Context, cfg *config.Config, st *state.State, spec *wo
 func readyReclaimed(ctx *Context, cfg *config.Config, st *state.State, spec *workspace.Spec, r *reclaimed) (*workspace.Picked, error) {
 	_, fresh, err := readyReplica(ctx, cfg, st, spec.Name, r.picked, true)
 	r.archives = append(r.archives, fresh...)
-	reportReclaimed(ctx, spec, r)
+	reportReclaimed(ctx, cfg.Notify, spec, r)
 	if err != nil {
 		r.picked.Release()
 		err = fmt.Errorf("readying %s/%s: %w", spec.Name, r.picked.Agent, err)
@@ -208,8 +209,10 @@ func retireHeld(ctx *Context, cfg *config.Config, st *state.State, name, agent s
 
 // reportReclaimed says on stderr, whatever --quiet says, which replica of
 // spec a claim reclaimed, how long it had been idle, and where its work is
-// archived, each archive with the command that restores it; and logs it.
-func reportReclaimed(ctx *Context, spec *workspace.Spec, r *reclaimed) {
+// archived, each archive with the command that restores it; logs it; and
+// under notify.on_reclaim notifies, since stderr here is often an agent's
+// screen and not yours.
+func reportReclaimed(ctx *Context, n config.NotifyConfig, spec *workspace.Spec, r *reclaimed) {
 	agent := r.picked.Agent
 	var saved, ids []string
 	for _, a := range r.archives {
@@ -230,7 +233,11 @@ func reportReclaimed(ctx *Context, spec *workspace.Spec, r *reclaimed) {
 	if r.chosen {
 		why = "as chosen"
 	}
-	fmt.Fprintf(os.Stderr, "gitstead: reclaimed %s/%s, last active %s (%s); %s\n", spec.Name, agent, idle, why, where)
+	said := fmt.Sprintf("reclaimed %s/%s, last active %s (%s); %s", spec.Name, agent, idle, why, where)
+	fmt.Fprintf(os.Stderr, "gitstead: %s\n", said)
 	detail := fmt.Sprintf("%s idle=%s chosen=%t archives=%s", agent, r.idle.Round(time.Second), r.chosen, strings.Join(ids, ","))
 	logEvent(ctx, "ws_reclaim", spec.Name, detail)
+	if n.Enabled && n.OnReclaim {
+		notify.Send(ctx.GoCtx(), n.Timeout, "gitstead: replica reclaimed", said)
+	}
 }

@@ -75,6 +75,7 @@ file keeps `log.level`.
 | `notify.on_stale` | `true` | When a sync finds repos gone upstream and marks them stale. |
 | `notify.on_completion` | `false` | After every sync, with what it fetched, backed up and failed. |
 | `notify.on_waiting` | `true` | When an agent is waiting for you (see [When an agent is waiting](WORKSPACES.md#when-an-agent-is-waiting-for-you)). |
+| `notify.on_reclaim` | `true` | When a claim reclaims an idle replica, with where its work is archived (see [Reclaiming idle replicas](WORKSPACES.md#reclaiming-idle-replicas)). |
 | `notify.waiting_after` | `30s` | How long a working agent's pane must be quiet to count as waiting. |
 | `notify.timeout` | `10s` | How long a notification may take to send; a notification is never worth stalling a run. |
 

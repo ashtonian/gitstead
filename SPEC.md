@@ -1088,6 +1088,7 @@ notify:
   on_completion: false            # Notify on every sync completion (noisy for cron)
   on_stale: true                  # Notify when new stale repos detected
   on_waiting: true                # Notify when an agent is waiting for you
+  on_reclaim: true                # Notify when a claim reclaims an idle replica, archiving its work
   timeout: "10s"                  # how long sending one notification may take
   waiting_after: "30s"            # a tmux pane quiet this long after working is waiting; 0 = off
 
@@ -2645,7 +2646,8 @@ the next. The replica it retired is made again (`Scope.Grow`) and readied as
 a new one, always started afresh, since a worktree made again comes back on
 its old agent branch. The claim says on stderr, whatever `--quiet` says, which
 replica it reclaimed, how long it had been idle and each archive with its
-`archives restore` command, and logs `ws_reclaim`. The held replicas are
+`archives restore` command, logs `ws_reclaim`, and under `notify.enabled`
+and `notify.on_reclaim` sends the same as a notification. The held replicas are
 inspected once (`Spec.InspectHeld`, `concurrency` replicas at a time) for both
 the reclaim and the refusal, and again only when the claim took a candidate's
 lease. With none reclaimable the `NoneFreeError` lists each replica holding
