@@ -585,7 +585,7 @@ that act on copies take `--agent` to pick one agent's.
 | `fetch <name>` | Fetch each source once, then refresh the clones from it. |
 | `pull <name>` | Bring every copy up to what `status` compares it with: its upstream (`git pull`), or for an agent branch without one what it started from (`base_ref`, else origin's default branch), fetched first as `fetch` fetches it. Fast-forwards only, unless `--rebase`; a copy that has diverged, has a change in the way, or whose rebase stops is left as it was, with the reason. Backs up dirty copies first (`--backup-first`, on by default). |
 | `commit`, `push`, `exec` | Run across copies. |
-| `backup <name>` / `recover <name>` | Back up / restore each copy's WIP (`--offsite`; `recover --into`/`--apply`). |
+| `backup <name>` / `restore <name>` | Back up / restore each copy's WIP (`--offsite`; `restore --into`/`--apply`). |
 | `prune <name>` | Remove copies with no unique work: clean, no stash, nothing unpushed but commits whose work has [landed](#claiming-replicas-runs-and-subagents), verified by a full inspection. A clone's landed commits are archived; a worktree's stay on its branch. A copy of a replica the workspace always has needs an upstream it is level with; one made past `agents` doesn't, but needs no commit only its agent branch has, landed ones aside. `--dry-run`, `--all`. |
 | `ls` | List workspaces, created and declared: isolation, agents of the most each may have, how many are in use, copies, status and folder (`--json`). |
 | `rm <name>` | Forget the workspace, leaving its files. `--delete` retires every copy; `--force` discards unique work instead; `--offsite` takes each copy offsite first and keeps any it can't; `--stop` ends running agents first. |

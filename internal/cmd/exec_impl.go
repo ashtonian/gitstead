@@ -14,9 +14,9 @@ import (
 // concurrently (bounded by concurrency), and prints per-repo output. It is the
 // managed-repo counterpart to `ws exec`. Output is buffered per repo and printed
 // in a stable order so concurrent runs stay readable.
-func (c *RunCmd) Run(ctx *Context) error {
+func (c *ExecCmd) Run(ctx *Context) error {
 	if len(c.Command) == 0 {
-		err := errors.New("no command given; usage: gitstead run [--set/--tag/--repos] -- <command> [args]")
+		err := errors.New("no command given; usage: gitstead exec [--set/--tag/--repos] -- <command> [args]")
 		return err
 	}
 	cfg, err := ctx.LoadConfig()
@@ -73,9 +73,9 @@ func (c *RunCmd) Run(ctx *Context) error {
 	_ = g.Wait()
 
 	failed := 0
-	doc := make([]runJSON, 0, len(results))
+	doc := make([]execJSON, 0, len(results))
 	for _, r := range results {
-		ran := runJSON{
+		ran := execJSON{
 			Repo:     r.key,
 			Path:     st.Repos[r.key].LocalPath,
 			OK:       r.err == nil,
@@ -107,8 +107,8 @@ func (c *RunCmd) Run(ctx *Context) error {
 	return err
 }
 
-// runJSON is what a command run in one repo did.
-type runJSON struct {
+// execJSON is what a command run in one repo did.
+type execJSON struct {
 	Repo     string `json:"repo"`
 	Path     string `json:"path"`
 	OK       bool   `json:"ok"`

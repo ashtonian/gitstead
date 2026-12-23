@@ -44,7 +44,7 @@ type WorkspaceCmd struct {
 	Publish  WSPublishCmd  `cmd:"" help:"Push agents' branches, and with --pr open a pull request per repo."`
 	Retire   WSRetireCmd   `cmd:"" help:"Retire agents: archive their copies' unique work, remove the copies, keep tombstones."`
 	Backup   WSBackupCmd   `cmd:"" help:"Back up every copy's uncommitted work."`
-	Recover  WSRecoverCmd  `cmd:"" help:"Recover a copy's backed-up work (print, --into or --apply)."`
+	Restore  WSRestoreCmd  `cmd:"" help:"Restore a copy's backed-up work (print, --into or --apply)."`
 	Prune    WSPruneCmd    `cmd:"" help:"Remove copies with no unique work (clean, nothing unpushed); never touches work in progress."`
 	Remove   WSRemoveCmd   `cmd:"" name:"rm" help:"Forget a workspace, or with --delete remove its copies."`
 }

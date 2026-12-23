@@ -1,6 +1,6 @@
 # Only some of an organization's repos: its Go services, its Terraform
 # modules, and nothing archived or experimental. Sets then name groups of
-# them for bulk work: `gitstead run --set services -- make test`.
+# them for bulk work: `gitstead exec --set services -- make test`.
 base_dir: ~/code
 layout: owner/name
 

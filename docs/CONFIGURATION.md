@@ -240,7 +240,7 @@ sets:
 ```bash
 gitstead status --tag work
 gitstead sync   --set core
-gitstead run    --set active-backend -- go test ./...
+gitstead exec   --set active-backend -- go test ./...
 ```
 
 ## Several machines

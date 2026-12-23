@@ -296,9 +296,9 @@ type LogCmd struct {
 	Lines int `help:"Show the last N events (0 = all)." default:"50" short:"n"`
 }
 
-// RunCmd runs a command in each matching tracked repo.
-// Run method is in run_impl.go
-type RunCmd struct {
+// ExecCmd runs a command in each matching tracked repo.
+// Run method is in exec_impl.go
+type ExecCmd struct {
 	Repos    string   `help:"Filter by glob." default:"" predictor:"repo"`
 	Tag      string   `help:"Filter by tag." default:"" predictor:"tag"`
 	Set      string   `help:"Filter by named set (from config 'sets:')." default:"" predictor:"set"`

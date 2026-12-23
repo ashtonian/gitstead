@@ -584,16 +584,16 @@ func (c *WSBackupCmd) Run(ctx *Context) error {
 	return err
 }
 
-// WSRecoverCmd recovers a copy's backed-up work with the restore machinery.
-type WSRecoverCmd struct {
+// WSRestoreCmd restores a copy's backed-up work, as restore does a repo's.
+type WSRestoreCmd struct {
 	Name  string `arg:"" help:"Workspace name." predictor:"workspace"`
-	Agent string `help:"Only recover this agent's copies."`
+	Agent string `help:"Only restore this agent's copies."`
 	Into  string `help:"Clone and apply into this scratch dir (needs a single copy: --agent, in a one-repo workspace)." default:""`
 	Apply bool   `help:"Apply the backup onto the copy's working tree (refuses a dirty one without --force)."`
 	Force bool   `help:"With --apply, apply onto a dirty working tree."`
 }
 
-func (c *WSRecoverCmd) Run(ctx *Context) error {
+func (c *WSRestoreCmd) Run(ctx *Context) error {
 	cfg, err := ctx.LoadConfig()
 	if err != nil {
 		return err
@@ -616,7 +616,7 @@ func (c *WSRecoverCmd) Run(ctx *Context) error {
 	for _, t := range targets {
 		label := t.Label(spec)
 		if !gitops.HasGitDir(t.Path) {
-			fmt.Printf("  %s: not present (run 'gitstead ws ensure %s' to make it again, then recover)\n", label, c.Name)
+			fmt.Printf("  %s: not present (run 'gitstead ws ensure %s' to make it again, then restore)\n", label, c.Name)
 			continue
 		}
 		patchDir := cfg.ResolveForRepo(t.Repo).Backup.PatchDir
@@ -642,7 +642,7 @@ func (c *WSRecoverCmd) Run(ctx *Context) error {
 	if found == 0 {
 		fmt.Println("No local backups found. `gitstead remote-sync --list` shows what went offsite, and how to restore it.")
 	}
-	err = ctx.finish(docs, outcome(failed, attempted, "copies could not be recovered"))
+	err = ctx.finish(docs, outcome(failed, attempted, "copies could not be restored"))
 	return err
 }
 

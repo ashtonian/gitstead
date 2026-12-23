@@ -581,7 +581,7 @@ itself. A malformed pattern in config fails validation.
 | `apply [--yes]` | Discover and make every change, including moves and removals; asks before those unless `--yes` (refuses without a terminal). Saves state after each change; non-zero exit if any change failed or was blocked. |
 | `doctor` | Offline, read-only preflight: git present and no older than 2.39 (a warning when it is: work that has landed can't be told from work that hasn't), config valid (naming the config file and fragments read, in merge order), base_dir writable, provider tokens resolve, configured SSH keys exist, whether a sync is running, state lock free within 5s (held longer, its holder is reported as stuck), each recorded schedule installed with its binary present and lingering on (systemd), doctor itself passing in each schedule's recorded environment, each schedule another tool installed under gitstead's naming reported at info (`background sync <job> is installed by another tool (<where>); doctor does not check its environment`), never as missing, the last sync's age -- a failure when a schedule is installed and none has run for `sync.stale_after` (or twice the shortest recorded interval, if longer) --, tracked repos on disk with matching origin, each repo and workspace copy with `failed_runs` or a standing fetch, backup or offsite error (longest failing first, ten at most; a warning until it has failed for `sync.stale_after`, then a failure). Non-zero exit on failure. |
 | `install-agent` | Install a named background sync (`--name`, default `default`) running `sync --quiet` plus its selection (`--repos`/`--tag`/`--set`) every `--interval` (must divide an hour or a day). Records a stable binary path (refuses `/nix/store`, Cellar and temporary paths), the current `PATH` and a long-lived `SSH_AUTH_SOCK`; runs at nice 10 with idle I/O. launchd: LaunchAgent, or `--daemon` LaunchDaemon with `UserName` via sudo. systemd: `OnCalendar=` + `Persistent=true`; `--linger` enables lingering. cron: refuses to rewrite an unreadable crontab, backs it up first, touches only lines with its marker. Recorded in state under `schedules`; `--list`, `--uninstall`, `--print`. Another tool's schedule: `scheduler.Host.Definitions` finds every schedule defined under gitstead's naming -- launchd agents and daemons labelled `com.ashtonian.gitstead[.<name>]`, systemd user units `gitstead[-<name>].service`/`.timer`, crontab lines with the marker -- and one that state doesn't record by that name, kind and daemon flag is another tool's (`unmanagedSchedules`). Installing or (`--uninstall`) removing a schedule of its name and backend is refused, naming its files, with nothing changed, `--print` included; `--force` replaces it (removing one in another backend) or removes it. A crontab that can't be read fails the check. |
-| `run [--set/--tag/--repos] -- <cmd>` | Run a command in each matching repo (parallel, bounded by concurrency). `--fail-fast`; non-zero exit if any failed. |
+| `exec [--set/--tag/--repos] -- <cmd>` | Run a command in each matching repo (parallel, bounded by concurrency). `--fail-fast`; non-zero exit if any failed. |
 | `manifest export [--out]` / `import <file>` | Portable `{url,tags,path,account,ssh_key}` manifest of the tracked set, to rehydrate a new machine (captures manual adoptions). import is idempotent and clones over the url's transport, or a `repo` entry's over `CloneProtocolFor`. An entry naming an account (which must exist) or an SSH key is first kept where config reads it -- the shared `manifest:`, else config's `repos:`, edited in place -- so the clone gets that identity and key, and keeps them; export writes each repo's `repos:` or manifest binding. |
 | `manifest save [--dry-run]` | Add each repo tracked by hand that neither `repos:` nor the shared manifest lists to the manifest; with no `manifest:`, print them as `repos:` entries. |
 
@@ -1676,7 +1676,7 @@ always kept. A failed backup prunes nothing.
 
 ### Restore
 
-| Form | In place (`restore --apply`, `ws recover --apply`) | Scratch (`--into <dir>`) |
+| Form | In place (`restore --apply`, `ws restore --apply`) | Scratch (`--into <dir>`) |
 |---|---|---|
 | Snapshot ref | `git stash apply --index W`; on an unborn branch, `read-tree` + `checkout-index` of W and U, then `read-tree` of I | clone, check out B detached (or an orphan branch), then the same |
 | Patch only | `git apply --index staged.patch`, `git apply unstaged.patch`, untar refusing to overwrite or leave the tree | clone, check out the recorded base, then the same |
@@ -2917,7 +2917,7 @@ made again.
 - **`ws backup`** snapshots every copy's uncommitted work, and the scheduled
   `sync` backs copies up too; `--offsite` also takes them offsite under the
   repo's, then the workspace's, `remote_sync`.
-- **`ws recover`** restores a copy's latest backup (`--into`, `--apply`).
+- **`ws restore`** restores a copy's latest backup (`--into`, `--apply`).
 - **`ws rm`** only forgets the workspace unless `--delete` is given. With
   `--delete` each copy's unique work (changed and untracked files, detached
   commits, and for clones also stashes and unpushed commits) is archived as a
