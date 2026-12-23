@@ -12,11 +12,13 @@ import (
 	"github.com/ashtonian/gitstead/internal/config"
 	"github.com/ashtonian/gitstead/internal/discovery"
 	"github.com/ashtonian/gitstead/internal/gitops"
+	"github.com/ashtonian/gitstead/internal/hook"
 	"github.com/ashtonian/gitstead/internal/logfile"
 	"github.com/ashtonian/gitstead/internal/notify"
 	"github.com/ashtonian/gitstead/internal/reconcile"
 	"github.com/ashtonian/gitstead/internal/scheduler"
 	"github.com/ashtonian/gitstead/internal/state"
+	"github.com/ashtonian/gitstead/internal/workspace"
 )
 
 func (c *SyncCmd) Run(ctx *Context) error {
@@ -57,6 +59,7 @@ func (c *SyncCmd) Run(ctx *Context) error {
 
 	log := ctx.Logger()
 	rotateScheduleLogs(st, os.Getenv(scheduler.LogEnv), log)
+	pruneHookLogs(cfg, st, time.Now(), log)
 	var failures []syncError
 	tried := 0
 	var doc syncJSON
@@ -322,6 +325,39 @@ func rotateScheduleLogs(st *state.State, current string, log *slog.Logger) {
 			log.Info("rotated the background sync's log", "path", p, "older", logfile.Rotated(p))
 		}
 	}
+}
+
+// pruneHookLogs removes the hook logs of checkouts state doesn't record,
+// once they are hook.OrphanRetention old: nothing else removes a log when
+// its repo stops being tracked or its replica is removed, so the sync
+// bounds them as it does the background sync's log.
+func pruneHookLogs(cfg *config.Config, st *state.State, now time.Time, log *slog.Logger) {
+	runner := hookRunner(cfg, st, nil)
+	names := hookLogNames(st)
+	before := now.Add(-hook.OrphanRetention)
+	removed, err := runner.Prune(names, before)
+	if err != nil {
+		log.Warn("pruning hook logs", "dir", runner.LogDir, "error", err)
+	}
+	if removed > 0 {
+		log.Info("pruned hook logs", "dir", runner.LogDir, "count", removed)
+	}
+}
+
+// hookLogNames are the names hooks log under for every checkout st records:
+// a repo's key for its clone (reconcile.PostCloneHook), workspace.HookName
+// for a copy.
+func hookLogNames(st *state.State) []string {
+	names := slices.Collect(maps.Keys(st.Repos))
+	for _, ws := range st.Workspaces {
+		for _, r := range ws.Replicas {
+			for _, c := range r.Copies {
+				name := workspace.HookName(ws.Name, r.Agent, c.Repo)
+				names = append(names, name)
+			}
+		}
+	}
+	return names
 }
 
 // jobs lists the copies this run backs up, fetches and, under

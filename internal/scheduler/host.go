@@ -22,7 +22,8 @@ type Host struct {
 	Home string
 	UID  int
 	Run  Runner
-	// BackupDir receives a copy of the crontab before gitstead changes it.
+	// BackupDir receives a copy of the crontab before gitstead changes it,
+	// and keeps the newest crontabBackups of them.
 	BackupDir string
 	Now       func() time.Time
 	// DaemonDir holds LaunchDaemons: /Library/LaunchDaemons unless set.
@@ -438,7 +439,33 @@ func (h Host) backupCrontab(lines []string) error {
 	path := filepath.Join(h.BackupDir, "crontab-"+stamp+".bak")
 	content := strings.Join(lines, "\n") + "\n"
 	err = os.WriteFile(path, []byte(content), 0o600)
+	if err != nil {
+		return err
+	}
+	err = h.pruneCrontabBackups()
 	return err
+}
+
+// crontabBackups is how many copies of the crontab BackupDir keeps. Every
+// edit saves one and nothing else removes them.
+const crontabBackups = 10
+
+// pruneCrontabBackups removes all but the newest crontabBackups copies. A
+// copy's name carries its UTC time, so name order is age order.
+func (h Host) pruneCrontabBackups() error {
+	backups := glob(h.BackupDir, "crontab-*.bak")
+	slices.Sort(backups)
+	excess := len(backups) - crontabBackups
+	if excess <= 0 {
+		return nil
+	}
+	for _, path := range backups[:excess] {
+		err := removeIfPresent(path)
+		if err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 func withoutMarker(lines []string, marker string) []string {

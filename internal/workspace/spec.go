@@ -298,16 +298,22 @@ func postCreate(cfg *config.Config, key, rule string, w config.Workspace) []stri
 // PostCreateHook is the post_create hook of copy c of agent's replica in
 // workspace ws, whose commands run with the agent's environment, vars.
 func PostCreateHook(ws, agent string, c Copy, vars []string) hook.Hook {
-	name := ws + "/" + agent
-	if c.Repo != "" {
-		name += "/" + c.Repo
-	}
 	postCreateHook := hook.Hook{
-		Event: hook.PostCreate, Commands: c.PostCreate, Dir: c.Path, Name: name,
+		Event: hook.PostCreate, Commands: c.PostCreate, Dir: c.Path, Name: HookName(ws, agent, c.Repo),
 		Env:  hook.Env{Repo: c.Repo, Source: c.Source, Workspace: ws, Agent: agent, Branch: c.Branch},
 		Vars: vars,
 	}
 	return postCreateHook
+}
+
+// HookName names, in its hook logs, the copy of repo in agent's replica of
+// workspace ws; repo is "" for a copy of a repo gitstead doesn't track.
+func HookName(ws, agent, repo string) string {
+	name := ws + "/" + agent
+	if repo != "" {
+		name += "/" + repo
+	}
+	return name
 }
 
 // ErrNoRepos reports a workspace whose repos select no tracked repo.

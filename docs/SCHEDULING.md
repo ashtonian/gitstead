@@ -132,7 +132,7 @@ What install does, so a background run behaves like one from your shell:
   such as `gh auth token` fails there; read the token from a file instead.
 - **crontab:** never rewritten if it can't be read (only "no crontab" counts
   as empty), and backed up to `backups/crontab-<time>.bak` beside the state
-  file before each change. Only lines ending in the schedule's own marker
+  file before each change; the ten newest backups are kept. Only lines ending in the schedule's own marker
   (`# com.ashtonian.gitstead[.<name>]`) are touched.
 
 ## The background sync's log

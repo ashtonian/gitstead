@@ -2273,7 +2273,10 @@ checkout, stdin empty, its own session (no terminal), git's batch
 environment plus `GITSTEAD_EVENT`, `GITSTEAD_PATH`, `GITSTEAD_REPO`,
 `GITSTEAD_SOURCE`, `GITSTEAD_WORKSPACE`, `GITSTEAD_AGENT`, `GITSTEAD_BRANCH`,
 stopped with its process group at `hooks.timeout` (killed 2 s after it is asked
-to end); output replaces `<state dir>/hooks/<name>.<event>.log`. The first
+to end); output replaces `<state dir>/hooks/<name>.<event>.log`, and `sync`
+removes the logs of checkouts state no longer records once they are a week
+old (`hook.Runner.Prune`, `hook.OrphanRetention`), so the folder holds two
+logs per recorded checkout and a week of others. The first
 failure stops the rest and returns `hook.Error` (command, log path, last 10 lines); the action still
 records the checkout and reports the failure with the command that re-runs it.
 
