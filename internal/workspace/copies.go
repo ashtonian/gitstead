@@ -10,6 +10,7 @@ import (
 
 	"github.com/ashtonian/gitstead/internal/config"
 	"github.com/ashtonian/gitstead/internal/gitops"
+	"github.com/ashtonian/gitstead/internal/pathutil"
 	"github.com/ashtonian/gitstead/internal/reconcile"
 )
 
@@ -156,12 +157,23 @@ func (s *Spec) landed(ctx context.Context, l Located, revs []string) (bool, erro
 	return landed, err
 }
 
+// Removal is how RemoveCopy removes a copy.
+type Removal struct {
+	// ArchiveDir receives the work removal would lose, as a git bundle
+	// named Name.
+	ArchiveDir string
+	Name       string
+	// Discard deletes that work instead of saving it.
+	Discard bool
+	// Guard refuses a copy whose folder is, or holds, one gitstead keeps.
+	Guard pathutil.Guard
+}
+
 // RemoveCopy deletes copy c from disk: a worktree from its repo, where its
-// branch stays, or a whole clone. Unless discard is set, work removal would
-// lose is first saved as a git bundle in archiveDir named name, and on any
-// failure the copy is left in place. It returns the archive path, or "" when
-// nothing needed saving.
-func RemoveCopy(ctx context.Context, isolation string, c Copy, archiveDir, name string, discard bool) (string, error) {
+// branch stays, or a whole clone. Unless how.Discard is set, work removal
+// would lose is saved first, and on any failure the copy is left in place.
+// It returns the archive path, or "" when nothing needed saving.
+func RemoveCopy(ctx context.Context, isolation string, c Copy, how Removal) (string, error) {
 	_, statErr := os.Lstat(c.Path)
 	if errors.Is(statErr, fs.ErrNotExist) {
 		if isolation == config.IsolationWorktree && c.Source != "" {
@@ -173,20 +185,20 @@ func RemoveCopy(ctx context.Context, isolation string, c Copy, archiveDir, name 
 		err := fmt.Errorf("%s is not a git working copy; left in place", c.Path)
 		return "", err
 	}
-	opts := gitops.RemoveOptions{Discard: discard, Repo: c.Repo}
+	opts := gitops.RemoveOptions{Discard: how.Discard, Repo: c.Repo, Guard: how.Guard}
 	if isolation == config.IsolationWorktree {
 		source := SourceOf(ctx, c)
 		if source == "" {
 			err := fmt.Errorf("%s: %w", c.Path, ErrUnknownSource)
 			return "", err
 		}
-		archived, err := gitops.RemoveWorktree(ctx, source, c.Path, archiveDir, name, opts)
+		archived, err := gitops.RemoveWorktree(ctx, source, c.Path, how.ArchiveDir, how.Name, opts)
 		return archived, err
 	}
 	// The repo the copy was made from keeps what the copy shares with its
 	// remotes, so its bundle needn't hold that again.
 	opts.Base = KeeperOf(ctx, c)
-	archived, err := gitops.RemoveClone(ctx, c.Path, archiveDir, name, opts)
+	archived, err := gitops.RemoveClone(ctx, c.Path, how.ArchiveDir, how.Name, opts)
 	return archived, err
 }
 

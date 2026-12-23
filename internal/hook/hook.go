@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -27,6 +28,15 @@ const (
 	PostClone  = "post_clone"
 	PostCreate = "post_create"
 )
+
+// events are the events a checkout has a log of.
+var events = []string{PostClone, PostCreate}
+
+// OrphanRetention is how long Prune's callers keep the log of a checkout
+// nothing records: long enough to read why a hook failed in a checkout that
+// was then removed, or never recorded. With it LogDir holds two logs per
+// recorded checkout and a week's worth of others.
+const OrphanRetention = 7 * 24 * time.Hour
 
 // tailLines is how much of a failed command's output its error carries,
 // from at most tailBytes of it.
@@ -98,16 +108,21 @@ func (r Runner) Run(ctx context.Context, h Hook) error {
 	if len(h.Commands) == 0 {
 		return nil
 	}
-	if err := os.MkdirAll(r.LogDir, 0o700); err != nil {
-		return fmt.Errorf("%s: creating the hook log dir: %w", h.Event, err)
+	err := os.MkdirAll(r.LogDir, 0o700)
+	if err != nil {
+		err = fmt.Errorf("%s: creating the hook log dir: %w", h.Event, err)
+		return err
 	}
-	logPath := filepath.Join(r.LogDir, pathutil.FileName(h.Name)+"."+h.Event+".log")
+	logFile := logName(h.Name, h.Event)
+	logPath := filepath.Join(r.LogDir, logFile)
 	log, err := os.OpenFile(logPath, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, 0o600)
 	if err != nil {
-		return fmt.Errorf("%s: opening its log: %w", h.Event, err)
+		err = fmt.Errorf("%s: opening its log: %w", h.Event, err)
+		return err
 	}
 	defer log.Close()
-	fmt.Fprintf(log, "# %s in %s, %s\n", h.Event, h.Dir, time.Now().Format(time.RFC3339))
+	started := time.Now().Format(time.RFC3339)
+	fmt.Fprintf(log, "# %s in %s, %s\n", h.Event, h.Dir, started)
 
 	for _, command := range h.Commands {
 		fmt.Fprintf(log, "$ %s\n", command)
@@ -116,12 +131,83 @@ func (r Runner) Run(ctx context.Context, h Hook) error {
 		if r.Echo != nil {
 			out = io.MultiWriter(out, r.Echo)
 		}
-		if err := r.run(ctx, h, command, out); err != nil {
+		err = r.run(ctx, h, command, out)
+		if err != nil {
 			fmt.Fprintf(log, "# failed: %v\n", err)
-			return &Error{Event: h.Event, Command: command, Log: logPath, Tail: lastLines(string(tail.buf), tailLines), Err: err}
+			output := string(tail.buf)
+			failed := &Error{Event: h.Event, Command: command, Log: logPath, Tail: lastLines(output, tailLines), Err: err}
+			return failed
 		}
 	}
 	return nil
+}
+
+// logName is the file in LogDir holding the last run of event in the
+// checkout named name.
+func logName(name, event string) string {
+	file := pathutil.FileName(name) + "." + event + ".log"
+	return file
+}
+
+// Prune removes the logs last written before the time before of every
+// checkout but those named: checkouts that were removed, renamed or never
+// recorded. It returns how many it removed. Run writes a log only on a
+// checkout's hook run and nothing else removes one, so without Prune LogDir
+// grows with every checkout ever made.
+func (r Runner) Prune(names []string, before time.Time) (int, error) {
+	kept := make(map[string]bool, len(names)*len(events))
+	for _, name := range names {
+		for _, event := range events {
+			file := logName(name, event)
+			kept[file] = true
+		}
+	}
+	entries, err := os.ReadDir(r.LogDir)
+	if errors.Is(err, fs.ErrNotExist) {
+		return 0, nil
+	}
+	if err != nil {
+		err = fmt.Errorf("listing the hook logs: %w", err)
+		return 0, err
+	}
+	removed := 0
+	var failures []error
+	for _, entry := range entries {
+		file := entry.Name()
+		if kept[file] || !isLog(file) || !entry.Type().IsRegular() {
+			continue
+		}
+		info, statErr := entry.Info()
+		if statErr != nil {
+			continue // removed since it was listed
+		}
+		if !info.ModTime().Before(before) {
+			continue
+		}
+		path := filepath.Join(r.LogDir, file)
+		removeErr := os.Remove(path)
+		if removeErr != nil && !errors.Is(removeErr, fs.ErrNotExist) {
+			failures = append(failures, removeErr)
+			continue
+		}
+		removed++
+	}
+	err = errors.Join(failures...)
+	if err != nil {
+		err = fmt.Errorf("removing hook logs: %w", err)
+	}
+	return removed, err
+}
+
+// isLog reports whether file is named as Run names a log, so Prune leaves
+// alone anything else that is put in LogDir.
+func isLog(file string) bool {
+	for _, event := range events {
+		if strings.HasSuffix(file, "."+event+".log") {
+			return true
+		}
+	}
+	return false
 }
 
 func (r Runner) run(ctx context.Context, h Hook, command string, out io.Writer) error {
@@ -132,18 +218,23 @@ func (r Runner) run(ctx context.Context, h Hook, command string, out io.Writer) 
 	}
 	cmd := exec.CommandContext(ctx, "/bin/sh", "-c", command)
 	cmd.Dir = h.Dir
-	cmd.Env = append(append(config.Environ(), gitops.BatchEnv()...), h.environ()...)
+	env := config.Environ()
+	env = append(env, gitops.BatchEnv()...)
+	env = append(env, h.environ()...)
+	cmd.Env = env
 	cmd.Stdout, cmd.Stderr = out, out
 	procutil.Detach(cmd, killGrace)
 	err := cmd.Run()
-	if err != nil && errors.Is(ctx.Err(), context.DeadlineExceeded) && r.Timeout > 0 {
-		return fmt.Errorf("timed out after %s (hooks.timeout): %w", r.Timeout, err)
+	timedOut := errors.Is(ctx.Err(), context.DeadlineExceeded)
+	if err != nil && timedOut && r.Timeout > 0 {
+		err = fmt.Errorf("timed out after %s (hooks.timeout): %w", r.Timeout, err)
 	}
 	return err
 }
 
 func (h Hook) environ() []string {
-	env := append(slices.Clone(h.Vars), "GITSTEAD_EVENT="+h.Event, "GITSTEAD_PATH="+h.Dir)
+	env := slices.Clone(h.Vars)
+	env = append(env, "GITSTEAD_EVENT="+h.Event, "GITSTEAD_PATH="+h.Dir)
 	for k, v := range map[string]string{
 		"GITSTEAD_REPO":      h.Env.Repo,
 		"GITSTEAD_SOURCE":    h.Env.Source,
@@ -169,14 +260,17 @@ func (t *tailBuffer) Write(p []byte) (int, error) {
 	if len(t.buf) > 2*t.max {
 		t.buf = append([]byte(nil), t.buf[len(t.buf)-t.max:]...)
 	}
-	return len(p), nil
+	written := len(p)
+	return written, nil
 }
 
 // lastLines is the last n lines of s.
 func lastLines(s string, n int) string {
-	lines := strings.Split(strings.TrimRight(s, "\n"), "\n")
+	body := strings.TrimRight(s, "\n")
+	lines := strings.Split(body, "\n")
 	if len(lines) > n {
 		lines = lines[len(lines)-n:]
 	}
-	return strings.Join(lines, "\n")
+	last := strings.Join(lines, "\n")
+	return last
 }

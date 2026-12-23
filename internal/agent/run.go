@@ -18,6 +18,7 @@ import (
 	"golang.org/x/sys/unix"
 
 	"github.com/ashtonian/gitstead/internal/config"
+	"github.com/ashtonian/gitstead/internal/proclist"
 	"github.com/ashtonian/gitstead/internal/procutil"
 )
 
@@ -32,11 +33,16 @@ type RunOptions struct {
 	Env []string
 	// Shell is the shell to run Command in; "" for $SHELL, else /bin/sh.
 	Shell string
+	// Lease is the run's lease on the replica. The agent inherits its open
+	// files, so the lease outlives this process for as long as the agent
+	// does; nil for a command that holds no replica.
+	Lease *Lease
 }
 
 // Shell is the user's shell: $SHELL, else /bin/sh.
 func Shell() string {
-	if sh := os.Getenv("SHELL"); sh != "" {
+	sh := os.Getenv("SHELL")
+	if sh != "" {
 		return sh
 	}
 	return "/bin/sh"
@@ -58,14 +64,17 @@ func Run(opts RunOptions) (int, error) {
 	cmd.Dir = opts.Dir
 	cmd.Env = append(config.Environ(), opts.Env...)
 	cmd.Stdin, cmd.Stdout, cmd.Stderr = os.Stdin, os.Stdout, os.Stderr
+	cmd.ExtraFiles = opts.Lease.Files()
 
 	// Caught, not ignored: an ignored signal would stay ignored in the agent.
 	sigs := make(chan os.Signal, 4)
 	signal.Notify(sigs, syscall.SIGINT, syscall.SIGQUIT, syscall.SIGTERM, syscall.SIGHUP)
 	defer signal.Stop(sigs)
 
-	if err := cmd.Start(); err != nil {
-		return 0, fmt.Errorf("starting %s: %w", shell, err)
+	err := cmd.Start()
+	if err != nil {
+		err = fmt.Errorf("starting %s: %w", shell, err)
+		return 0, err
 	}
 	done := make(chan struct{})
 	defer close(done)
@@ -82,16 +91,19 @@ func Run(opts RunOptions) (int, error) {
 		}
 	}()
 
-	err := cmd.Wait()
+	err = cmd.Wait()
 	var exit *exec.ExitError
 	switch {
 	case err == nil:
 		return 0, nil
 	case errors.As(err, &exit):
-		if ws, ok := exit.Sys().(syscall.WaitStatus); ok && ws.Signaled() {
-			return 128 + int(ws.Signal()), nil
+		status, ok := exit.Sys().(syscall.WaitStatus)
+		if ok && status.Signaled() {
+			code := 128 + int(status.Signal())
+			return code, nil
 		}
-		return exit.ExitCode(), nil
+		code := exit.ExitCode()
+		return code, nil
 	default:
 		return 0, err
 	}
@@ -101,17 +113,28 @@ func Run(opts RunOptions) (int, error) {
 // -- the agent, which an interactive shell runs in a process group of its
 // own and doesn't pass the signal to -- and to the shell.
 func hangUp(shell *os.Process) {
-	if fg, err := unix.IoctlGetInt(int(os.Stdin.Fd()), unix.TIOCGPGRP); err == nil && fg > 0 && fg != syscall.Getpgrp() {
+	fg, err := unix.IoctlGetInt(int(os.Stdin.Fd()), unix.TIOCGPGRP)
+	own := syscall.Getpgrp()
+	if err == nil && fg > 0 && fg != own {
 		_ = syscall.Kill(-fg, syscall.SIGHUP)
 	}
 	_ = shell.Signal(syscall.SIGHUP)
 }
 
+// ErrRunGone reports a lease still held though the process that took it
+// has exited: the run was killed outright, and the agent it started, or
+// something that agent left running, holds the lease it inherited.
+var ErrRunGone = errors.New("the run's own process is gone, and what it started still holds the replica")
+
 // Stop ends the run holding the lease at path: SIGTERM to it, which the run
 // passes on as SIGHUP, then up to timeout for the lease to be released. With
 // kill, a run still holding it then is killed with everything it started.
 // It reports whether the run ended; a lease no one holds counts as ended.
-func Stop(path string, timeout time.Duration, kill bool) (bool, error) {
+//
+// A run whose own process is gone can't be told to stop, and nothing says
+// which of the processes with the lease open may be signalled safely, so
+// Stop returns ErrRunGone naming them and leaves ending them to a person.
+func Stop(ctx context.Context, path string, timeout time.Duration, kill bool) (bool, error) {
 	h, held := Read(path)
 	if !held {
 		return true, nil
@@ -123,10 +146,33 @@ func Stop(path string, timeout time.Duration, kill bool) (bool, error) {
 		return false, err
 	}
 	if h.PID <= 0 {
-		return false, fmt.Errorf("the lease at %s doesn't say which process holds it", path)
+		err := fmt.Errorf("the lease at %s doesn't say which process holds it", path)
+		return false, err
 	}
-	if err := syscall.Kill(h.PID, syscall.SIGTERM); err != nil && !errors.Is(err, syscall.ESRCH) {
-		return false, fmt.Errorf("signalling pid %d: %w", h.PID, err)
+	// The pid alone doesn't say the run is alive: once the run is gone its
+	// pid may be another process's. The process holding the lease open is
+	// the run.
+	holding, err := proclist.HoldingOpen(ctx, path)
+	if err != nil {
+		return false, err
+	}
+	isRun := func(p proclist.Process) bool {
+		same := p.PID == h.PID
+		return same
+	}
+	if !slices.ContainsFunc(holding, isRun) {
+		// Read again: the run may have ended, and released the lease, since.
+		_, held = Read(path)
+		if !held {
+			return true, nil
+		}
+		err = fmt.Errorf("%w: %s; end them to free it", ErrRunGone, proclist.Names(holding))
+		return false, err
+	}
+	err = syscall.Kill(h.PID, syscall.SIGTERM)
+	if err != nil && !errors.Is(err, syscall.ESRCH) {
+		err = fmt.Errorf("signalling pid %d: %w", h.PID, err)
+		return false, err
 	}
 	const poll = 100 * time.Millisecond
 	if Wait(path, timeout, poll) {
@@ -138,27 +184,30 @@ func Stop(path string, timeout time.Duration, kill bool) (bool, error) {
 	for _, pid := range append(Descendants(h.PID), h.PID) {
 		_ = syscall.Kill(pid, syscall.SIGKILL)
 	}
-	return Wait(path, 5*time.Second, poll), nil
+	ended := Wait(path, 5*time.Second, poll)
+	return ended, nil
 }
 
 // StopAll ends every run holding the replica whose lease is at path -- the
 // one holding it whole, or each profile's run sharing it -- at once, as
 // Stop ends one. It reports whether they all ended.
-func StopAll(path string, timeout time.Duration, kill bool) (bool, error) {
+func StopAll(ctx context.Context, path string, timeout time.Duration, kill bool) (bool, error) {
 	held := Holders(path)
 	ended := make([]bool, len(held))
 	errs := make([]error, len(held))
 	var wg sync.WaitGroup
 	for i, h := range held {
 		wg.Go(func() {
-			ended[i], errs[i] = Stop(LeaseOf(path, h), timeout, kill)
+			ended[i], errs[i] = Stop(ctx, LeaseOf(path, h), timeout, kill)
 		})
 	}
 	wg.Wait()
-	if err := errors.Join(errs...); err != nil {
+	err := errors.Join(errs...)
+	if err != nil {
 		return false, err
 	}
-	return !slices.Contains(ended, false), nil
+	all := !slices.Contains(ended, false)
+	return all, nil
 }
 
 // Descendants lists the processes descended from pid, deepest first, from
@@ -189,7 +238,8 @@ func Descendants(pid int) []int {
 		}
 		return out
 	}
-	return walk(pid)
+	descendants := walk(pid)
+	return descendants
 }
 
 // Probe runs command, a profile's status probe, with /bin/sh -c in dir with
@@ -197,12 +247,14 @@ func Descendants(pid int) []int {
 // bounds it, and ending it kills whatever the probe started.
 func Probe(ctx context.Context, dir, command string, env []string) string {
 	cmd := exec.CommandContext(ctx, "/bin/sh", "-c", command)
-	cmd.Dir, cmd.Env = dir, append(config.Environ(), env...)
+	cmd.Dir = dir
+	cmd.Env = append(config.Environ(), env...)
 	procutil.Detach(cmd, time.Second)
 	out, err := cmd.Output()
 	line, _, _ := strings.Cut(strings.TrimSpace(string(out)), "\n")
 	if line == "" && err != nil {
-		return "status probe failed: " + err.Error()
+		failure := "status probe failed: " + err.Error()
+		return failure
 	}
 	return line
 }

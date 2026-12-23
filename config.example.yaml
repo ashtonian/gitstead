@@ -42,7 +42,10 @@ clone_protocol: "ssh"
 
 # Max concurrent git operations: fetches, backups, the clones and other
 # changes of different repos that sync and apply make, and the copies and
-# replicas a claim inspects.
+# replicas a claim inspects. The views that only read working trees (ws
+# status, ws overview, status --live, top) read this many at once and no more
+# than a third of the CPUs (at least 2): git status spreads a large tree's
+# file checks over its own threads.
 concurrency: 8
 
 # How long a command waits for another run to finish writing the state file
@@ -370,6 +373,18 @@ sync:
   # Workspace copies are never updated. Per repo through overrides[].sync.
   update: "off"
 
+  # With a background schedule installed and no sync for this long -- or for
+  # twice the interval of gitstead's most frequent schedule, when that is
+  # longer -- doctor and status say the sync has stopped. It is also how long
+  # a repo or copy must have been failing for doctor to call it a problem
+  # rather than a warning. 0 turns both off.
+  stale_after: "24h"
+
+  # A sync passes over a repo whose git lock is taken. Once the lock file is
+  # this old and no git command is running in the repo, the sync fails for it
+  # instead, naming the file to delete. 0 never does.
+  abandoned_lock_after: "1h"
+
 # =============================================================================
 # Config Changes
 # =============================================================================
@@ -581,6 +596,7 @@ notify:
   on_completion: false     # Notify on every sync (noisy for cron)
   on_stale: true           # Notify when new stale repos detected
   on_waiting: true         # Notify when an agent is waiting for you
+  on_reclaim: true         # Notify when a claim reclaims an idle replica, archiving its work
   # An agent in a tmux pane that printed for a while and then nothing for this
   # long counts as waiting; 0 = only what agents report (gitstead ws waiting).
   waiting_after: "30s"
@@ -649,6 +665,10 @@ workspace_defaults:
   # or edited file: it archives the work (gitstead archives restore brings
   # it back) and starts the replica afresh. 0 never reclaims.
   reclaim_after: 72h
+  # A replica made past agents that is vacant, with no run or claim in it,
+  # is retired by the sync that finds it without a sign of work for this
+  # long, so a workspace that grew goes back to its agents. 0 never does.
+  shrink_after: 72h
   # Runs a replica holds at once: one, of any profile; or one_per_profile,
   # each profile's run beside the others' (claude and codex on one branch).
   # A replica claimed for a run or a subagent is held whole either way.

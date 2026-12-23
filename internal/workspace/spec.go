@@ -49,13 +49,18 @@ type Spec struct {
 	// is 0, or config doesn't declare the workspace, which then can't make a
 	// replica again. FromState sets it.
 	ReclaimAfter time.Duration
+	// ShrinkAfter is how long a replica made past the agents the workspace
+	// always has stays once it is vacant, before a sync retires it
+	// (shrink_after; see Shrinkable). 0 when none does: shrink_after is 0,
+	// or config doesn't declare the workspace. FromState sets it.
+	ShrinkAfter time.Duration
 	// Settings are what config says of its agents' commands.
 	Settings AgentSettings
 	// ProfilesShare makes a replica hold a run of each profile at once
 	// (runs_per_replica: one_per_profile) rather than one run.
 	ProfilesShare bool
-	// Concurrency bounds how many replicas a claim inspects at once (config
-	// concurrency); 0 is one at a time.
+	// Concurrency bounds how many copies are inspected at once, for a claim
+	// and for the copies' health (config concurrency); 0 is one at a time.
 	Concurrency int
 }
 
@@ -253,6 +258,7 @@ func FromState(cfg *config.Config, st *state.State, ws *state.WorkspaceState) *S
 			always, _ = decl.AgentNames()
 			spec.Claimable, _ = decl.ClaimNames()
 			spec.ReclaimAfter = *decl.ReclaimAfter
+			spec.ShrinkAfter = *decl.ShrinkAfter
 		}
 	}
 	if always == nil {
@@ -298,16 +304,22 @@ func postCreate(cfg *config.Config, key, rule string, w config.Workspace) []stri
 // PostCreateHook is the post_create hook of copy c of agent's replica in
 // workspace ws, whose commands run with the agent's environment, vars.
 func PostCreateHook(ws, agent string, c Copy, vars []string) hook.Hook {
-	name := ws + "/" + agent
-	if c.Repo != "" {
-		name += "/" + c.Repo
-	}
 	postCreateHook := hook.Hook{
-		Event: hook.PostCreate, Commands: c.PostCreate, Dir: c.Path, Name: name,
+		Event: hook.PostCreate, Commands: c.PostCreate, Dir: c.Path, Name: HookName(ws, agent, c.Repo),
 		Env:  hook.Env{Repo: c.Repo, Source: c.Source, Workspace: ws, Agent: agent, Branch: c.Branch},
 		Vars: vars,
 	}
 	return postCreateHook
+}
+
+// HookName names, in its hook logs, the copy of repo in agent's replica of
+// workspace ws; repo is "" for a copy of a repo gitstead doesn't track.
+func HookName(ws, agent, repo string) string {
+	name := ws + "/" + agent
+	if repo != "" {
+		name += "/" + repo
+	}
+	return name
 }
 
 // ErrNoRepos reports a workspace whose repos select no tracked repo.

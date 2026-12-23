@@ -105,8 +105,9 @@ func (c *WSRunCmd) run(ctx *Context) error {
 	if !c.NoCheck && ws.Isolation != config.IsolationShared {
 		spec := workspace.FromState(cfg, st, ws)
 		for _, h := range workspace.Health(ctx.GoCtx(), spec, workspace.OfAgent(spec.Targets(), c.Agent)) {
-			if len(h.Issues) > 0 {
-				fmt.Printf("gitstead: %s: %s\n", h.Label(spec), strings.Join(h.Issues, "; "))
+			remarks := h.Remarks()
+			if len(remarks) > 0 {
+				fmt.Printf("gitstead: %s: %s\n", h.Label(spec), strings.Join(remarks, "; "))
 			}
 		}
 	}
@@ -155,7 +156,7 @@ func (c *WSRunCmd) run(ctx *Context) error {
 	// Not ctx.GoCtx(): a Ctrl-C is the agent's, and mustn't end the watch.
 	watchCtx, stopWatch := context.WithCancel(context.Background())
 	go watchPane(watchCtx, cfg, ctx.StatePath(), c.Name, c.Agent, agents.Holder{PID: holder.PID, Launcher: launcher, Session: session, Socket: socket})
-	code, runErr := agents.Run(agents.RunOptions{Dir: r.Path, Command: command, Env: env})
+	code, runErr := agents.Run(agents.RunOptions{Dir: r.Path, Command: command, Env: env, Lease: lease})
 	stopWatch()
 	err = c.record(cfg, st, func(rs *state.ReplicaState) {
 		ended := rs.RunAt(run.PID, run.Started)
@@ -388,7 +389,7 @@ func stopAgents(ctx *Context, cfg *config.Config, st *state.State, name, agent, 
 			if err != nil {
 				return doc, err
 			}
-			ended, err := agents.Stop(agents.LeaseOf(path, h), timeout, kill)
+			ended, err := agents.Stop(ctx.GoCtx(), agents.LeaseOf(path, h), timeout, kill)
 			res := stopJSON{Workspace: name, Agent: a, Profile: h.Profile, Stopped: err == nil && ended, Error: errString(err)}
 			switch {
 			case err != nil:

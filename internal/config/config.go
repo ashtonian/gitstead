@@ -396,6 +396,15 @@ type SyncConfig struct {
 	// upstream when it is behind and not ahead, has no tracked changes and
 	// git isn't busy in it.
 	Update string `koanf:"update" yaml:"update" default:"off" validate:"oneof=off ff-only-clean"`
+	// StaleAfter is how long after the last sync, with a background
+	// schedule installed, doctor and status say the sync has stopped, and
+	// how long a copy must have been failing for doctor to call it a
+	// problem rather than a warning. 0 turns both off.
+	StaleAfter time.Duration `koanf:"stale_after" yaml:"stale_after" default:"24h" validate:"min=0"`
+	// AbandonedLockAfter is how old a git lock file must be, with no git
+	// command running in the repository, for sync to report it as a failure
+	// instead of passing the repository over. 0 never reports one.
+	AbandonedLockAfter time.Duration `koanf:"abandoned_lock_after" yaml:"abandoned_lock_after" default:"1h" validate:"min=0"`
 }
 
 // CleanupConfig controls stale repo handling.
@@ -507,6 +516,10 @@ type NotifyConfig struct {
 	OnStale      bool `koanf:"on_stale"      yaml:"on_stale"      default:"true"`
 	// OnWaiting notifies when an agent is waiting for you.
 	OnWaiting bool `koanf:"on_waiting" yaml:"on_waiting" default:"true"`
+	// OnReclaim notifies when a claim reclaims an idle replica, archiving
+	// the work in it: the agent that claimed it is told on its own screen,
+	// which you may not be watching.
+	OnReclaim bool `koanf:"on_reclaim" yaml:"on_reclaim" default:"true"`
 	// WaitingAfter is how long an agent in a tmux pane must be quiet, after
 	// working, to count as waiting for you; 0 stops watching panes, leaving
 	// only what agents say themselves (`gitstead ws waiting`).

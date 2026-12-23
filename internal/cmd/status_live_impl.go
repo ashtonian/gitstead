@@ -41,19 +41,22 @@ func (c *StatusCmd) runLive(ctx *Context, st *state.State, pass func(string, *st
 	}
 
 	concurrency := 8
-	if cfg, err := ctx.LoadConfig(); err == nil && cfg.Concurrency > 0 {
+	cfg, cfgErr := ctx.LoadConfig()
+	if cfgErr == nil && cfg.Concurrency > 0 {
 		concurrency = cfg.Concurrency
 	}
 
 	rows := make([]liveRepo, len(cands))
-	g, gctx := errgroup.WithContext(ctx.GoCtx())
-	sem := make(chan struct{}, concurrency)
+	goCtx := ctx.GoCtx()
+	g, gctx := errgroup.WithContext(goCtx)
+	scans := gitops.ScanConcurrency(concurrency)
+	sem := make(chan struct{}, scans)
 	for i, cd := range cands {
-		i, cd := i, cd
 		g.Go(func() error {
 			sem <- struct{}{}
 			defer func() { <-sem }()
-			row := liveRepo{Key: cd.key, Tags: strings.Join(cd.repo.Tags, ",")}
+			tags := strings.Join(cd.repo.Tags, ",")
+			row := liveRepo{Key: cd.key, Tags: tags}
 			switch {
 			case !gitops.HasGitDir(cd.repo.LocalPath):
 				row.State = "missing"
@@ -65,12 +68,7 @@ func (c *StatusCmd) runLive(ctx *Context, st *state.State, pass func(string, *st
 				}
 				row.State = rs.StatusString()
 				row.Branch = rs.CurrentBranch
-				if up := gitops.Upstream(gctx, cd.repo.LocalPath); up != "" {
-					row.Upstream = up
-					if a, b, aerr := gitops.AheadBehind(gctx, cd.repo.LocalPath, up); aerr == nil {
-						row.Ahead, row.Behind = a, b
-					}
-				}
+				row.Upstream, row.Ahead, row.Behind = rs.Upstream, rs.Ahead, rs.Behind
 			}
 			rows[i] = row
 			return nil
@@ -89,10 +87,14 @@ func (c *StatusCmd) runLive(ctx *Context, st *state.State, pass func(string, *st
 		}
 		filtered = append(filtered, r)
 	}
-	sort.Slice(filtered, func(i, j int) bool { return filtered[i].Key < filtered[j].Key })
+	sort.Slice(filtered, func(i, j int) bool {
+		before := filtered[i].Key < filtered[j].Key
+		return before
+	})
 
 	if ctx.JSON {
-		return ctx.Emit(filtered)
+		err := ctx.Emit(filtered)
+		return err
 	}
 
 	tw := tabwriter.NewWriter(os.Stdout, 0, 0, 2, ' ', 0)

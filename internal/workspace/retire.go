@@ -11,6 +11,7 @@ import (
 	agents "github.com/ashtonian/gitstead/internal/agent"
 	"github.com/ashtonian/gitstead/internal/ctxutil"
 	"github.com/ashtonian/gitstead/internal/gitops"
+	"github.com/ashtonian/gitstead/internal/pathutil"
 	"github.com/ashtonian/gitstead/internal/state"
 )
 
@@ -18,8 +19,9 @@ import (
 type RetireOptions struct {
 	StateDir   string // where agents' leases are
 	ArchiveDir string
-	// Stop ends a running agent's run first, waiting up to StopTimeout;
-	// without it, a running agent's copies are kept.
+	// Stop ends a running agent's run first, waiting up to StopTimeout for
+	// it to end and then as long again for what it started to leave the
+	// replica; without it, a running agent's copies are kept.
 	Stop        bool
 	StopTimeout time.Duration
 	// Discard deletes unique work instead of archiving it.
@@ -30,6 +32,9 @@ type RetireOptions struct {
 	// reclaiming the replica keeps it until the replica is made again -- so
 	// Retire takes none.
 	Leased bool
+	// Guard refuses a copy whose folder is, or holds, one gitstead keeps
+	// (see pathutil.NewGuard): it is kept, with nothing archived.
+	Guard pathutil.Guard
 }
 
 // Retired is what retiring copies did, and what to record of it.
@@ -63,7 +68,8 @@ func (r Retired) Paths() []string {
 // (submodules' and LFS objects included), and deletes it. It returns a
 // tombstone for each copy removed and the catalog entry of each archive,
 // for the caller to record with the copies dropped. A copy that can't be
-// inspected, archived or deleted is kept.
+// inspected, archived or deleted is kept, and so is every copy of a replica
+// that a process is working in (gitops.ErrOccupied).
 func Retire(ctx context.Context, spec *Spec, ws *state.WorkspaceState, agent string, paths []string, opts RetireOptions) Retired {
 	var out Retired
 	var targets []Located
@@ -75,7 +81,7 @@ func Retire(ctx context.Context, spec *Spec, ws *state.WorkspaceState, agent str
 	if len(targets) == 0 {
 		return out
 	}
-	lease, err := takeLease(opts, spec.Name, agent)
+	lease, stopped, err := takeLease(ctx, opts, spec.Name, agent)
 	if err != nil {
 		for _, l := range targets {
 			out.Kept = append(out.Kept, KeptCopy{l, err})
@@ -84,10 +90,29 @@ func Retire(ctx context.Context, spec *Spec, ws *state.WorkspaceState, agent str
 	}
 	defer lease.Release()
 
+	// The replica's own folder is checked as well as each copy: in a
+	// workspace of several repos an agent works in the folder holding them.
+	replica := ws.Replica(agent)
+	if replica != nil {
+		var wait time.Duration
+		if stopped {
+			wait = opts.StopTimeout
+		}
+		err = checkEmptied(ctx, replica.Path, wait)
+		if err != nil {
+			err = fmt.Errorf("keeping %s: %w", replica.Path, err)
+			for _, l := range targets {
+				out.Kept = append(out.Kept, KeptCopy{l, err})
+			}
+			return out
+		}
+	}
+
 	now := time.Now()
 	for _, l := range targets {
 		rctx, cancel := ctxutil.WithTimeout(ctx, opts.Timeout)
-		archived, err := RemoveCopy(rctx, spec.Isolation, l.Copy, opts.ArchiveDir, ArchiveName(l), opts.Discard)
+		how := Removal{ArchiveDir: opts.ArchiveDir, Name: ArchiveName(l), Discard: opts.Discard, Guard: opts.Guard}
+		archived, err := RemoveCopy(rctx, spec.Isolation, l.Copy, how)
 		err = ctxutil.TimedOut(rctx, err, "archiving and removing "+l.Path, opts.Timeout, "sync.clone_timeout")
 		cancel()
 		if err != nil {
@@ -113,6 +138,38 @@ func Retire(ctx context.Context, spec *Spec, ws *state.WorkspaceState, agent str
 	return out
 }
 
+// Occupied returns an error wrapping gitops.ErrOccupied, naming them, while
+// processes are working in agent's replica of ws: what a retirement of it
+// would be refused for.
+func Occupied(ctx context.Context, ws *state.WorkspaceState, agent string) error {
+	replica := ws.Replica(agent)
+	if replica == nil {
+		return nil
+	}
+	err := gitops.CheckUnoccupied(ctx, replica.Path)
+	return err
+}
+
+// checkEmptied returns an error wrapping gitops.ErrOccupied while processes
+// are working in dir, a replica's folder, waiting up to wait for them to
+// go: a run that was just stopped takes a moment to take what it started
+// with it.
+func checkEmptied(ctx context.Context, dir string, wait time.Duration) error {
+	const poll = 250 * time.Millisecond
+	deadline := time.Now().Add(wait)
+	for {
+		err := gitops.CheckUnoccupied(ctx, dir)
+		if err == nil || !time.Now().Before(deadline) {
+			return err
+		}
+		select {
+		case <-ctx.Done():
+			return err
+		case <-time.After(poll):
+		}
+	}
+}
+
 // archiveEntry is the catalog entry of the archive of copy l at path, made
 // at about now.
 func archiveEntry(l Located, path, copyID string, now time.Time) state.ArchiveEntry {
@@ -130,29 +187,29 @@ func archiveEntry(l Located, path, copyID string, now time.Time) state.ArchiveEn
 }
 
 // takeLease takes the agent's replica whole for a retirement, stopping its
-// runs first when opts allow.
-func takeLease(opts RetireOptions, workspace, agent string) (*agents.Lease, error) {
+// runs first when opts allow, and reports whether it stopped any.
+func takeLease(ctx context.Context, opts RetireOptions, workspace, agent string) (*agents.Lease, bool, error) {
 	if opts.StateDir == "" || opts.Leased {
-		return nil, nil
+		return nil, false, nil
 	}
 	path := agents.LeasePath(opts.StateDir, workspace, agent)
 	holder := agents.Holder{PID: os.Getpid(), Command: "gitstead retire", Started: time.Now()}
 	lease, err := agents.Acquire(path, holder)
 	if !errors.Is(err, agents.ErrRunning) {
-		return lease, err
+		return lease, false, err
 	}
 	if !opts.Stop {
 		err = fmt.Errorf("%s/%s is running; stop it first (gitstead ws stop %s %s), or retire with --stop", workspace, agent, workspace, agent)
-		return nil, err
+		return nil, false, err
 	}
-	ended, err := agents.StopAll(path, opts.StopTimeout, false)
+	ended, err := agents.StopAll(ctx, path, opts.StopTimeout, false)
 	if err != nil {
-		return nil, err
+		return nil, false, err
 	}
 	if !ended {
 		err = fmt.Errorf("%s/%s is still running after %s; gitstead ws stop --kill ends it", workspace, agent, opts.StopTimeout)
-		return nil, err
+		return nil, false, err
 	}
 	lease, err = agents.Acquire(path, holder)
-	return lease, err
+	return lease, true, err
 }

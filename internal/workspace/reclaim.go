@@ -192,6 +192,80 @@ func (h HeldReplica) CanReclaim() bool {
 	return can
 }
 
+// ReclaimableAt is when a claim finding no replica free may reclaim h on
+// its own: once it has been idle for after. can is false when no claim
+// does: after is 0, or h can't be reclaimed (CanReclaim).
+func (h HeldReplica) ReclaimableAt(after time.Duration) (at time.Time, can bool) {
+	if after <= 0 || !h.CanReclaim() {
+		return time.Time{}, false
+	}
+	at = h.LastActive.Add(after)
+	return at, true
+}
+
+// IdleReplica is a replica no run or claim is in: free for a claim to take
+// as it is, or holding work an agent has still to finish.
+type IdleReplica struct {
+	// HeldReplica says, of one holding work or being retired, when it last
+	// showed work and what keeps a claim from reclaiming it; of a free one,
+	// only its agent.
+	HeldReplica
+	// Free reports that it holds nothing an agent still has to finish
+	// (Vacant), going by what the last fetch saw of the remotes.
+	Free bool
+	// Holds says what work it holds, copy by copy; nothing when it is free
+	// or being retired.
+	Holds []string
+}
+
+// InspectIdle tells, for each of the named replicas of s, which no run or
+// claim is in, whether it is free and, if not, what it holds, how long it
+// has been idle and what keeps a claim from reclaiming it (InspectHeld);
+// ws is the workspace as recorded. All their copies are looked at at once,
+// Concurrency at a time; idle[i] is names[i]'s.
+func (s *Spec) InspectIdle(ctx context.Context, ws *state.WorkspaceState, names []string) []IdleReplica {
+	idle := make([]IdleReplica, len(names))
+	var replicas []Replica
+	var looked []int // looked[k] is the index in names of replicas[k]
+	var held []int   // the indexes in names of those InspectHeld is asked of
+	for i, name := range names {
+		idle[i].Agent = name
+		rs := ws.Replica(name)
+		r := s.Replica(name)
+		retiring := rs != nil && !rs.Retiring.IsZero()
+		if rs == nil || r == nil || retiring {
+			held = append(held, i)
+			continue
+		}
+		replicas = append(replicas, *r)
+		looked = append(looked, i)
+	}
+	looks := s.lookAll(ctx, replicas)
+	all := make([]int, len(looks))
+	for k := range looks {
+		all[k] = k
+	}
+	s.settleAll(ctx, looks, all)
+	for k, l := range looks {
+		i := looked[k]
+		if l.vacant() {
+			idle[i].Free = true
+			continue
+		}
+		idle[i].Holds = s.holds(replicas[k], l)
+		held = append(held, i)
+	}
+	heldNames := make([]string, len(held))
+	for k, i := range held {
+		heldNames[k] = names[i]
+	}
+	inspected := s.InspectHeld(ctx, ws, heldNames)
+	for k, i := range held {
+		idle[i].HeldReplica = inspected[k]
+	}
+	return idle
+}
+
 // Reclaimable returns those of held a claim may reclaim on its own at now,
 // longest idle first: those it can (CanReclaim) idle for after at least.
 // With after 0, none.
@@ -201,9 +275,8 @@ func Reclaimable(held []HeldReplica, after time.Duration, now time.Time) []HeldR
 	}
 	var out []HeldReplica
 	for _, h := range held {
-		idle := now.Sub(h.LastActive)
-		eligible := h.CanReclaim() && idle >= after
-		if eligible {
+		at, can := h.ReclaimableAt(after)
+		if can && !at.After(now) {
 			out = append(out, h)
 		}
 	}

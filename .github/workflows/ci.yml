@@ -127,13 +127,21 @@ jobs:
           mode: verify
           required: ${{ steps.required.outputs.jobs }}
           variables: ${{ toJSON(vars) }}
+  # launchd, the process table, the exclusive rename and case-insensitive
+  # paths are macOS's own code, which the Linux leg never compiles. The
+  # hosted macOS leg runs when the repository variable MACOS_CI is "on".
   test:
     needs: scope
     if: contains(needs.scope.outputs.jobs, '"test"')
     permissions:
       contents: read
       id-token: write
-    runs-on: arc-gitstead
+    strategy:
+      fail-fast: false
+      matrix:
+        os: ${{ fromJSON(vars.MACOS_CI == 'on' && '["arc-gitstead","macos-latest"]' || '["arc-gitstead"]') }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
     env:
       PACKAGES: ${{ needs.scope.outputs.test-packages }}
     steps:
@@ -143,6 +151,7 @@ jobs:
       - uses: ashtonian/go-ci-actions@0811736d358decb5154f7223573037b93338a520 # v1.17.0
         with:
           go-version-file: go.mod
+          workload: ${{ toJSON(matrix) }}
       # PACKAGES is a space-separated list of package directories.
       - name: Build
         run: |
@@ -152,7 +161,9 @@ jobs:
         run: |
           read -r -a packages <<<"$PACKAGES"
           go vet "${packages[@]}"
+      # Formatting doesn't vary by platform, and macOS's bash has no mapfile.
       - name: gofmt
+        if: runner.os == 'Linux'
         run: |
           read -r -a packages <<<"$PACKAGES"
           mapfile -t dirs < <(go list -f '{{.Dir}}' "${packages[@]}")

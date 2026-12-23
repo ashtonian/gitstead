@@ -579,7 +579,7 @@ itself. A malformed pattern in config fails validation.
 | `bootstrap` | One-command machine setup: init (if missing) → doctor → discover --apply → sync → install-agent. `--profile` (tag scope; also names the schedule and limits it to the tag), `--no-agent`, `--dry-run`. A schedule of that name another tool installed is left alone: the step is skipped, saying so, and bootstrap still succeeds. |
 | `plan [--json]` | Discover and show every change config asks for -- repos and workspaces -- with drift and blocked changes. Changes nothing. |
 | `apply [--yes]` | Discover and make every change, including moves and removals; asks before those unless `--yes` (refuses without a terminal). Saves state after each change; non-zero exit if any change failed or was blocked. |
-| `doctor` | Offline, read-only preflight: git present, config valid (naming the config file and fragments read, in merge order), base_dir writable, provider tokens resolve, configured SSH keys exist, whether a sync is running, state lock free within 5s (held longer, its holder is reported as stuck), each recorded schedule installed with its binary present and lingering on (systemd), doctor itself passing in each schedule's recorded environment, each schedule another tool installed under gitstead's naming reported at info (`background sync <job> is installed by another tool (<where>); doctor does not check its environment`), never as missing, tracked repos on disk with matching origin. Non-zero exit on failure. |
+| `doctor` | Offline, read-only preflight: git present, config valid (naming the config file and fragments read, in merge order), base_dir writable, provider tokens resolve, configured SSH keys exist, whether a sync is running, state lock free within 5s (held longer, its holder is reported as stuck), each recorded schedule installed with its binary present and lingering on (systemd), doctor itself passing in each schedule's recorded environment, each schedule another tool installed under gitstead's naming reported at info (`background sync <job> is installed by another tool (<where>); doctor does not check its environment`), never as missing, the last sync's age -- a failure when a schedule is installed and none has run for `sync.stale_after` (or twice the shortest recorded interval, if longer) --, tracked repos on disk with matching origin, each repo and workspace copy with `failed_runs` or a standing fetch, backup or offsite error (longest failing first, ten at most; a warning until it has failed for `sync.stale_after`, then a failure). Non-zero exit on failure. |
 | `install-agent` | Install a named background sync (`--name`, default `default`) running `sync --quiet` plus its selection (`--repos`/`--tag`/`--set`) every `--interval` (must divide an hour or a day). Records a stable binary path (refuses `/nix/store`, Cellar and temporary paths), the current `PATH` and a long-lived `SSH_AUTH_SOCK`; runs at nice 10 with idle I/O. launchd: LaunchAgent, or `--daemon` LaunchDaemon with `UserName` via sudo. systemd: `OnCalendar=` + `Persistent=true`; `--linger` enables lingering. cron: refuses to rewrite an unreadable crontab, backs it up first, touches only lines with its marker. Recorded in state under `schedules`; `--list`, `--uninstall`, `--print`. Another tool's schedule: `scheduler.Host.Definitions` finds every schedule defined under gitstead's naming -- launchd agents and daemons labelled `com.ashtonian.gitstead[.<name>]`, systemd user units `gitstead[-<name>].service`/`.timer`, crontab lines with the marker -- and one that state doesn't record by that name, kind and daemon flag is another tool's (`unmanagedSchedules`). Installing or (`--uninstall`) removing a schedule of its name and backend is refused, naming its files, with nothing changed, `--print` included; `--force` replaces it (removing one in another backend) or removes it. A crontab that can't be read fails the check. |
 | `run [--set/--tag/--repos] -- <cmd>` | Run a command in each matching repo (parallel, bounded by concurrency). `--fail-fast`; non-zero exit if any failed. |
 | `manifest export [--out]` / `import <file>` | Portable `{url,tags,path,account,ssh_key}` manifest of the tracked set, to rehydrate a new machine (captures manual adoptions). import is idempotent and clones over the url's transport, or a `repo` entry's over `CloneProtocolFor`. An entry naming an account (which must exist) or an SSH key is first kept where config reads it -- the shared `manifest:`, else config's `repos:`, edited in place -- so the clone gets that identity and key, and keeps them; export writes each repo's `repos:` or manifest binding. |
@@ -674,7 +674,9 @@ path_template: "{{.Host}}/{{.Owner}}/{{.Name}}"
 # repos: entries given by `repo:` key; a `url:` entry keeps its URL's.
 clone_protocol: "ssh"
 
-# Max concurrent git operations (clone, fetch, backup).
+# Max concurrent git operations (clone, fetch, backup). The views that only
+# read working trees (ws status, ws overview, status --live, top) read this
+# many at once and no more than a third of the CPUs (at least 2).
 concurrency: 8
 
 # How long a command waits for another run's state write before exiting 75.
@@ -716,6 +718,7 @@ workspace_defaults:
   agents: 1
   max_agents: 0              # replicas a declared workspace may grow to as runs and subagents claim them; 0 = agents
   reclaim_after: 72h         # a claim with none free retires, archived, the replica holding work idle longest past this; 0 = never
+  shrink_after: 72h          # a sync retires a vacant replica made past agents once it is idle this long; 0 = never
   runs_per_replica: one      # one | one_per_profile: each profile's run beside the others'
   agent_name: "agent-{{.N}}"
   branch: "agents/{{.Workspace}}/{{.Agent}}"
@@ -907,6 +910,17 @@ sync:
   # Otherwise update_skipped records why. Workspace copies are never updated.
   update: "off"
 
+  # With a schedule installed (gitstead's, or another tool's under gitstead's
+  # naming) and last_sync older than max(stale_after, 2 x the shortest recorded
+  # schedule interval), doctor fails and status says so. Also the age at which
+  # doctor reports a failing repo or copy as a problem, not a warning. 0: off.
+  stale_after: "24h"
+
+  # A fetch that finds a git lock file older than this, with no git command
+  # working in the repository (any of its worktrees, for a shared lock), fails
+  # with gitops.ErrLockAbandoned instead of being passed over. 0: never.
+  abandoned_lock_after: "1h"
+
 # ============================================================================
 # Config Changes
 # ============================================================================
@@ -1074,6 +1088,7 @@ notify:
   on_completion: false            # Notify on every sync completion (noisy for cron)
   on_stale: true                  # Notify when new stale repos detected
   on_waiting: true                # Notify when an agent is waiting for you
+  on_reclaim: true                # Notify when a claim reclaims an idle replica, archiving its work
   timeout: "10s"                  # how long sending one notification may take
   waiting_after: "30s"            # a tmux pane quiet this long after working is waiting; 0 = off
 
@@ -1296,6 +1311,9 @@ repos:
     current_branch: "feat/backup"
     last_fetch: "2026-04-17T10:30:00Z"
     last_fetch_error: ""
+    failed_runs: 0                 # runs of sync, backup or the offsite push in a row that failed for it
+    failing_since: ""              # when the first of them ran
+    last_failure: ""               # what the latest said: one line, at most 300 bytes
     mirror_path: "/Volumes/backup/git-mirrors/github.com/ashtonian/gitstead.git"   # where its mirror is
     last_mirror: "2026-10-13T06:00:00Z"
     last_mirror_error: ""
@@ -1326,7 +1344,7 @@ workspaces:
     base_ref: ""                 # "" = the upstream's default branch
     declared: true
     created_at: 2026-10-12T14:00:00Z
-    replicas:                    # one per agent
+    replicas:                    # one per agent, in name order (agent-9 before agent-10)
       - agent: agent-1
         path: "/Users/me/workspaces/app/agent-1"
         copies:                  # one per repo; the replica itself when there is one repo
@@ -1339,7 +1357,7 @@ workspaces:
             managed_config: {}   # a clone's managed git config
             published: 2026-10-12T17:00:00Z    # when ws publish last pushed the branch
             pr: https://github.com/ashtonian/gitstead/pull/42
-            last_backup: 2026-10-12T14:00:00Z   # backup and offsite status, as for repos
+            last_backup: 2026-10-12T14:00:00Z   # backup and offsite status, and failed_runs, failing_since and last_failure, as for repos
         retiring: ""             # when a retire began; set until it finishes
         port: 41000              # the agent's block of ports, given on first need, kept for the replica's life
         ports: 10
@@ -2257,7 +2275,10 @@ checkout, stdin empty, its own session (no terminal), git's batch
 environment plus `GITSTEAD_EVENT`, `GITSTEAD_PATH`, `GITSTEAD_REPO`,
 `GITSTEAD_SOURCE`, `GITSTEAD_WORKSPACE`, `GITSTEAD_AGENT`, `GITSTEAD_BRANCH`,
 stopped with its process group at `hooks.timeout` (killed 2 s after it is asked
-to end); output replaces `<state dir>/hooks/<name>.<event>.log`. The first
+to end); output replaces `<state dir>/hooks/<name>.<event>.log`, and `sync`
+removes the logs of checkouts state no longer records once they are a week
+old (`hook.Runner.Prune`, `hook.OrphanRetention`), so the folder holds two
+logs per recorded checkout and a week of others. The first
 failure stops the rest and returns `hook.Error` (command, log path, last 10 lines); the action still
 records the checkout and reports the failure with the command that re-runs it.
 
@@ -2317,6 +2338,40 @@ and untracked work is reported but isn't a failure: agents are expected to
 have WIP. `workspace.Spec.Baseline` is this comparison for `ws status`,
 `ws check`, `ws overview` and `ws pull` alike.
 
+`workspace.CopyHealth` keeps two lists. `Issues` are what a person should
+look at: a missing copy, a git lock, a rebase, merge or cherry-pick under
+way, a status that can't be read, a base that doesn't resolve. `Notes` are
+how a copy differs from one just set up and brought up to date, as work in
+it makes it: on another branch than its agent's, or behind what it is
+compared with. `ws status` counts the copies with issues as needing
+attention and shows both; `ws check` fails on either (`workspace.Remarked`).
+`--json` carries them as `issues` and `notes`.
+
+A copy is read with one `git status --porcelain=v2 --branch
+--untracked-files=normal --no-renames` (`gitops.GetStatus`): its branch, what
+is staged, changed and untracked, and its upstream with the commits ahead of
+and behind it, which is the comparison when the branch has one. A branch
+without an upstream costs one `rev-list` against what it started from, and a
+linked worktree one `rev-parse` for its git directories. One status reads the
+index once and uses git's untracked cache and file system monitor where the
+copy has them; gitstead runs git with `--no-optional-locks`, so it updates
+neither. Untracked files are asked for by name because
+`status.showUntrackedFiles` can hide them. A submodule whose only change is
+files it doesn't track is `git diff --quiet`'s to judge, since that follows
+`diff.ignoreSubmodules` and `submodule.<name>.ignore` where status always
+lists it. A repository with no commit is an error (`gitops.ErrNoCommits`).
+Copies are read `gitops.ScanConcurrency` at a time: `concurrency`, and no
+more than a third of the CPUs, at least 2. On a 12-CPU machine with 112
+copies, twelve of them of a 76,000-file repository, `ws overview` runs 279
+git processes in 8 s; reading more than four at once finished no sooner and
+used up to twice the CPU time.
+
+`ws status --idle` also inspects each replica no run or claim is in as a
+claim does (`Spec.InspectIdle`): free, or what it holds, when it last showed
+work (`Spec.InspectHeld`) and when a claim may reclaim it. That reads each
+such copy's files and history again, several times the cost of the rest, so
+it is asked for rather than done on every `ws status`.
+
 ### Pull
 
 `ws pull` brings each copy up to what `ws status` compares it with:
@@ -2359,8 +2414,12 @@ make room (see [Claims](#claims)).
 1. Check the agent's copies and print any issue (`--no-check` skips it).
 2. Take the lease `<state dir>/runs/<workspace>/<agent>.lease`: an exclusive
    non-blocking flock, holding a JSON record of the run (pid, profile, command,
-   launcher, terminal session). Held by another run, refuse. The kernel drops
-   the lock when the holder exits, so a held lease always means a live run.
+   launcher, terminal session). Held by another run, refuse. The agent the
+   run starts inherits the lease's descriptors (`Lease.Files`, as the
+   command's extra files), and the kernel drops the lock only when every
+   process holding them has exited: a held lease always means a live run or
+   a live agent. A run killed outright therefore leaves its agent holding the
+   replica (`Holder.RunGone`: the recorded pid is gone, the lock still held).
    Under `runs_per_replica: one_per_profile` (`Spec.ProfilesShare`,
    `workspace.TakeRun`) a named agent's run takes instead a shared flock on
    that lease and an exclusive one on its profile's,
@@ -2390,7 +2449,9 @@ make room (see [Claims](#claims)).
    on SIGTERM or SIGHUP hangs up: SIGHUP to the terminal's foreground group
    (the agent's job) and to the shell, which doesn't pass it on itself.
 5. Record the end and exit status (128+n for signal n), release the lease --
-   which ends the claims the run took for subagents -- and exec an
+   an explicit unlock, since something the agent started may still have the
+   descriptors open, which ends the claims the run took for subagents -- and
+   exec an
    interactive shell in the replica, with the same environment (`--no-shell`
    exits instead). A replica made past `agents` stays for a resume in place
    and the next claim; `ws release` and `ws prune` remove it.
@@ -2474,7 +2535,9 @@ tags of the same submodule checked out there, and a branch on any of its remotes
 counts, as it was last fetched. Commits whose work the copy's base (`Spec.Base`)
 already has don't count either (`gitops.Landed`, below).
 `workspace.Pick` takes, for
-a run's holder or a claim's, the first free replica in name order -- one that
+a run's holder or a claim's, the first free replica in name order
+(`state.CompareAgents`, a run of digits by its value; state keeps replicas
+in that order and sorts what it reads) -- one that
 holds nothing before one that is vacant because its work landed -- else the
 first name among `agent_name` 1..`max_agents` with no replica, recorded or
 being made; for each it takes the lease first and, for an existing replica,
@@ -2583,7 +2646,8 @@ the next. The replica it retired is made again (`Scope.Grow`) and readied as
 a new one, always started afresh, since a worktree made again comes back on
 its old agent branch. The claim says on stderr, whatever `--quiet` says, which
 replica it reclaimed, how long it had been idle and each archive with its
-`archives restore` command, and logs `ws_reclaim`. The held replicas are
+`archives restore` command, logs `ws_reclaim`, and under `notify.enabled`
+and `notify.on_reclaim` sends the same as a notification. The held replicas are
 inspected once (`Spec.InspectHeld`, `concurrency` replicas at a time) for both
 the reclaim and the refusal, and again only when the claim took a candidate's
 lease. With none reclaimable the `NoneFreeError` lists each replica holding
@@ -2610,6 +2674,18 @@ claims again. One a fragment holds (`FragmentError`), one at 64 and a
 workspace not created from config aren't offered, saying why. Quitting, or
 leaving the select, refuses with the `NoneFreeError`. `ws claim` and the
 worktree hooks never ask.
+
+A declared workspace also shrinks back to its `agents`. After its fetches,
+`sync` (not `--no-fetch`) asks each workspace for the replicas due
+(`Spec.Shrinkable`): made past `agents` (`Replica.OnDemand`), in no run or
+claim (`workspace.AgentState`), reclaimable in kind
+(`HeldReplica.CanReclaim`) and without a sign of work (`Spec.InspectHeld`)
+for `shrink_after`. Each is then retired as `ws release` retires one
+(`reapOnDemand`): fetched, kept unless vacant, and retired under its lease,
+which a run or claim that took it meanwhile keeps. The run reports them as
+`retired_replicas`, counts one it couldn't retire among its failures, and
+logs `replicas_retired` in its `sync` event. `shrink_after: 0`, a workspace
+config doesn't declare and a `shared` one retire none.
 
 `ws claim` takes a claim for a subagent of a running agent: `--for
 <workspace>/<agent>`, else `GITSTEAD_WORKSPACE`/`GITSTEAD_AGENT`, else the
@@ -2649,13 +2725,27 @@ claim exits non-zero, which fails the worktree's creation. `ws where [dir]` prin
 replica, deepest first; none in the workspace's own folder) and exits
 non-zero outside every workspace and in a shared folder, where `ws run` needs
 names, for shell launchers that route an agent started
-in a workspace through `ws run`.
+in a workspace through `ws run`. A folder is placed by what it is, not how it
+is spelled (`pathutil.Within`): a path that differs from a recorded one only
+by case is the same folder when the filesystem says the two are one file, as
+on macOS's default volumes, so a shell that got to its replica as
+`/volumes/data/...` is placed like one that got there as `/Volumes/Data/...`.
 
 `ws stop` reads the holder's pid from the lease, sends SIGTERM, and waits up to
 `--timeout` for the lease to be released; with `--kill`, it then SIGKILLs the
 holder and every descendant (from `ps`). It records `stop_requested`, so the
 agent shows as `stopping` meanwhile. A copy is never removed while its agent
-holds the lease, and a removed replica's lease file is deleted.
+holds the lease, and a removed replica's lease file is deleted. Before it
+signals, `agent.Stop` checks that the recorded pid still has the lease file
+open (`proclist.HoldingOpen`): when it doesn't, the run is gone and the pid
+may be another process's by now, so it signals nothing and fails with
+`ErrRunGone`, naming the processes that hold the lease.
+
+Processes are listed without cgo (`internal/proclist`): from `/proc` on
+Linux, from `lsof` on macOS, a quarter to half a second a call there, so
+only removal and stopping ask, never a claim. `WorkingIn` gives the
+processes whose working directory is a folder or below it, leaving out the
+asking process and its ancestors; `HoldingOpen`, those with a file open.
 
 `ws stop` refuses a claim (`ErrClaimed`) rather than signal the parent's pid,
 and stopping every agent of a workspace passes over claims, which end with
@@ -2784,14 +2874,33 @@ recorded as the copy's `pr`.
 1. Take the agent's lease (`gitstead retire` as its holder), so no `ws run`
    starts. Held by a run: with `--stop`, `agent.Stop` it and take the lease;
    otherwise keep every copy.
-2. Per copy, `RemoveCopy`: `gitops.InspectUniqueWork` (working tree, index,
+2. Keep every copy while a process is working in the replica's folder
+   (`gitops.CheckUnoccupied`, `ErrOccupied` naming each): deleting it would
+   pull the folder from under a shell or a server no lease speaks for. After
+   a stop, wait up to `--timeout` again for what the run started to go.
+   `gitops.RemoveClone` and `RemoveWorktree` ask the same of each folder
+   they delete, tracked repos' included, and a failure to list processes
+   counts as occupied. A claim reclaiming an idle replica asks before it
+   marks the replica retiring (`workspace.Occupied`), and leaves it unmarked.
+3. Per copy, `RemoveCopy`: keep one whose folder `RetireOptions.Guard`
+   refuses (`pathutil.Guard`, `ErrProtected`): a folder that is, or holds, one
+   gitstead is configured to work in -- `base_dir`, a workspace root, the
+   archive, backup, mirror, cache and state folders -- or that holds another
+   repo or copy on record that is on disk. A command makes the guard from
+   config and state as they are when it deletes (`deletionGuard`; a plan's
+   action, `reconcile.Env.Guard`), `remove --delete` and stale cleanup from
+   state re-read once the repo's lock is held; `ws rm --delete` asks it of
+   the workspace's cache folder too. Then `gitops.InspectUniqueWork`
+   (working tree, index,
    untracked files, stashes, unpushed commits, detached commits, an
    operation in progress, and each checked-out submodule from `git submodule
    status --recursive`); if anything would be lost, archive it (a verified
    bundle, one per submodule with work, the clone's `lfs/objects` hardlinked
    or copied to `<id>.lfs`, and `<id>.json` describing it all); then `git
-   worktree remove` or delete the clone. Any failure keeps the copy.
-3. Return a tombstone per copy removed and a catalog entry per archive; the
+   worktree remove` or delete the clone. Any failure keeps the copy. Files
+   git ignores are not inspected or archived: they are deleted with the
+   folder.
+4. Return a tombstone per copy removed and a catalog entry per archive; the
    caller drops the copies and records both (`State.Bury`, keeping the newest
    500 tombstones), then removes empty directories and the lease files of
    replicas that are gone.
@@ -2823,6 +2932,10 @@ made again.
   fast-forward or rebase cleanly as it was (see [Pull](#pull)).
 - A tracked repo with workspace copies, or with linked worktrees, is never
   untracked or deleted (`remove`, stale cleanup) until they are gone.
+- No deletion takes more than the clone or copy it is of: a folder that is,
+  or holds, a configured one, or that holds another repo or copy on record,
+  is kept (`pathutil.Guard`, see [Retire](#retire)), as is one a process is
+  working in.
 - Every archive -- of a retired copy, of a repo `remove --delete` or stale
   cleanup deleted, or of a clone `remove --archive` or `cleanup.policy:
   archive` moved whole -- is catalogued under `archives:` in state; `gitstead

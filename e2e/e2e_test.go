@@ -38,8 +38,15 @@ import (
 var binHome string
 
 // TestMain keeps git -- the tests' and gitstead's -- from the developer's git
-// config and from any repository the temporary directory sits inside.
+// config and from any repository the temporary directory sits inside, and
+// gitstead from the run of an agent the tests may have been started in.
 func TestMain(m *testing.M) {
+	for _, kv := range os.Environ() {
+		name, _, _ := strings.Cut(kv, "=")
+		if strings.HasPrefix(name, "GITSTEAD_") {
+			os.Unsetenv(name)
+		}
+	}
 	home, err := os.MkdirTemp("", "gitstead-e2e-home-")
 	if err != nil {
 		fmt.Fprintln(os.Stderr, err)
@@ -3386,6 +3393,11 @@ fleets:
 	refused("already running", "ws", "run", "app", "agent-1", "--profile", "claude", "--no-check", "--no-shell")
 	refused("codex: pid", "ws", "run", "solo", "agent-1", "--profile", "claude", "--no-check", "--no-shell")
 	refused("2 runs share app/agent-1", "ws", "claim", "--for", "app/agent-1")
+	// Asked from inside a run of another workspace's agent of the same
+	// name, it is still not that run's.
+	env.extraEnv = []string{"GITSTEAD_WORKSPACE=elsewhere", "GITSTEAD_AGENT=agent-1", "GITSTEAD_RUN=1"}
+	refused("2 runs share app/agent-1", "ws", "claim", "--for", "app/agent-1")
+	env.extraEnv = nil
 
 	// Each group's plan says what runs of its own profile, not the other's.
 	var claudePlan plan

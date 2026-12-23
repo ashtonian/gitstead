@@ -27,6 +27,7 @@ import (
 	"time"
 
 	"github.com/ashtonian/gitstead/internal/hook"
+	"github.com/ashtonian/gitstead/internal/pathutil"
 	"github.com/ashtonian/gitstead/internal/state"
 )
 
@@ -131,7 +132,8 @@ func (p *Plan) MarshalJSON() ([]byte, error) {
 	if out.Blocked == nil {
 		out.Blocked = []Blocked{}
 	}
-	return json.Marshal(out)
+	data, err := json.Marshal(out)
+	return data, err
 }
 
 // Merge appends other's contents to p.
@@ -158,7 +160,8 @@ func (p *Plan) Split() (parallel, serial *Plan) {
 
 // Empty reports whether the plan changes nothing.
 func (p *Plan) Empty() bool {
-	return len(p.Actions) == 0 && len(p.Drift) == 0 && len(p.Blocked) == 0
+	empty := len(p.Actions) == 0 && len(p.Drift) == 0 && len(p.Blocked) == 0
+	return empty
 }
 
 // Disruptive counts the plan's disruptive actions.
@@ -199,18 +202,29 @@ type Env struct {
 	// StateDir is the state file's directory, where agents' runs keep their
 	// leases.
 	StateDir string
-	// KeepDirs are directories never removed when a move leaves its old
-	// parents empty, such as base_dir and the workspace root.
+	// KeepDirs are the folders gitstead is configured to work in, such as
+	// base_dir and the workspace root: never deleted, nor removed when a
+	// move leaves them empty.
 	KeepDirs []string
 	Now      func() time.Time
+}
+
+// Guard refuses the deletion of a folder that is, or holds, one of KeepDirs
+// or a folder State records. It reads State, so it is for serial actions.
+func (env *Env) Guard() pathutil.Guard {
+	recorded := env.State.Paths()
+	guard := pathutil.NewGuard(env.KeepDirs, recorded)
+	return guard
 }
 
 // Time is the current time, from Now when set.
 func (env *Env) Time() time.Time {
 	if env.Now != nil {
-		return env.Now()
+		injected := env.Now()
+		return injected
 	}
-	return time.Now()
+	now := time.Now()
+	return now
 }
 
 // ErrSkipped marks an action not run because an earlier action on the same
@@ -225,7 +239,10 @@ type Result struct {
 }
 
 // Safe selects the actions that move and delete nothing.
-func Safe(a Action) bool { return !a.Disruptive }
+func Safe(a Action) bool {
+	safe := !a.Disruptive
+	return safe
+}
 
 // All selects every action.
 func All(Action) bool { return true }
@@ -238,13 +255,17 @@ func None(Action) bool { return false }
 func RemoveEmptyParents(env *Env, path string) {
 	keep := map[string]bool{"/": true}
 	for _, d := range env.KeepDirs {
-		keep[filepath.Clean(d)] = true
+		kept := filepath.Clean(d)
+		keep[kept] = true
 	}
-	if home, err := os.UserHomeDir(); err == nil {
-		keep[filepath.Clean(home)] = true
+	home, err := os.UserHomeDir()
+	if err == nil {
+		kept := filepath.Clean(home)
+		keep[kept] = true
 	}
 	for dir := filepath.Dir(path); !keep[dir] && dir != filepath.Dir(dir); dir = filepath.Dir(dir) {
-		if os.Remove(dir) != nil {
+		err = os.Remove(dir)
+		if err != nil {
 			return
 		}
 	}

@@ -297,3 +297,77 @@ func TestTakeHeld(t *testing.T) {
 		t.Errorf("a run beside the claim = %v, want ErrRunning", err)
 	}
 }
+
+// Of the replicas no run or claim is in, one holding nothing is free, one
+// holding work says what and since when, and one being retired says so.
+func TestInspectIdle(t *testing.T) {
+	for _, isolation := range []string{config.IsolationWorktree, config.IsolationClone} {
+		t.Run(isolation, func(t *testing.T) {
+			w := heldWorld(t, isolation)
+			worked := time.Now().Add(-72 * time.Hour).Truncate(time.Second)
+			copyPath := w.st.Workspaces["app"].Replica("agent-2").Copies[0].Path
+			gitAt(t, copyPath, worked, "commit", "-q", "--allow-empty", "-m", "work")
+			ws := w.st.Workspaces["app"]
+			spec := workspace.FromState(w.cfg, w.st, ws)
+
+			idle := spec.InspectIdle(context.Background(), ws, []string{"agent-1", "agent-2", "agent-9"})
+
+			free, held, unknown := idle[0], idle[1], idle[2]
+			if !free.Free || free.Agent != "agent-1" || len(free.Holds) != 0 {
+				t.Errorf("a replica just made: %+v, want it free", free)
+			}
+			if held.Free || held.Agent != "agent-2" || len(held.Holds) == 0 || held.Err != nil {
+				t.Fatalf("a replica with a commit of its own: %+v, want it holding work", held)
+			}
+			if !strings.Contains(strings.Join(held.Holds, "; "), "commit") {
+				t.Errorf("what it holds: %v, want its commit", held.Holds)
+			}
+			if held.LastActive.IsZero() {
+				t.Errorf("a replica holding work: last active unknown: %+v", held)
+			}
+			if unknown.Free || unknown.Err == nil {
+				t.Errorf("a replica that isn't recorded: %+v, want an error", unknown)
+			}
+
+			retiring := time.Now().Truncate(time.Second)
+			w.updateReplica("agent-1", func(r *state.ReplicaState) {
+				r.Retiring = retiring
+			})
+			ws = w.st.Workspaces["app"]
+
+			idle = spec.InspectIdle(context.Background(), ws, []string{"agent-1"})
+
+			if idle[0].Free || !idle[0].Retiring.Equal(retiring) {
+				t.Errorf("a replica being retired: %+v, want it neither free nor reclaimable", idle[0])
+			}
+		})
+	}
+}
+
+func TestReclaimableAt(t *testing.T) {
+	last := time.Date(2026, 6, 1, 12, 0, 0, 0, time.UTC)
+	week := 7 * 24 * time.Hour
+	held := workspace.HeldReplica{Agent: "agent-1", LastActive: last}
+	withWorktree := held
+	withWorktree.Worktrees = []string{"/ws/app/agent-1/scratch"}
+	tests := []struct {
+		name  string
+		held  workspace.HeldReplica
+		after time.Duration
+		want  time.Time
+		can   bool
+	}{
+		{"idle for reclaim_after", held, week, last.Add(week), true},
+		{"reclaim_after 0", held, 0, time.Time{}, false},
+		{"a linked worktree depends on it", withWorktree, week, time.Time{}, false},
+		{"last active unknown", workspace.HeldReplica{Agent: "agent-1"}, week, time.Time{}, false},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			at, can := tt.held.ReclaimableAt(tt.after)
+			if can != tt.can || !at.Equal(tt.want) {
+				t.Errorf("ReclaimableAt = %v, %v; want %v, %v", at, can, tt.want, tt.can)
+			}
+		})
+	}
+}

@@ -62,6 +62,12 @@ type WorkspaceDefaults struct {
 	// past it -- its work archived -- and makes it afresh. Any work in the
 	// replica starts the time over. 0 never reclaims one.
 	ReclaimAfter time.Duration `koanf:"reclaim_after" yaml:"reclaim_after" default:"72h" validate:"min=0"`
+	// ShrinkAfter is how long a replica made past Agents stays once no run
+	// or claim is in it and it holds nothing an agent has still to finish:
+	// the sync that finds it without a sign of work for this long retires
+	// it, so a workspace that grew for a burst of work goes back to its
+	// Agents. 0 keeps every replica until ws prune or ws retire.
+	ShrinkAfter time.Duration `koanf:"shrink_after" yaml:"shrink_after" default:"72h" validate:"min=0"`
 	// RunsPerReplica is how many runs a replica holds at once: one, of any
 	// profile; or one_per_profile, so different profiles' agents work in
 	// the same replica side by side. A replica claimed for a run or a
@@ -109,6 +115,8 @@ type Workspace struct {
 	MaxAgents int    `koanf:"max_agents"  yaml:"max_agents,omitempty" validate:"min=0,max=64"`
 	// ReclaimAfter: see WorkspaceDefaults.ReclaimAfter; nil for that.
 	ReclaimAfter *time.Duration `koanf:"reclaim_after" yaml:"reclaim_after,omitempty" validate:"omitempty,min=0"`
+	// ShrinkAfter: see WorkspaceDefaults.ShrinkAfter; nil for that.
+	ShrinkAfter *time.Duration `koanf:"shrink_after" yaml:"shrink_after,omitempty" validate:"omitempty,min=0"`
 	// RunsPerReplica: see WorkspaceDefaults.RunsPerReplica.
 	RunsPerReplica string              `koanf:"runs_per_replica" yaml:"runs_per_replica,omitempty" validate:"omitempty,oneof=one one_per_profile"`
 	AgentName      string              `koanf:"agent_name"  yaml:"agent_name,omitempty"`
@@ -167,6 +175,9 @@ func (c *Config) WithDefaults(w Workspace) Workspace {
 	}
 	if w.ReclaimAfter == nil {
 		w.ReclaimAfter = &d.ReclaimAfter
+	}
+	if w.ShrinkAfter == nil {
+		w.ShrinkAfter = &d.ShrinkAfter
 	}
 	if w.RunsPerReplica == "" {
 		w.RunsPerReplica = d.RunsPerReplica

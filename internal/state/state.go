@@ -99,6 +99,7 @@ type RepoState struct {
 	BackupStatus   `yaml:",inline"`
 	OffsiteStatus  `yaml:",inline"`
 	MirrorStatus   `yaml:",inline"`
+	FailureStreak  `yaml:",inline"`
 }
 
 // MirrorStatus is the repo's mirror, when it is mirrored.
@@ -220,6 +221,12 @@ func Load(path string) (*State, error) {
 		err = fmt.Errorf("migrating state file %s: %w", path, err)
 		return nil, err
 	}
+	// Replicas are recorded as they were made; every reader wants them by
+	// name, so a file from before that, or one edited by hand, is put right
+	// as it is read.
+	for _, ws := range s.Workspaces {
+		ws.SortReplicas()
+	}
 	return s, nil
 }
 
@@ -249,7 +256,8 @@ func (s *State) migrate(data []byte) error {
 		}
 	}
 	if s.Version < 4 {
-		if err := s.runsFromV3(data); err != nil {
+		err := s.runsFromV3(data)
+		if err != nil {
 			return err
 		}
 	}
@@ -268,7 +276,8 @@ func (s *State) runsFromV3(data []byte) error {
 			} `yaml:"replicas"`
 		} `yaml:"workspaces"`
 	}
-	if err := yaml.Unmarshal(data, &old); err != nil {
+	err := yaml.Unmarshal(data, &old)
+	if err != nil {
 		return err
 	}
 	for name, ows := range old.Workspaces {

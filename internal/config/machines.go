@@ -48,6 +48,7 @@ type MachineWorkspaceDefaults struct {
 	Agents         *int              `koanf:"agents"     yaml:"agents,omitempty"     validate:"omitempty,min=1,max=64"`
 	MaxAgents      *int              `koanf:"max_agents" yaml:"max_agents,omitempty" validate:"omitempty,min=0,max=64"`
 	ReclaimAfter   *time.Duration    `koanf:"reclaim_after" yaml:"reclaim_after,omitempty" validate:"omitempty,min=0"`
+	ShrinkAfter    *time.Duration    `koanf:"shrink_after" yaml:"shrink_after,omitempty" validate:"omitempty,min=0"`
 	RunsPerReplica *string           `koanf:"runs_per_replica" yaml:"runs_per_replica,omitempty" validate:"omitempty,oneof=one one_per_profile"`
 	AgentName      *string           `koanf:"agent_name" yaml:"agent_name,omitempty"`
 	Branch         *string           `koanf:"branch"     yaml:"branch,omitempty"`
@@ -254,6 +255,7 @@ func (d *MachineWorkspaceDefaults) over(base WorkspaceDefaults) WorkspaceDefault
 		base.MaxAgents = *d.MaxAgents
 	}
 	setIf(&base.ReclaimAfter, d.ReclaimAfter)
+	setIf(&base.ShrinkAfter, d.ShrinkAfter)
 	base.Env = mergeEnv(base.Env, d.Env)
 	return base
 }
@@ -311,6 +313,9 @@ func (w Workspace) over(base Workspace) Workspace {
 	}
 	if w.ReclaimAfter != nil {
 		base.ReclaimAfter = w.ReclaimAfter
+	}
+	if w.ShrinkAfter != nil {
+		base.ShrinkAfter = w.ShrinkAfter
 	}
 	if w.RemoteSync != nil {
 		base.RemoteSync = w.RemoteSync

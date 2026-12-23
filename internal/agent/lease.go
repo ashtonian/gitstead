@@ -61,20 +61,40 @@ type RunRef struct {
 	Started      time.Time `json:"started"`
 }
 
+// RunGone reports whether the process that took the lease h describes has
+// exited. For a lease that is still held, that is a run killed outright
+// while the agent it started lives on, holding the lease it inherited. A
+// pid that was given to another process since reads as alive, so this is
+// for telling a person, not for deciding whom to signal.
+func (h Holder) RunGone() bool {
+	if h.Claim() || h.PID <= 0 {
+		return false
+	}
+	err := syscall.Kill(h.PID, 0)
+	gone := errors.Is(err, syscall.ESRCH)
+	return gone
+}
+
 // Claim reports whether h is a subagent's claim rather than a run's lease.
-func (h Holder) Claim() bool { return h.Parent != nil }
+func (h Holder) Claim() bool {
+	claimed := h.Parent != nil
+	return claimed
+}
 
 // Ref is the run h is, as agent's: what a claim it takes records.
 func (h Holder) Ref(agent string) RunRef {
-	return RunRef{Agent: agent, ProfileLease: h.ProfileLease, PID: h.PID, Started: h.Started}
+	ref := RunRef{Agent: agent, ProfileLease: h.ProfileLease, PID: h.PID, Started: h.Started}
+	return ref
 }
 
 // leaseIn is where run's own lease is in runsDir, a workspace's.
 func (r RunRef) leaseIn(runsDir string) string {
 	if r.ProfileLease != "" {
-		return filepath.Join(runsDir, r.Agent, r.ProfileLease+".lease")
+		profile := filepath.Join(runsDir, r.Agent, r.ProfileLease+".lease")
+		return profile
 	}
-	return filepath.Join(runsDir, r.Agent+".lease")
+	whole := filepath.Join(runsDir, r.Agent+".lease")
+	return whole
 }
 
 // Is reports whether r is the run other names. A zero other.Started
@@ -83,14 +103,18 @@ func (r RunRef) Is(other RunRef) bool {
 	if r.Agent != other.Agent || r.PID != other.PID {
 		return false
 	}
-	return other.Started.IsZero() || r.Started.Equal(other.Started)
+	same := other.Started.IsZero() || r.Started.Equal(other.Started)
+	return same
 }
 
 // Lease is an agent's claim on its replica while it runs: an exclusive
-// flock on a file under the state directory. The kernel releases it when
-// the holder exits, however it exits, so a held lease always means a live
-// run. A subagent's claim is the same file holding a Holder whose Parent
-// names a run: held while that run's own lease is.
+// flock on a file under the state directory. The lock belongs to the open
+// file, which the run hands to the agent it starts (Files), so the kernel
+// releases it only once the run and everything it started have exited,
+// however they exit: a held lease always means something of the run is
+// alive, though the run's own process may be gone (Holder.RunGone). A
+// subagent's claim is the same file holding a Holder whose Parent names a
+// run: held while that run's own lease is.
 //
 // Runs of different profiles can share a replica (AcquireShared): each
 // holds a shared flock on the replica's lease, so nothing takes the replica
@@ -106,7 +130,8 @@ type Lease struct {
 // LeasePath is where the lease of an agent in a workspace lives, under dir
 // (the state file's directory).
 func LeasePath(dir, workspace, agent string) string {
-	return filepath.Join(dir, "runs", workspace, agent+".lease")
+	path := filepath.Join(dir, "runs", workspace, agent+".lease")
+	return path
 }
 
 // commandKey is the profile lease of a run of a command rather than a
@@ -125,13 +150,15 @@ func ProfileKey(profile string) string {
 // ProfileLeasePath is where the lease of a profile's run lives in a replica
 // whose lease is at path and whose profiles share it.
 func ProfileLeasePath(path, profile string) string {
-	return filepath.Join(profilesDir(path), ProfileKey(profile)+".lease")
+	own := filepath.Join(profilesDir(path), ProfileKey(profile)+".lease")
+	return own
 }
 
 // profilesDir holds the profile leases of the replica whose lease is at
 // path.
 func profilesDir(path string) string {
-	return strings.TrimSuffix(path, ".lease")
+	dir := strings.TrimSuffix(path, ".lease")
+	return dir
 }
 
 // profileLeases lists the profile leases of the replica whose lease is at
@@ -146,7 +173,8 @@ func profileLeases(path string) []string {
 // one, or its profile's when h shares the replica.
 func LeaseOf(path string, h Holder) string {
 	if h.ProfileLease != "" {
-		return filepath.Join(profilesDir(path), h.ProfileLease+".lease")
+		own := filepath.Join(profilesDir(path), h.ProfileLease+".lease")
+		return own
 	}
 	return path
 }
@@ -164,11 +192,13 @@ func Acquire(path string, holder Holder) (*Lease, error) {
 		err = fmt.Errorf("locking %s: %w", path, err)
 		return nil, err
 	}
-	if err := claimedErr(f, path); err != nil {
+	err = claimedErr(f, path)
+	if err != nil {
 		f.Close()
 		return nil, err
 	}
-	if err := write(f, holder); err != nil {
+	err = write(f, holder)
+	if err != nil {
 		f.Close()
 		err = fmt.Errorf("writing %s: %w", path, err)
 		return nil, err
@@ -193,7 +223,8 @@ func AcquireShared(path string, holder Holder) (*Lease, error) {
 		err = fmt.Errorf("locking %s: %w", path, err)
 		return nil, err
 	}
-	if err := claimedErr(replica, path); err != nil {
+	err = claimedErr(replica, path)
+	if err != nil {
 		replica.Close()
 		return nil, err
 	}
@@ -208,7 +239,8 @@ func AcquireShared(path string, holder Holder) (*Lease, error) {
 		return nil, err
 	}
 	holder.ProfileLease = ProfileKey(holder.Profile)
-	if err := write(f, holder); err != nil {
+	err = write(f, holder)
+	if err != nil {
 		f.Close()
 		replica.Close()
 		err = fmt.Errorf("writing %s: %w", own, err)
@@ -234,7 +266,8 @@ func claimedErr(f *os.File, path string) error {
 func runningErr(path string) error {
 	held := Holders(path)
 	if len(held) == 0 {
-		if h, ok := Read(path); ok {
+		h, ok := Read(path)
+		if ok {
 			held = []Holder{h}
 		}
 	}
@@ -257,12 +290,14 @@ func runningErr(path string) error {
 // subagent's claim holding it whole, else each profile's run sharing it,
 // by profile.
 func Holders(path string) []Holder {
-	if h, held := Read(path); held {
-		return []Holder{h}
+	whole, held := Read(path)
+	if held {
+		return []Holder{whole}
 	}
 	var out []Holder
 	for _, p := range profileLeases(path) {
-		if h, held := Read(p); held {
+		h, shared := Read(p)
+		if shared {
 			out = append(out, h)
 		}
 	}
@@ -275,7 +310,8 @@ func Holders(path string) []Holder {
 // such a claim would be over as it was written.
 func Claim(path string, holder Holder) error {
 	if holder.Parent == nil {
-		return errors.New("a claim needs the run it is taken for")
+		err := errors.New("a claim needs the run it is taken for")
+		return err
 	}
 	lease, err := Acquire(path, holder)
 	if err != nil {
@@ -306,7 +342,8 @@ func Unclaim(path string, of *RunRef) error {
 		return err
 	}
 	defer f.Close()
-	if err := flockRetry(f, syscall.LOCK_EX); err != nil {
+	err = flockRetry(f, syscall.LOCK_EX)
+	if err != nil {
 		if errors.Is(err, syscall.EWOULDBLOCK) {
 			return ErrRunning
 		}
@@ -321,7 +358,8 @@ func Unclaim(path string, of *RunRef) error {
 		err = fmt.Errorf("%w by this run: a subagent of %s's run (pid %d) claimed it", ErrNotClaimed, h.Parent.Agent, h.Parent.PID)
 		return err
 	}
-	return f.Truncate(0)
+	err = f.Truncate(0)
+	return err
 }
 
 // lockFile opens the lease at path, creating it and its folder, and locks
@@ -371,7 +409,8 @@ func isFileAt(f *os.File, path string) bool {
 	if err != nil {
 		return false
 	}
-	return os.SameFile(opened, current)
+	same := os.SameFile(opened, current)
+	return same
 }
 
 // flockRetry locks f how (LOCK_EX or LOCK_SH), retrying briefly: a Read
@@ -380,7 +419,8 @@ func isFileAt(f *os.File, path string) bool {
 func flockRetry(f *os.File, how int) error {
 	var err error
 	for range 5 {
-		if err = syscall.Flock(int(f.Fd()), how|syscall.LOCK_NB); !errors.Is(err, syscall.EWOULDBLOCK) {
+		err = syscall.Flock(int(f.Fd()), how|syscall.LOCK_NB)
+		if !errors.Is(err, syscall.EWOULDBLOCK) {
 			return err
 		}
 		time.Sleep(20 * time.Millisecond)
@@ -394,7 +434,8 @@ func write(f *os.File, holder Holder) error {
 	if err != nil {
 		return err
 	}
-	if err := f.Truncate(0); err != nil {
+	err = f.Truncate(0)
+	if err != nil {
 		return err
 	}
 	_, err = f.WriteAt(data, 0)
@@ -405,14 +446,36 @@ func write(f *os.File, holder Holder) error {
 func decode(f *os.File) (Holder, bool) {
 	var h Holder
 	data, err := io.ReadAll(io.NewSectionReader(f, 0, 1<<20))
-	if err != nil || len(data) == 0 || json.Unmarshal(data, &h) != nil {
+	if err != nil || len(data) == 0 {
+		return Holder{}, false
+	}
+	err = json.Unmarshal(data, &h)
+	if err != nil {
 		return Holder{}, false
 	}
 	return h, true
 }
 
+// Files are the lease's open files, for the run to hand to the agent it
+// starts (exec.Cmd.ExtraFiles). The lock is on the open file, not the
+// process: while the agent, or anything it started, still has one of these
+// open, the lease stays held, so a run that is killed doesn't leave a live
+// agent in a replica that looks free.
+func (l *Lease) Files() []*os.File {
+	if l == nil || l.f == nil {
+		return nil
+	}
+	files := []*os.File{l.f}
+	if l.shared != nil {
+		files = append(files, l.shared)
+	}
+	return files
+}
+
 // Release gives the lease up: its own, then its share of the replica,
-// which records nothing of it.
+// which records nothing of it. Both are unlocked, not just closed: the
+// agent's processes may still have them open (Files), and closing this
+// process's descriptor alone would leave the lease theirs.
 func (l *Lease) Release() {
 	if l == nil || l.f == nil {
 		return
@@ -422,6 +485,7 @@ func (l *Lease) Release() {
 	l.f.Close()
 	l.f = nil
 	if l.shared != nil {
+		_ = syscall.Flock(int(l.shared.Fd()), syscall.LOCK_UN)
 		l.shared.Close()
 		l.shared = nil
 	}
@@ -452,7 +516,8 @@ func inspect(path string) (h Holder, locked, recorded bool) {
 	// A lease we can share is held by no run -- runs sharing a replica
 	// hold their own profiles' -- and no Acquire or Unclaim is halfway
 	// through writing it.
-	if err := syscall.Flock(int(f.Fd()), syscall.LOCK_SH|syscall.LOCK_NB); err != nil {
+	err = syscall.Flock(int(f.Fd()), syscall.LOCK_SH|syscall.LOCK_NB)
+	if err != nil {
 		h, recorded = decode(f)
 		return h, true, recorded
 	}
@@ -469,7 +534,8 @@ func runHolds(path string, run RunRef) bool {
 		return false
 	}
 	h, locked, _ := inspect(own)
-	return locked && h.PID == run.PID && h.Started.Equal(run.Started)
+	holds := locked && h.PID == run.PID && h.Started.Equal(run.Started)
+	return holds
 }
 
 // Wait waits up to timeout for the lease at path to be released, checking
@@ -477,7 +543,8 @@ func runHolds(path string, run RunRef) bool {
 func Wait(path string, timeout, poll time.Duration) bool {
 	deadline := time.Now().Add(timeout)
 	for {
-		if _, held := Read(path); !held {
+		_, held := Read(path)
+		if !held {
 			return true
 		}
 		if time.Now().After(deadline) {
@@ -512,15 +579,18 @@ func forget(path string) bool {
 		return false
 	}
 	defer f.Close()
-	if syscall.Flock(int(f.Fd()), syscall.LOCK_EX|syscall.LOCK_NB) != nil {
+	err = syscall.Flock(int(f.Fd()), syscall.LOCK_EX|syscall.LOCK_NB)
+	if err != nil {
 		return false
 	}
-	if h, recorded := decode(f); recorded && h.Claim() && runHolds(path, *h.Parent) {
+	h, recorded := decode(f)
+	if recorded && h.Claim() && runHolds(path, *h.Parent) {
 		return false
 	}
 	if !isFileAt(f, path) {
 		return false
 	}
 	err = os.Remove(path)
-	return err == nil || errors.Is(err, fs.ErrNotExist)
+	gone := err == nil || errors.Is(err, fs.ErrNotExist)
+	return gone
 }

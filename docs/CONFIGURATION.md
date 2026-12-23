@@ -141,7 +141,8 @@ is told where it is:
 The first command that fails stops the rest. The checkout is kept and
 recorded either way -- a failed `npm ci` doesn't cost the clone -- and the
 failure is reported with the end of its output; the whole run is in
-`<state dir>/hooks/<checkout>.<event>.log` (the last run of each). Fix it and
+`<state dir>/hooks/<checkout>.<event>.log` (the last run of each; `sync`
+removes the logs of checkouts that are gone, a week after their last run). Fix it and
 run the hooks again with `gitstead hooks post-clone <repos>` or `gitstead hooks
 post-create <workspace> [agents]`. Moving a copy or a repo runs nothing.
 Hooks come only from your config, never from a repository, so cloning

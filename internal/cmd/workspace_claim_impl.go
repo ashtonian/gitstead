@@ -17,6 +17,7 @@ import (
 	agents "github.com/ashtonian/gitstead/internal/agent"
 	"github.com/ashtonian/gitstead/internal/config"
 	"github.com/ashtonian/gitstead/internal/gitops"
+	"github.com/ashtonian/gitstead/internal/pathutil"
 	"github.com/ashtonian/gitstead/internal/reconcile"
 	"github.com/ashtonian/gitstead/internal/state"
 	"github.com/ashtonian/gitstead/internal/workspace"
@@ -102,7 +103,6 @@ func (c *WSClaimCmd) parent(st *state.State, at string) (string, agents.RunRef, 
 		err := fmt.Errorf("--for %q: give workspace/agent", c.For)
 		return "", agents.RunRef{}, err
 	}
-	caller := callerRun()
 	if c.For == "" {
 		name, agent = os.Getenv("GITSTEAD_WORKSPACE"), os.Getenv("GITSTEAD_AGENT")
 	}
@@ -123,7 +123,8 @@ func (c *WSClaimCmd) parent(st *state.State, at string) (string, agents.RunRef, 
 		parent := *held[0].Parent
 		return name, parent, nil
 	}
-	if caller != nil && caller.Agent == agent {
+	caller := callerRunOf(name, agent)
+	if caller != nil {
 		for _, h := range held {
 			run := h.Ref(agent)
 			if run.Is(*caller) {
@@ -155,6 +156,20 @@ func callerRun() *agents.RunRef {
 	return ref
 }
 
+// callerRunOf is callerRun when that is a run of workspace's agent, nil
+// otherwise: agents of different workspaces have the same names, so the
+// agent's alone doesn't say whose run this was started under.
+func callerRunOf(workspace, agent string) *agents.RunRef {
+	run := callerRun()
+	if run == nil || run.Agent != agent {
+		return nil
+	}
+	if os.Getenv("GITSTEAD_WORKSPACE") != workspace {
+		return nil
+	}
+	return run
+}
+
 // counterpart is r's folder that corresponds to at, in parent's replica:
 // the same copy's, or wherever at is within the replica, else r's own.
 func counterpart(ws *state.WorkspaceState, parent, at string, r *state.ReplicaState) string {
@@ -163,12 +178,12 @@ func counterpart(ws *state.WorkspaceState, parent, at string, r *state.ReplicaSt
 		return r.Path
 	}
 	root := resolvedPath(from.Path)
-	rel, err := filepath.Rel(root, at)
-	if err != nil || rel == "." || strings.HasPrefix(rel, "..") {
+	rel, inside := pathutil.Below(root, at)
+	if !inside || rel == "." {
 		return r.Path
 	}
 	path := filepath.Join(r.Path, rel)
-	_, err = os.Stat(path)
+	_, err := os.Stat(path)
 	if err != nil {
 		return r.Path
 	}
@@ -215,7 +230,7 @@ func (c *WSWhereCmd) Run(ctx *Context) error {
 // WSReleaseCmd releases a subagent's claim.
 type WSReleaseCmd struct {
 	Target string `arg:"" optional:"" help:"The claimed replica: a path in it, or workspace/agent (default the current folder)."`
-	Keep   bool   `help:"Keep a replica made past the workspace's agents even when it holds no unique work; by default it is removed."`
+	Keep   bool   `help:"Keep a replica made past the workspace's agents even when it holds no unique work; by default it is removed. A sync still retires it once it is idle for shrink_after."`
 	Hook   string `help:"Read what to release from an agent's hook input on stdin: claude-worktree-remove." enum:",claude-worktree-remove" default:""`
 }
 
@@ -614,7 +629,8 @@ func reapOnDemand(ctx *Context, cfg *config.Config, st *state.State, name, agent
 	if !vacant {
 		return false, nil
 	}
-	opts := workspace.RetireOptions{StateDir: st.Dir(), ArchiveDir: cfg.Backup.ArchiveDir, Timeout: cfg.Sync.CloneTimeout}
+	guard := deletionGuard(cfg, st)
+	opts := workspace.RetireOptions{StateDir: st.Dir(), ArchiveDir: cfg.Backup.ArchiveDir, Timeout: cfg.Sync.CloneTimeout, Guard: guard}
 	retired := workspace.Retire(ctx.GoCtx(), spec, ws, agent, nil, opts)
 	byAgent := map[string]workspace.Retired{agent: retired}
 	err = recordRetired(cfg, st, name, byAgent, false)
@@ -643,8 +659,7 @@ func placeOf(st *state.State, dir string) (name, agent string) {
 	best := -1
 	for _, w := range st.Workspaces {
 		root := resolvedPath(w.Dir)
-		within := dir == root || strings.HasPrefix(dir, root+string(filepath.Separator))
-		if within && len(root) > best {
+		if len(root) > best && pathutil.Within(root, dir) {
 			name, best = w.Name, len(root)
 		}
 	}
