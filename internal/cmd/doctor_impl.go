@@ -68,6 +68,32 @@ func (d *doctorReport) info(msg string) { d.add("info", "--  ", msg) }
 func (d *doctorReport) warn(msg string) { d.warns++; d.add("warn", "WARN", msg) }
 func (d *doctorReport) fail(msg string) { d.fails++; d.add("fail", "FAIL", msg) }
 
+// checkGit reports the git on PATH, and warns of one older than gitstead
+// needs.
+func checkGit(ctx *Context, d *doctorReport) {
+	path, err := exec.LookPath("git")
+	if err != nil {
+		d.fail("git not found in PATH")
+		return
+	}
+	said, err := exec.CommandContext(ctx.GoCtx(), path, "--version").Output()
+	if err != nil {
+		d.ok("git found: " + path)
+		return
+	}
+	text := strings.TrimSpace(string(said))
+	version, err := gitops.ParseVersion(text)
+	if err != nil {
+		d.ok(text)
+		return
+	}
+	if version.Before(gitops.MinVersion) {
+		d.warn(fmt.Sprintf("%s is older than git %s, which gitstead needs to tell which work has landed (merge-tree --stdin): a replica holding landed work is kept until git is upgraded", text, gitops.MinVersion))
+		return
+	}
+	d.ok(text)
+}
+
 func (c *DoctorCmd) Run(ctx *Context) error {
 	d := &doctorReport{}
 	cfg, err := ctx.LoadConfig()
@@ -83,17 +109,7 @@ func (c *DoctorCmd) Run(ctx *Context) error {
 	}
 
 	// --- Tooling ---
-	path, lerr := exec.LookPath("git")
-	if lerr != nil {
-		d.fail("git not found in PATH")
-	} else {
-		ver, verr := exec.Command(path, "--version").Output()
-		if verr == nil {
-			d.ok(strings.TrimSpace(string(ver)))
-		} else {
-			d.ok("git found: " + path)
-		}
-	}
+	checkGit(ctx, d)
 
 	files := cfg.Files()
 	if len(files) > 0 {

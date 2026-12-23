@@ -43,7 +43,9 @@ for macOS and Linux on amd64 and arm64, with checksums. Name the cask in full,
 `ashtonian/tap/gitstead`: Homebrew asks you to trust a third-party tap, and
 naming its cask does.
 
-gitstead shells out to `git`, so git must be on `PATH`.
+gitstead shells out to `git`, so git must be on `PATH`: 2.39 or later, which
+it needs to tell which work has landed. `gitstead doctor` warns of an older
+one.
 
 ## Quick start
 
