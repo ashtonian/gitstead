@@ -20,18 +20,22 @@ func TestAllocatePorts(t *testing.T) {
 	}}
 	all := func(int) bool { return true }
 	// 41020-41024 fits nothing of 10 before b's block at 41025; 41030 is next.
-	if got, err := AllocatePorts(st, 41000, 10, all); err != nil || got != 41030 {
+	got, err := AllocatePorts(st, 41000, 10, all)
+	if err != nil || got != 41030 {
 		t.Errorf("AllocatePorts = %d, %v; want 41030", got, err)
 	}
-	if got, _ := AllocatePorts(st, 41000, 5, all); got != 41020 {
+	got, _ = AllocatePorts(st, 41000, 5, all)
+	if got != 41020 {
 		t.Errorf("a block of 5 fits at 41020, got %d", got)
 	}
 	// A port something else listens on is skipped, and the block after it used.
 	busy := func(p int) bool { return p != 41033 }
-	if got, _ := AllocatePorts(st, 41000, 10, busy); got != 41034 {
+	got, _ = AllocatePorts(st, 41000, 10, busy)
+	if got != 41034 {
 		t.Errorf("past a busy port: %d, want 41034", got)
 	}
-	if _, err := AllocatePorts(st, 65530, 10, all); err == nil {
+	_, err = AllocatePorts(st, 65530, 10, all)
+	if err == nil {
 		t.Error("no room past 65535 must be an error")
 	}
 }
@@ -45,7 +49,8 @@ func TestAgentEnv(t *testing.T) {
 	st.Workspaces = map[string]*state.WorkspaceState{"app": {Name: "app", Replicas: []state.ReplicaState{
 		{Agent: "agent-2", Path: "/w/app/agent-2"}, {Agent: "agent-1", Path: "/w/app/agent-1"},
 	}}}
-	if err := st.Save(); err != nil {
+	err = st.Save()
+	if err != nil {
 		t.Fatal(err)
 	}
 	update := func(change func(*state.State) error) error { return st.Update(time.Second, change) }
@@ -69,7 +74,8 @@ func TestAgentEnv(t *testing.T) {
 	if port < 41000 || !slices.Contains(env, "PORT="+strconv.Itoa(port)) || !slices.Contains(env, "GITSTEAD_PORT="+strconv.Itoa(port)) {
 		t.Errorf("port %d not given or not told:\n%s", port, joined)
 	}
-	if _, err := os.Stat(s.CacheDir); err != nil {
+	_, err = os.Stat(s.CacheDir)
+	if err != nil {
 		t.Errorf("the cache dir wasn't made: %v", err)
 	}
 
@@ -78,10 +84,12 @@ func TestAgentEnv(t *testing.T) {
 	if !slices.Contains(again, "GITSTEAD_PORT="+strconv.Itoa(port)) {
 		t.Errorf("the port changed:\n%s", strings.Join(again, "\n"))
 	}
-	if _, err := AgentEnv(st, update, s, "app", "agent-1"); err != nil {
+	_, err = AgentEnv(st, update, s, "app", "agent-1")
+	if err != nil {
 		t.Fatal(err)
 	}
-	if other := st.Workspaces["app"].Replica("agent-1").Port; other == port || other < port+10 && other > port-10 {
+	other := st.Workspaces["app"].Replica("agent-1").Port
+	if other == port || other < port+10 && other > port-10 {
 		t.Errorf("agent-1's block %d overlaps agent-2's %d", other, port)
 	}
 	reloaded, _ := state.Load(filepath.Join(dir, "state.yaml"))

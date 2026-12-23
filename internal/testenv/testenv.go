@@ -22,9 +22,11 @@ func Main(m *testing.M) int {
 		return 1
 	}
 	defer os.RemoveAll(root)
-	home, tmp := filepath.Join(root, "home"), filepath.Join(root, "tmp")
+	home := filepath.Join(root, "home")
+	tmp := filepath.Join(root, "tmp")
 	for _, dir := range []string{home, tmp} {
-		if err := os.Mkdir(dir, 0o700); err != nil {
+		err = os.Mkdir(dir, 0o700)
+		if err != nil {
 			fmt.Fprintln(os.Stderr, "testenv:", err)
 			return 1
 		}
@@ -35,14 +37,16 @@ func Main(m *testing.M) int {
 	// to be inside a repository -- the checkout running it, or one the
 	// system's temporary directory happens to be in.
 	ceilings := []string{tmp}
-	if real, err := filepath.EvalSymlinks(tmp); err == nil && real != tmp {
-		ceilings = append(ceilings, real)
+	resolved, err := filepath.EvalSymlinks(tmp)
+	if err == nil && resolved != tmp {
+		ceilings = append(ceilings, resolved)
 	}
+	ceilingList := strings.Join(ceilings, string(os.PathListSeparator))
 	for k, v := range map[string]string{
 		"TMPDIR":                  tmp,
 		"GIT_CONFIG_GLOBAL":       os.DevNull,
 		"GIT_CONFIG_NOSYSTEM":     "1",
-		"GIT_CEILING_DIRECTORIES": strings.Join(ceilings, string(os.PathListSeparator)),
+		"GIT_CEILING_DIRECTORIES": ceilingList,
 		"GIT_AUTHOR_NAME":         "t",
 		"GIT_AUTHOR_EMAIL":        "t@t",
 		"GIT_COMMITTER_NAME":      "t",
@@ -52,10 +56,12 @@ func Main(m *testing.M) int {
 		"XDG_CONFIG_HOME":         filepath.Join(home, ".config"),
 		"XDG_DATA_HOME":           filepath.Join(home, ".local", "share"),
 	} {
-		if err := os.Setenv(k, v); err != nil {
+		err = os.Setenv(k, v)
+		if err != nil {
 			fmt.Fprintln(os.Stderr, "testenv:", err)
 			return 1
 		}
 	}
-	return m.Run()
+	code := m.Run()
+	return code
 }

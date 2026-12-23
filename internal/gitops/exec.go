@@ -25,7 +25,10 @@ var batchEnv = []string{
 
 // BatchEnv is the environment that keeps git and its helpers from prompting,
 // for other programs gitstead runs unattended.
-func BatchEnv() []string { return slices.Clone(batchEnv) }
+func BatchEnv() []string {
+	env := slices.Clone(batchEnv)
+	return env
+}
 
 // killGrace bounds how long Wait waits for output after git is killed; a
 // helper git started (ssh, git-remote-https) can hold the pipes open.
@@ -37,7 +40,8 @@ const killGrace = 5 * time.Second
 // ssh and credential helpers included -- is killed.
 func newGit(ctx context.Context, env []string, args ...string) *exec.Cmd {
 	cmd := exec.CommandContext(ctx, "git", args...)
-	cmd.Env = append(append(os.Environ(), batchEnv...), env...)
+	environ := append(os.Environ(), batchEnv...)
+	cmd.Env = append(environ, env...)
 	procutil.Detach(cmd, killGrace)
 	return cmd
 }
@@ -46,7 +50,9 @@ func newGit(ctx context.Context, env []string, args ...string) *exec.Cmd {
 // process environment. --no-optional-locks keeps read-only commands such as
 // status from refreshing the index under an agent's running git command.
 func gitCommand(ctx context.Context, repoPath string, env []string, args ...string) *exec.Cmd {
-	return newGit(ctx, env, append([]string{"--no-optional-locks", "-C", repoPath}, args...)...)
+	inRepo := append([]string{"--no-optional-locks", "-C", repoPath}, args...)
+	cmd := newGit(ctx, env, inRepo...)
+	return cmd
 }
 
 // runGit runs cmd and returns its stdout, folding stderr into the error.
@@ -54,10 +60,15 @@ func runGit(cmd *exec.Cmd, args []string) ([]byte, error) {
 	var stdout, stderr bytes.Buffer
 	cmd.Stdout = &stdout
 	cmd.Stderr = &stderr
-	if err := cmd.Run(); err != nil {
-		return nil, fmt.Errorf("%s: %w\n%s", repourl.Redact("git "+strings.Join(args, " ")), err, repourl.Redact(strings.TrimSpace(stderr.String())))
+	err := cmd.Run()
+	if err != nil {
+		command := repourl.Redact("git " + strings.Join(args, " "))
+		said := repourl.Redact(strings.TrimSpace(stderr.String()))
+		err = fmt.Errorf("%s: %w\n%s", command, err, said)
+		return nil, err
 	}
-	return stdout.Bytes(), nil
+	out := stdout.Bytes()
+	return out, nil
 }
 
 // Git executes a git command in the given repo directory and returns stdout
@@ -67,14 +78,17 @@ func Git(ctx context.Context, repoPath string, args ...string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	return strings.TrimSpace(string(out)), nil
+	trimmed := strings.TrimSpace(string(out))
+	return trimmed, nil
 }
 
 // GitOutput executes a git command in the given repo directory and returns
 // stdout unchanged. Patches need this: trimming drops the final newline and
 // leaves a patch git refuses to apply.
 func GitOutput(ctx context.Context, repoPath string, args ...string) ([]byte, error) {
-	return runGit(gitCommand(ctx, repoPath, nil, args...), args)
+	cmd := gitCommand(ctx, repoPath, nil, args...)
+	out, err := runGit(cmd, args)
+	return out, err
 }
 
 // GitWithSSHKey executes a git command with a custom SSH key.
@@ -83,15 +97,19 @@ func GitWithSSHKey(ctx context.Context, repoPath, sshKeyPath string, args ...str
 	if sshKeyPath != "" {
 		env = []string{gitSSHCommandEnv(sshKeyPath)}
 	}
-	out, err := runGit(gitCommand(ctx, repoPath, env, args...), args)
-	return strings.TrimSpace(string(out)), err
+	cmd := gitCommand(ctx, repoPath, env, args...)
+	out, err := runGit(cmd, args)
+	trimmed := strings.TrimSpace(string(out))
+	return trimmed, err
 }
 
 // gitWithEnv executes a git command with env appended to the process
 // environment and returns stdout trimmed of surrounding whitespace.
 func gitWithEnv(ctx context.Context, repoPath string, env []string, args ...string) (string, error) {
-	out, err := runGit(gitCommand(ctx, repoPath, env, args...), args)
-	return strings.TrimSpace(string(out)), err
+	cmd := gitCommand(ctx, repoPath, env, args...)
+	out, err := runGit(cmd, args)
+	trimmed := strings.TrimSpace(string(out))
+	return trimmed, err
 }
 
 // gitWithStdin is gitWithEnv with stdin fed to the command.
@@ -99,19 +117,22 @@ func gitWithStdin(ctx context.Context, repoPath string, env []string, stdin []by
 	cmd := gitCommand(ctx, repoPath, env, args...)
 	cmd.Stdin = bytes.NewReader(stdin)
 	out, err := runGit(cmd, args)
-	return strings.TrimSpace(string(out)), err
+	trimmed := strings.TrimSpace(string(out))
+	return trimmed, err
 }
 
 // GitExitCode runs a git command and returns just the exit code.
 func GitExitCode(ctx context.Context, repoPath string, args ...string) int {
 	cmd := gitCommand(ctx, repoPath, nil, args...)
-	if err := cmd.Run(); err != nil {
-		if cmd.ProcessState != nil {
-			return cmd.ProcessState.ExitCode()
-		}
+	err := cmd.Run()
+	if err == nil {
+		return 0
+	}
+	if cmd.ProcessState == nil {
 		return -1
 	}
-	return 0
+	code := cmd.ProcessState.ExitCode()
+	return code
 }
 
 // gitSSHCommandEnv builds the GIT_SSH_COMMAND env entry pointing git at a
@@ -119,8 +140,9 @@ func GitExitCode(ctx context.Context, repoPath string, args ...string) int {
 // GIT_SSH_COMMAND through the shell, so an unquoted path containing spaces
 // would otherwise be split into separate arguments.
 func gitSSHCommandEnv(sshKeyPath string) string {
-	return fmt.Sprintf(
+	entry := fmt.Sprintf(
 		"GIT_SSH_COMMAND=ssh -i %s -o IdentitiesOnly=yes -o BatchMode=yes -o StrictHostKeyChecking=accept-new",
 		shellutil.Quote(sshKeyPath),
 	)
+	return entry
 }

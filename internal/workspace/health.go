@@ -11,7 +11,8 @@ import (
 // shared isolation the shared folder, once.
 func (s *Spec) Targets() []Located {
 	if !s.Shared() {
-		return s.Copies()
+		copies := s.Copies()
+		return copies
 	}
 	var out []Located
 	seen := map[string]bool{}
@@ -58,7 +59,8 @@ func (h CopyHealth) State() string {
 
 // OK reports whether every copy is set up and up to date.
 func OK(hs []CopyHealth) bool {
-	return Flagged(hs) == 0
+	ok := Flagged(hs) == 0
+	return ok
 }
 
 // Flagged counts the copies with issues.
@@ -76,28 +78,32 @@ func Flagged(hs []CopyHealth) int {
 func Health(ctx context.Context, spec *Spec, targets []Located) []CopyHealth {
 	out := make([]CopyHealth, 0, len(targets))
 	for _, t := range targets {
-		out = append(out, copyHealth(ctx, spec, t))
+		h := copyHealth(ctx, spec, t)
+		out = append(out, h)
 	}
 	return out
 }
 
 func copyHealth(ctx context.Context, spec *Spec, t Located) CopyHealth {
 	h := CopyHealth{Located: t}
+	isRepo := gitops.HasGitDir(t.Path)
 	if spec.Shared() {
 		h.Present = exists(t.Path)
 		if !h.Present {
 			h.Issues = append(h.Issues, "missing")
 		}
-		if !gitops.HasGitDir(t.Path) {
+		if !isRepo {
 			return h
 		}
-	} else if !gitops.HasGitDir(t.Path) {
+	}
+	if !isRepo {
 		h.Issues = append(h.Issues, "missing (not created)")
 		return h
 	}
 	h.Present = true
 
-	if locked, _ := gitops.IsLocked(ctx, t.Path); locked {
+	locked, _ := gitops.IsLocked(ctx, t.Path)
+	if locked {
 		h.Locked = true
 		h.Issues = append(h.Issues, "git lock present")
 	}
@@ -126,15 +132,16 @@ func copyHealth(ctx context.Context, spec *Spec, t Located) CopyHealth {
 
 	b := spec.Baseline(ctx, t)
 	h.Upstream = b.Upstream
-	if b.Ref != "" {
-		ahead, behind, err := gitops.AheadBehind(ctx, t.Path, b.Ref)
-		switch {
-		case err != nil:
-			h.Issues = append(h.Issues, fmt.Sprintf("can't compare with %s: %v", b.Ref, err))
-		case behind > 0:
-			h.Issues = append(h.Issues, fmt.Sprintf("behind %s by %d", b.Ref, behind))
-		}
-		h.Ahead, h.Behind = ahead, behind
+	if b.Ref == "" {
+		return h
 	}
+	ahead, behind, err := gitops.AheadBehind(ctx, t.Path, b.Ref)
+	switch {
+	case err != nil:
+		h.Issues = append(h.Issues, fmt.Sprintf("can't compare with %s: %v", b.Ref, err))
+	case behind > 0:
+		h.Issues = append(h.Issues, fmt.Sprintf("behind %s by %d", b.Ref, behind))
+	}
+	h.Ahead, h.Behind = ahead, behind
 	return h
 }

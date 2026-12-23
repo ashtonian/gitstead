@@ -43,41 +43,51 @@ func (c *WSRetireCmd) Run(ctx *Context) error {
 	}
 	ws := st.Workspaces[c.Name]
 	if ws == nil {
-		return fmt.Errorf("workspace %q is not created", c.Name)
+		err = fmt.Errorf("workspace %q is not created", c.Name)
+		return err
 	}
 	var names []string
 	switch {
 	case c.All && len(c.Agents) > 0:
-		return errors.New("give agents or --all, not both")
+		err = errors.New("give agents or --all, not both")
+		return err
 	case c.All:
 		for _, r := range ws.Replicas {
 			names = append(names, r.Agent)
 		}
 	case len(c.Agents) == 0:
-		return errors.New("give the agents to retire, or --all")
+		err = errors.New("give the agents to retire, or --all")
+		return err
 	default:
 		for _, a := range c.Agents {
-			if ws.Replica(a) == nil {
-				return fmt.Errorf("no agent %q in workspace %q", a, c.Name)
+			replica := ws.Replica(a)
+			if replica == nil {
+				err = fmt.Errorf("no agent %q in workspace %q", a, c.Name)
+				return err
 			}
 		}
 		names = c.Agents
 	}
 	if !c.Yes && ctx.JSON {
-		return errNeedsYes("ws retire")
+		err = errNeedsYes("ws retire")
+		return err
 	}
+	list := strings.Join(names, ", ")
 	if !c.Yes {
 		what := "archive their unique work and remove their copies"
 		if c.Force {
 			what = "remove their copies, discarding their unique work"
 		}
-		if !confirm(fmt.Sprintf("Retire %s of %q: %s?", strings.Join(names, ", "), c.Name, what)) {
+		question := fmt.Sprintf("Retire %s of %q: %s?", list, c.Name, what)
+		if !confirm(question) {
 			fmt.Println("Cancelled.")
 			return nil
 		}
 	}
-	if w := cfg.FindWorkspace(c.Name); w != nil {
-		if wanted, err := cfg.WithDefaults(*w).AgentNames(); err == nil {
+	declared := cfg.FindWorkspace(c.Name)
+	if declared != nil {
+		wanted, namesErr := cfg.WithDefaults(*declared).AgentNames()
+		if namesErr == nil {
 			for _, a := range names {
 				if slices.Contains(wanted, a) {
 					fmt.Fprintf(os.Stderr, "note: %s is still declared (agents: %d), so the next apply makes it again; lower agents in config to keep it retired.\n", a, len(wanted))
@@ -90,21 +100,27 @@ func (c *WSRetireCmd) Run(ctx *Context) error {
 	spec := workspace.FromState(cfg, st, ws)
 	if spec.Shared() && !c.Stop {
 		for _, a := range names {
-			if err := workspace.CheckIdle(st.Dir(), c.Name, a); err != nil {
+			err = workspace.CheckIdle(st.Dir(), c.Name, a)
+			if err != nil {
 				return err
 			}
 		}
 	}
-	if err := st.Update(cfg.LockTimeout, func(st *state.State) error {
-		if ws := st.Workspaces[c.Name]; ws != nil {
-			for _, a := range names {
-				if r := ws.Replica(a); r != nil {
-					r.Retiring = time.Now()
-				}
+	markRetiring := func(locked *state.State) error {
+		current := locked.Workspaces[c.Name]
+		if current == nil {
+			return nil
+		}
+		for _, a := range names {
+			r := current.Replica(a)
+			if r != nil {
+				r.Retiring = time.Now()
 			}
 		}
 		return nil
-	}); err != nil {
+	}
+	err = st.Update(cfg.LockTimeout, markRetiring)
+	if err != nil {
 		return err
 	}
 
@@ -127,36 +143,47 @@ func (c *WSRetireCmd) Run(ctx *Context) error {
 	if spec.Shared() {
 		if c.Stop {
 			for _, a := range names {
-				if _, err := agentsStop(st.Dir(), c.Name, a, c.Timeout); err != nil {
+				_, err = agentsStop(st.Dir(), c.Name, a, c.Timeout)
+				if err != nil {
 					return err
 				}
 			}
 		}
-		err = st.Update(cfg.LockTimeout, func(st *state.State) error {
-			if ws := st.Workspaces[c.Name]; ws != nil {
-				for _, a := range names {
-					ws.DropReplica(a)
-				}
+		drop := func(locked *state.State) error {
+			current := locked.Workspaces[c.Name]
+			if current == nil {
+				return nil
+			}
+			for _, a := range names {
+				current.DropReplica(a)
 			}
 			return nil
-		})
+		}
+		err = st.Update(cfg.LockTimeout, drop)
 		if err != nil {
 			return err
 		}
 		for _, a := range names {
 			workspace.ForgetRuns(st.Dir(), c.Name, a)
 		}
-	} else if err := recordRetired(cfg, st, c.Name, retired, false); err != nil {
+	} else {
+		err = recordRetired(cfg, st, c.Name, retired, false)
+		if err != nil {
+			return err
+		}
+	}
+	logged := strings.Join(names, ",")
+	logEvent(ctx, "ws_retire", c.Name, logged)
+	if kept > 0 {
+		failure := outcome(kept, total, "copies could not be retired and are still recorded; their agents show as retiring")
+		err = ctx.finish(doc, failure)
 		return err
 	}
-	logEvent(ctx, "ws_retire", c.Name, strings.Join(names, ","))
-	if kept > 0 {
-		return ctx.finish(doc, outcome(kept, total, "copies could not be retired and are still recorded; their agents show as retiring"))
-	}
 	if !ctx.Quiet {
-		fmt.Printf("Retired %s of %q.\n", strings.Join(names, ", "), c.Name)
+		fmt.Printf("Retired %s of %q.\n", list, c.Name)
 	}
-	return ctx.finish(doc, nil)
+	err = ctx.finish(doc, nil)
+	return err
 }
 
 // WSPublishCmd pushes agents' branches and opens a pull request per repo.
@@ -180,7 +207,8 @@ func (c *WSPublishCmd) Run(ctx *Context) error {
 		return err
 	}
 	if spec.Shared() {
-		return fmt.Errorf("workspace %q is shared: its agents have no branches of their own to publish", c.Name)
+		err = fmt.Errorf("workspace %q is shared: its agents have no branches of their own to publish", c.Name)
+		return err
 	}
 	var targets []workspace.Located
 	for _, l := range spec.Copies() {
@@ -189,7 +217,8 @@ func (c *WSPublishCmd) Run(ctx *Context) error {
 		}
 	}
 	if len(targets) == 0 {
-		return fmt.Errorf("no copies of %v in workspace %q", c.Agents, c.Name)
+		err = fmt.Errorf("no copies of %v in workspace %q", c.Agents, c.Name)
+		return err
 	}
 
 	type published struct {
@@ -210,20 +239,22 @@ func (c *WSPublishCmd) Run(ctx *Context) error {
 	failed := 0
 	for _, l := range targets {
 		label := l.Label(spec)
-		branch, err := gitops.Git(ctx.GoCtx(), l.Path, "symbolic-ref", "--short", "HEAD")
-		if err != nil {
+		branch, branchErr := gitops.Git(ctx.GoCtx(), l.Path, "symbolic-ref", "--short", "HEAD")
+		if branchErr != nil {
 			failed++
 			fmt.Fprintf(os.Stderr, "  %s: not on a branch; nothing to publish\n", label)
 			doc = append(doc, publishJSON{Copy: label, Path: l.Path, Error: "not on a branch"})
 			continue
 		}
-		if rs, err := gitops.GetStatus(ctx.GoCtx(), l.Path); err == nil && (rs.HasStaged || rs.HasUnstaged || rs.HasUntracked) {
+		rs, statusErr := gitops.GetStatus(ctx.GoCtx(), l.Path)
+		if statusErr == nil && (rs.HasStaged || rs.HasUnstaged || rs.HasUntracked) {
 			fmt.Fprintf(os.Stderr, "  %s: has uncommitted changes, which aren't published\n", label)
 		}
-		if _, err := gitops.Push(ctx.GoCtx(), l.Path, l.SSHKey, true); err != nil {
+		_, pushErr := gitops.Push(ctx.GoCtx(), l.Path, l.SSHKey, true)
+		if pushErr != nil {
 			failed++
-			fmt.Fprintf(os.Stderr, "  %s: push failed: %v\n", label, err)
-			doc = append(doc, publishJSON{Copy: label, Path: l.Path, Branch: branch, Error: "push failed: " + err.Error()})
+			fmt.Fprintf(os.Stderr, "  %s: push failed: %v\n", label, pushErr)
+			doc = append(doc, publishJSON{Copy: label, Path: l.Path, Branch: branch, Error: "push failed: " + pushErr.Error()})
 			continue
 		}
 		p := published{l: l}
@@ -233,12 +264,12 @@ func (c *WSPublishCmd) Run(ctx *Context) error {
 			doc = append(doc, publishJSON{Copy: label, Path: l.Path, Branch: branch, Pushed: true})
 			continue
 		}
-		url, err := c.openPR(ctx.GoCtx(), cfg, st, l, branch)
-		if err != nil {
+		url, requestErr := c.openPR(ctx.GoCtx(), cfg, st, l, branch)
+		if requestErr != nil {
 			failed++
-			fmt.Fprintf(os.Stderr, "  %s: pushed %s, but %v\n", label, branch, err)
+			fmt.Fprintf(os.Stderr, "  %s: pushed %s, but %v\n", label, branch, requestErr)
 			done = append(done, p)
-			doc = append(doc, publishJSON{Copy: label, Path: l.Path, Branch: branch, Pushed: true, Error: err.Error()})
+			doc = append(doc, publishJSON{Copy: label, Path: l.Path, Branch: branch, Pushed: true, Error: requestErr.Error()})
 			continue
 		}
 		p.pr = url
@@ -247,22 +278,28 @@ func (c *WSPublishCmd) Run(ctx *Context) error {
 		doc = append(doc, publishJSON{Copy: label, Path: l.Path, Branch: branch, Pushed: true, PR: url})
 	}
 
-	err = st.Update(cfg.LockTimeout, func(st *state.State) error {
+	record := func(locked *state.State) error {
 		for _, p := range done {
-			if cs := st.CopyAt(c.Name, p.l.Agent, p.l.Path); cs != nil {
-				cs.Published = time.Now()
-				if p.pr != "" {
-					cs.PR = p.pr
-				}
+			cs := locked.CopyAt(c.Name, p.l.Agent, p.l.Path)
+			if cs == nil {
+				continue
+			}
+			cs.Published = time.Now()
+			if p.pr != "" {
+				cs.PR = p.pr
 			}
 		}
 		return nil
-	})
+	}
+	err = st.Update(cfg.LockTimeout, record)
 	if err != nil {
 		return err
 	}
-	logEvent(ctx, "ws_publish", c.Name, fmt.Sprintf("published=%d failed=%d", len(done), failed))
-	return ctx.finish(doc, outcome(failed, len(targets), "copies could not be published"))
+	summary := fmt.Sprintf("published=%d failed=%d", len(done), failed)
+	logEvent(ctx, "ws_publish", c.Name, summary)
+	failure := outcome(failed, len(targets), "copies could not be published")
+	err = ctx.finish(doc, failure)
+	return err
 }
 
 // prTimeout bounds one gh or glab command.
@@ -273,22 +310,26 @@ const prTimeout = 60 * time.Second
 func (c *WSPublishCmd) openPR(ctx context.Context, cfg *config.Config, st *state.State, l workspace.Located, branch string) (string, error) {
 	id := copyIdentity(st, state.CopyState{Repo: l.Repo, URL: l.URL})
 	if id.Host == "" {
-		if parsed, err := gitops.ParseRemoteURL(ctx, l.Path); err == nil {
+		parsed, parseErr := gitops.ParseRemoteURL(ctx, l.Path)
+		if parseErr == nil {
 			id = *parsed
 		}
 	}
 	if id.Host == "" {
-		return "", errors.New("its origin isn't a URL gitstead can open a request against")
+		noURL := errors.New("its origin isn't a URL gitstead can open a request against")
+		return "", noURL
 	}
 	base := c.Base
 	if base == "" {
-		head, err := gitops.Git(ctx, l.Path, "symbolic-ref", "--short", "refs/remotes/origin/HEAD")
-		if err != nil {
-			return "", errors.New("the repo has no default branch on record (origin/HEAD); give --base")
+		head, headErr := gitops.Git(ctx, l.Path, "symbolic-ref", "--short", "refs/remotes/origin/HEAD")
+		if headErr != nil {
+			noBase := errors.New("the repo has no default branch on record (origin/HEAD); give --base")
+			return "", noBase
 		}
 		base = strings.TrimPrefix(head, "origin/")
 	}
-	title, body := c.Title, c.Body
+	title := c.Title
+	body := c.Body
 	if title == "" {
 		title, _ = gitops.Git(ctx, l.Path, "log", "-1", "--format=%s")
 	}
@@ -304,14 +345,17 @@ func (c *WSPublishCmd) openPR(ctx context.Context, cfg *config.Config, st *state
 	ctx, cancel := context.WithTimeout(ctx, prTimeout)
 	defer cancel()
 	run := func(name string, args ...string) (string, error) {
-		path, err := exec.LookPath(name)
-		if err != nil {
-			return "", fmt.Errorf("%s isn't installed", name)
+		path, lookErr := exec.LookPath(name)
+		if lookErr != nil {
+			missing := fmt.Errorf("%s isn't installed", name)
+			return "", missing
 		}
 		cmd := exec.CommandContext(ctx, path, args...)
-		cmd.Dir, cmd.Env = l.Path, env
-		out, err := cmd.CombinedOutput()
-		return strings.TrimSpace(string(out)), err
+		cmd.Dir = l.Path
+		cmd.Env = env
+		out, runErr := cmd.CombinedOutput()
+		said := strings.TrimSpace(string(out))
+		return said, runErr
 	}
 	switch kind {
 	case "github":
@@ -322,35 +366,43 @@ func (c *WSPublishCmd) openPR(ctx context.Context, cfg *config.Config, st *state
 		if c.Draft {
 			args = append(args, "--draft")
 		}
-		out, err := run("gh", args...)
-		if err == nil {
-			return lastURL(out), nil
+		out, createErr := run("gh", args...)
+		if createErr == nil {
+			opened := lastURL(out)
+			return opened, nil
 		}
 		if strings.Contains(out, "already exists") {
-			if url := lastURL(out); url != "" {
-				return url, nil
+			existing := lastURL(out)
+			if existing != "" {
+				return existing, nil
 			}
-			return run("gh", "pr", "view", branch, "--repo", repo, "--json", "url", "--jq", ".url")
+			viewed, viewErr := run("gh", "pr", "view", branch, "--repo", repo, "--json", "url", "--jq", ".url")
+			return viewed, viewErr
 		}
-		return "", fmt.Errorf("gh pr create: %v: %s", err, out)
+		err = fmt.Errorf("gh pr create: %v: %s", createErr, out)
+		return "", err
 	case "gitlab":
 		args := []string{"mr", "create", "--repo", repo, "--source-branch", branch, "--target-branch", base, "--title", title, "--description", body, "--yes"}
 		if c.Draft {
 			args = append(args, "--draft")
 		}
-		out, err := run("glab", args...)
-		if err == nil {
-			return lastURL(out), nil
+		out, createErr := run("glab", args...)
+		if createErr == nil {
+			opened := lastURL(out)
+			return opened, nil
 		}
 		if strings.Contains(out, "already exists") {
-			view, verr := run("glab", "mr", "view", branch, "--repo", repo)
-			if url := lastURL(view); verr == nil && url != "" {
-				return url, nil
+			view, viewErr := run("glab", "mr", "view", branch, "--repo", repo)
+			existing := lastURL(view)
+			if viewErr == nil && existing != "" {
+				return existing, nil
 			}
 		}
-		return "", fmt.Errorf("glab mr create: %v: %s", err, out)
+		err = fmt.Errorf("glab mr create: %v: %s", createErr, out)
+		return "", err
 	default:
-		return fmt.Sprintf("https://%s/%s/compare/%s...%s", id.Host, id.FullName, base, branch), nil
+		compare := fmt.Sprintf("https://%s/%s/compare/%s...%s", id.Host, id.FullName, base, branch)
+		return compare, nil
 	}
 }
 
@@ -369,7 +421,8 @@ var forgeTokenVars = []string{
 // unless several accounts cover the host: it may not be the repo's.
 func forge(cfg *config.Config, st *state.State, key string, id repourl.Identity) (string, []string, error) {
 	rule := ""
-	if repo := st.Repos[key]; repo != nil {
+	repo := st.Repos[key]
+	if repo != nil {
 		rule = repo.DiscoveredBy
 	}
 	provider, err := cfg.ProviderFor(key, rule)
@@ -385,21 +438,30 @@ func forge(cfg *config.Config, st *state.State, key string, id repourl.Identity)
 	case id.Host == "gitlab.com":
 		kind = "gitlab"
 	}
-	if provider == nil && kind != "" && cfg.AccountsOn(id.Host) > 1 {
-		return "", nil, fmt.Errorf("%s: %d accounts cover %s and no provider acts for this repo's, so %s's own login may be another account's; add a provider for it", key, cfg.AccountsOn(id.Host), id.Host, map[string]string{"github": "gh", "gitlab": "glab"}[kind])
+	if provider == nil && kind != "" {
+		accounts := cfg.AccountsOn(id.Host)
+		if accounts > 1 {
+			cli := map[string]string{"github": "gh", "gitlab": "glab"}[kind]
+			err = fmt.Errorf("%s: %d accounts cover %s and no provider acts for this repo's, so %s's own login may be another account's; add a provider for it", key, accounts, id.Host, cli)
+			return "", nil, err
+		}
 	}
 	token := ""
 	if provider != nil {
-		if token, err = discovery.ResolveToken(*provider); err != nil {
-			return "", nil, fmt.Errorf("%s: the token of provider %s, which acts for it: %w", key, provider.Name, err)
+		token, err = discovery.ResolveToken(*provider)
+		if err != nil {
+			err = fmt.Errorf("%s: the token of provider %s, which acts for it: %w", key, provider.Name, err)
+			return "", nil, err
 		}
 	}
 	env := config.Environ()
 	if token != "" {
-		env = slices.DeleteFunc(env, func(kv string) bool {
+		isTokenVar := func(kv string) bool {
 			name, _, _ := strings.Cut(kv, "=")
-			return slices.Contains(forgeTokenVars, name)
-		})
+			named := slices.Contains(forgeTokenVars, name)
+			return named
+		}
+		env = slices.DeleteFunc(env, isTokenVar)
 	}
 	switch kind {
 	case "github":
@@ -429,7 +491,8 @@ func lastURL(text string) string {
 	fields := strings.Fields(text)
 	for i := len(fields) - 1; i >= 0; i-- {
 		if strings.HasPrefix(fields[i], "https://") || strings.HasPrefix(fields[i], "http://") {
-			return strings.TrimRight(fields[i], ".,)")
+			url := strings.TrimRight(fields[i], ".,)")
+			return url
 		}
 	}
 	return ""

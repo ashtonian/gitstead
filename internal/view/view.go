@@ -46,7 +46,8 @@ type RepoRow struct {
 // Attention reports whether the repo needs a look: not clean, ahead or
 // behind, or with an error.
 func (r RepoRow) Attention() bool {
-	return r.State != "clean" || r.Ahead > 0 || r.Behind > 0 || r.Problem != ""
+	needsLook := r.State != "clean" || r.Ahead > 0 || r.Behind > 0 || r.Problem != ""
+	return needsLook
 }
 
 // CopyRow is a workspace copy, its agent, and its working tree.
@@ -127,7 +128,8 @@ func Collect(ctx context.Context, cfg *config.Config, st *state.State, opts Opti
 	}
 	read := opts.Activity
 	if read == nil {
-		read = activity.NewTracker().Read
+		tracker := activity.NewTracker()
+		read = tracker.Read
 	}
 	var acts map[string]activity.Activity
 	if len(holders) > 0 {
@@ -137,7 +139,8 @@ func Collect(ctx context.Context, cfg *config.Config, st *state.State, opts Opti
 	snap.Copies = make([]CopyRow, len(jobs))
 	keys := slices.Sorted(maps.Keys(st.Repos))
 	keys = slices.DeleteFunc(keys, func(k string) bool {
-		return !st.Repos[k].Cloned || opts.Repos != nil && !opts.Repos(k, st.Repos[k])
+		hidden := !st.Repos[k].Cloned || opts.Repos != nil && !opts.Repos(k, st.Repos[k])
+		return hidden
 	})
 	snap.Repos = make([]RepoRow, len(keys))
 
@@ -160,23 +163,27 @@ func Collect(ctx context.Context, cfg *config.Config, st *state.State, opts Opti
 }
 
 func copyRow(ctx context.Context, st *state.State, spec *workspace.Spec, l workspace.Located, held map[string][]agents.Holder, acts map[string]activity.Activity) CopyRow {
-	h := workspace.Health(ctx, spec, []workspace.Located{l})[0]
+	hs := workspace.Health(ctx, spec, []workspace.Located{l})
+	h := hs[0]
 	row := CopyRow{
 		Workspace: spec.Name, Agent: l.Agent, Label: l.Label(spec), Path: l.Path, Repo: l.Repo,
 		Branch: h.Branch, State: h.State(), Ahead: h.Ahead, Behind: h.Behind, Issues: h.Issues,
 	}
 	runs := held[spec.Name+"/"+l.Agent]
 	ws := st.Workspaces[spec.Name]
-	if r := ws.Replica(l.Agent); r != nil {
-		row.AgentState = workspace.AgentState(st.Dir(), spec.Name, r)
-		if row.AgentState == workspace.AgentRunning {
-			row.Waiting, row.WaitingFor = earliestWait(r, runs)
-		}
-		if c := r.CopyAt(l.Path); c != nil {
-			row.LastBackup, row.PR = c.LastBackup, c.PR
-		}
-	}
 	row.Activity, row.Idle = runsActivity(runs, acts)
+	r := ws.Replica(l.Agent)
+	if r == nil {
+		return row
+	}
+	row.AgentState = workspace.AgentState(st.Dir(), spec.Name, r)
+	if row.AgentState == workspace.AgentRunning {
+		row.Waiting, row.WaitingFor = earliestWait(r, runs)
+	}
+	c := r.CopyAt(l.Path)
+	if c != nil {
+		row.LastBackup, row.PR = c.LastBackup, c.PR
+	}
 	return row
 }
 
@@ -186,7 +193,8 @@ func earliestWait(r *state.ReplicaState, runs []agents.Holder) (time.Time, strin
 	var since time.Time
 	var what string
 	for _, h := range runs {
-		at, said, ok := workspace.WaitingFor(r.RunAt(h.PID, h.Started))
+		run := r.RunAt(h.PID, h.Started)
+		at, said, ok := workspace.WaitingFor(run)
 		if !ok || !since.IsZero() && !at.Before(since) {
 			continue
 		}
@@ -215,7 +223,8 @@ func runsActivity(runs []agents.Holder, acts map[string]activity.Activity) (stri
 			texts = append(texts, text)
 		}
 	}
-	return strings.Join(texts, " · "), idle
+	shown := strings.Join(texts, " · ")
+	return shown, idle
 }
 
 func repoRow(ctx context.Context, key string, r *state.RepoState) RepoRow {
@@ -238,16 +247,20 @@ func repoRow(ctx context.Context, key string, r *state.RepoState) RepoRow {
 		return row
 	}
 	row.State, row.Branch = rs.StatusString(), rs.CurrentBranch
-	if up := gitops.Upstream(ctx, r.LocalPath); up != "" {
-		row.Upstream = up
-		if a, b, err := gitops.AheadBehind(ctx, r.LocalPath, up); err == nil {
-			row.Ahead, row.Behind = a, b
-		}
+	up := gitops.Upstream(ctx, r.LocalPath)
+	if up == "" {
+		return row
+	}
+	row.Upstream = up
+	ahead, behind, err := gitops.AheadBehind(ctx, r.LocalPath, up)
+	if err == nil {
+		row.Ahead, row.Behind = ahead, behind
 	}
 	return row
 }
 
 func firstLine(s string) string {
-	line, _, _ := strings.Cut(strings.TrimSpace(s), "\n")
+	trimmed := strings.TrimSpace(s)
+	line, _, _ := strings.Cut(trimmed, "\n")
 	return line
 }

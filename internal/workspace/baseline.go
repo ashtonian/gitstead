@@ -29,7 +29,8 @@ type Baseline struct {
 // folder's branch is nobody's to have started from, and a repo that names no
 // default branch has nothing to compare with.
 func (s *Spec) Baseline(ctx context.Context, t Located) Baseline {
-	b := Baseline{Upstream: gitops.Upstream(ctx, t.Path)}
+	upstream := gitops.Upstream(ctx, t.Path)
+	b := Baseline{Upstream: upstream}
 	switch {
 	case b.Upstream != "":
 		b.Ref = b.Upstream
@@ -49,7 +50,9 @@ func (s *Spec) Base(ctx context.Context, t Located) string {
 		return ref
 	}
 	// A copy whose repo gitstead can't find names its own default branch.
-	ref := gitops.DefaultBase(ctx, cmp.Or(SourceOf(ctx, t.Copy), t.Path))
+	source := SourceOf(ctx, t.Copy)
+	repo := cmp.Or(source, t.Path)
+	ref := gitops.DefaultBase(ctx, repo)
 	return ref
 }
 
@@ -70,11 +73,14 @@ func UpdateToBase(ctx context.Context, path, ref string, rebase bool) (out strin
 	updated, reason, err := update(ctx, path, ref)
 	switch {
 	case err != nil:
-		return "", false, fmt.Errorf("bringing it up to %s: %w", ref, err)
+		err = fmt.Errorf("bringing it up to %s: %w", ref, err)
+		return "", false, err
 	case reason != "":
 		return reason, true, nil
 	case !updated:
-		return "up to date with " + ref, false, nil
+		out = "up to date with " + ref
+		return out, false, nil
 	}
-	return did + ref, false, nil
+	out = did + ref
+	return out, false, nil
 }

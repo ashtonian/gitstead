@@ -61,7 +61,8 @@ func Render(s Snapshot, o RenderOptions) string {
 	if o.Width > 0 {
 		line = cut(line, o.Width)
 	}
-	b.WriteString(o.style(bold, line) + "\n\n")
+	title := o.style(bold, line)
+	b.WriteString(title + "\n\n")
 
 	if len(s.Copies) > 0 {
 		t := table{header: []string{"COPY", "AGENT", "ACTIVITY", "BRANCH", "STATE", "AHEAD/BEHIND", "BACKUP", "NOTES"}}
@@ -89,7 +90,8 @@ func Render(s Snapshot, o RenderOptions) string {
 				{text: strings.Join(notes, "; ")},
 			})
 		}
-		b.WriteString(t.render(o))
+		copies := t.render(o)
+		b.WriteString(copies)
 		b.WriteString("\n")
 	}
 
@@ -107,18 +109,22 @@ func Render(s Snapshot, o RenderOptions) string {
 	}
 	switch {
 	case len(t.rows) > 0:
-		b.WriteString(t.render(o))
+		listed := t.render(o)
+		b.WriteString(listed)
 	case len(s.Repos) > 0:
-		b.WriteString(o.style(faint, "Every repo is clean and up to date.") + "\n")
+		allClean := o.style(faint, "Every repo is clean and up to date.")
+		b.WriteString(allClean + "\n")
 	}
-	return b.String()
+	out := b.String()
+	return out
 }
 
 func (o RenderOptions) style(s lipgloss.Style, text string) string {
 	if !o.Color {
 		return text
 	}
-	return s.Render(text)
+	styled := s.Render(text)
+	return styled
 }
 
 type cell struct {
@@ -141,7 +147,8 @@ func (t table) render(o RenderOptions) string {
 	}
 	for _, r := range t.rows {
 		for i, c := range r {
-			widths[i] = max(widths[i], utf8.RuneCountInString(c.text))
+			width := utf8.RuneCountInString(c.text)
+			widths[i] = max(widths[i], width)
 		}
 	}
 	var b strings.Builder
@@ -149,13 +156,15 @@ func (t table) render(o RenderOptions) string {
 	for i, h := range t.header {
 		header[i] = cell{text: h, style: &faint}
 	}
-	for _, r := range append([][]cell{header}, t.rows...) {
+	lines := append([][]cell{header}, t.rows...)
+	for _, r := range lines {
 		used := 0
 		var parts []string
 		for i, c := range r {
 			text := c.text
 			if i < len(r)-1 {
-				text += strings.Repeat(" ", widths[i]-utf8.RuneCountInString(text)) + "  "
+				padding := widths[i] - utf8.RuneCountInString(text)
+				text += strings.Repeat(" ", padding) + "  "
 			}
 			if o.Width > 0 {
 				if used >= o.Width {
@@ -171,9 +180,12 @@ func (t table) render(o RenderOptions) string {
 			}
 			parts = append(parts, text)
 		}
-		b.WriteString(strings.TrimRight(strings.Join(parts, ""), " ") + "\n")
+		joined := strings.Join(parts, "")
+		line := strings.TrimRight(joined, " ")
+		b.WriteString(line + "\n")
 	}
-	return b.String()
+	out := b.String()
+	return out
 }
 
 // cut shortens s to width runes, marking a cut with an ellipsis.
@@ -181,18 +193,22 @@ func cut(s string, width int) string {
 	if width <= 0 {
 		return ""
 	}
-	if utf8.RuneCountInString(s) <= width {
+	length := utf8.RuneCountInString(s)
+	if length <= width {
 		return s
 	}
 	r := []rune(s)
-	return string(r[:width-1]) + "…"
+	short := string(r[:width-1]) + "…"
+	return short
 }
 
 func count(n int, one, many string) string {
 	if n == 1 {
-		return "1 " + one
+		text := "1 " + one
+		return text
 	}
-	return fmt.Sprintf("%d %s", n, many)
+	text := fmt.Sprintf("%d %s", n, many)
+	return text
 }
 
 func dash(s string) string {
@@ -206,7 +222,9 @@ func age(now, t time.Time) string {
 	if t.IsZero() {
 		return "-"
 	}
-	return activity.Ago(now.Sub(t))
+	elapsed := now.Sub(t)
+	text := activity.Ago(elapsed)
+	return text
 }
 
 func stateStyle(state string) *lipgloss.Style {

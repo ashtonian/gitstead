@@ -19,13 +19,15 @@ import (
 // single path component: anything but letters, digits, '-', '_' and '.'
 // becomes '_'.
 func FileName(name string) string {
-	return strings.Map(func(r rune) rune {
+	safe := func(r rune) rune {
 		switch {
 		case r >= 'a' && r <= 'z', r >= 'A' && r <= 'Z', r >= '0' && r <= '9', r == '-', r == '_', r == '.':
 			return r
 		}
 		return '_'
-	}, name)
+	}
+	file := strings.Map(safe, name)
+	return file
 }
 
 // SafeRemoveAll removes path (via os.RemoveAll) after refusing obviously
@@ -37,21 +39,25 @@ func FileName(name string) string {
 func SafeRemoveAll(path string) error {
 	abs, err := filepath.Abs(path)
 	if err != nil {
-		return fmt.Errorf("resolving path: %w", err)
+		err = fmt.Errorf("resolving path: %w", err)
+		return err
 	}
 	if abs == "/" || abs == os.Getenv("HOME") || strings.Count(abs, string(os.PathSeparator)) < 3 {
-		return fmt.Errorf("refusing to delete unsafe path: %s", abs)
+		err = fmt.Errorf("refusing to delete unsafe path: %s", abs)
+		return err
 	}
 	err = os.RemoveAll(abs)
 	if !errors.Is(err, fs.ErrPermission) {
 		return err
 	}
 	// WalkDir doesn't follow symlinks, so nothing outside the tree changes.
-	_ = filepath.WalkDir(abs, func(p string, d fs.DirEntry, err error) error {
-		if err == nil && d.IsDir() {
+	makeWritable := func(p string, d fs.DirEntry, walkErr error) error {
+		if walkErr == nil && d.IsDir() {
 			_ = os.Chmod(p, 0o700) // what still can't go, RemoveAll reports
 		}
 		return nil
-	})
-	return os.RemoveAll(abs)
+	}
+	_ = filepath.WalkDir(abs, makeWritable)
+	err = os.RemoveAll(abs)
+	return err
 }

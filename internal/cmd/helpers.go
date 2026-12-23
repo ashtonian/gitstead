@@ -21,16 +21,20 @@ import (
 // eventsPath is the operation-log file, kept next to the state file so it
 // follows GITSTEAD_STATE / --state.
 func eventsPath(ctx *Context) string {
-	return filepath.Join(filepath.Dir(ctx.StatePath()), "events.jsonl")
+	dir := filepath.Dir(ctx.StatePath())
+	path := filepath.Join(dir, "events.jsonl")
+	return path
 }
 
 // logEvent appends a best-effort entry to the operation log (never fails the
 // caller). Honors log.events: false as an off-switch.
 func logEvent(ctx *Context, action, repo, detail string) {
-	if cfg, err := ctx.LoadConfig(); err == nil && !cfg.Log.Events {
+	cfg, err := ctx.LoadConfig()
+	if err == nil && !cfg.Log.Events {
 		return
 	}
-	_ = oplog.Append(eventsPath(ctx), oplog.Event{Time: time.Now(), Action: action, Repo: repo, Detail: detail})
+	event := oplog.Event{Time: time.Now(), Action: action, Repo: repo, Detail: detail}
+	_ = oplog.Append(eventsPath(ctx), event)
 }
 
 // stateUpdater returns a func that applies a change to st under the state
@@ -39,21 +43,28 @@ func logEvent(ctx *Context, action, repo, detail string) {
 // do it unlocked and record the outcome through this, so they never hold
 // up another command for longer than a write.
 func stateUpdater(cfg *config.Config, st *state.State) func(change func(*state.State) error) error {
-	return func(change func(*state.State) error) error {
-		return st.Update(cfg.LockTimeout, change)
+	update := func(change func(*state.State) error) error {
+		err := st.Update(cfg.LockTimeout, change)
+		return err
 	}
+	return update
 }
 
 // hookRunner runs hooks within hooks.timeout, logging each checkout's last
 // run of each event under <state dir>/hooks; echo also gets the output.
 func hookRunner(cfg *config.Config, st *state.State, echo io.Writer) hook.Runner {
-	return hook.Runner{LogDir: filepath.Join(st.Dir(), "hooks"), Timeout: cfg.Hooks.Timeout, Echo: echo}
+	logDir := filepath.Join(st.Dir(), "hooks")
+	runner := hook.Runner{LogDir: logDir, Timeout: cfg.Hooks.Timeout, Echo: echo}
+	return runner
 }
 
 // agentEnv is the environment of agent's commands in workspace ws, giving
 // the agent its ports first if it has none (see workspace.AgentEnv).
 func agentEnv(cfg *config.Config, st *state.State, ws, agent string) ([]string, error) {
-	return workspace.AgentEnv(st, stateUpdater(cfg, st), workspace.SettingsFor(cfg, ws), ws, agent)
+	update := stateUpdater(cfg, st)
+	settings := workspace.SettingsFor(cfg, ws)
+	env, err := workspace.AgentEnv(st, update, settings, ws, agent)
+	return env, err
 }
 
 // staleCleanup judges tracked repos against a discovery pass under the
@@ -65,11 +76,12 @@ func staleCleanup(ctx *Context, cfg *config.Config, st *state.State) discovery.C
 	if cfg.Cleanup.Policy == "archive" {
 		remove = cloneArchiver(ctx.GoCtx(), ctx.Logger(), cfg.Backup.ArchiveDir, cfg.Sync.CloneTimeout, take)
 	}
-	return discovery.Cleanup{
+	cleanup := discovery.Cleanup{
 		Config: cfg.Cleanup,
 		Remove: remove,
 		Update: stateUpdater(cfg, st),
 	}
+	return cleanup
 }
 
 // discoveredKeys is the set of repo keys a discovery pass found.
@@ -94,12 +106,12 @@ type takenRepo struct {
 // and no workspace copy was made from it meanwhile, and whether archives in
 // archiveDir lean on it. A clone not on disk needs no lock.
 func repoTaker(statePath, archiveDir string, wait time.Duration) func(ctx context.Context, key, path string) (takenRepo, error) {
-	return func(ctx context.Context, key, path string) (takenRepo, error) {
+	take := func(ctx context.Context, key, path string) (takenRepo, error) {
 		taken := takenRepo{release: func() {}}
 		if gitops.HasGitDir(path) {
-			release, err := gitops.LockRepo(ctx, path, true, wait)
-			if err != nil {
-				return taken, err
+			release, lockErr := gitops.LockRepo(ctx, path, true, wait)
+			if lockErr != nil {
+				return taken, lockErr
 			}
 			taken.release = release
 		}
@@ -108,7 +120,8 @@ func repoTaker(statePath, archiveDir string, wait time.Duration) func(ctx contex
 			err = fresh.CheckRemovable(key)
 		}
 		if err == nil {
-			if r := fresh.Repos[key]; r == nil || r.LocalPath != path {
+			r := fresh.Repos[key]
+			if r == nil || r.LocalPath != path {
 				err = errors.New("it was moved or untracked meanwhile")
 			}
 		}
@@ -119,6 +132,7 @@ func repoTaker(statePath, archiveDir string, wait time.Duration) func(ctx contex
 		taken.leansOn = leansOn(fresh, archiveDir, key, path)
 		return taken, nil
 	}
+	return take
 }
 
 // leansOn reports whether an archive may need repo key's history, its clone
@@ -131,7 +145,8 @@ func leansOn(st *state.State, archiveDir, key, path string) bool {
 	if st.LeansOn(key) {
 		return true
 	}
-	descriptions, _ := filepath.Glob(filepath.Join(archiveDir, "*.json"))
+	pattern := filepath.Join(archiveDir, "*.json")
+	descriptions, _ := filepath.Glob(pattern)
 	for _, d := range descriptions {
 		meta, _, err := gitops.ReadArchive(d)
 		if err != nil {
@@ -149,7 +164,7 @@ func leansOn(st *state.State, archiveDir, key, path string) bool {
 // archived is kept. A repo other archives lean on has its whole history
 // bundled.
 func archivingRemover(ctx context.Context, log *slog.Logger, archiveDir string, timeout time.Duration, take func(context.Context, string, string) (takenRepo, error)) discovery.RemoveFunc {
-	return func(key string, repo *state.RepoState) (*state.ArchiveEntry, error) {
+	remove := func(key string, repo *state.RepoState) (*state.ArchiveEntry, error) {
 		taken, err := take(ctx, key, repo.LocalPath)
 		if err != nil {
 			log.Warn("stale repo kept", "repo", key, "path", repo.LocalPath, "error", err)
@@ -158,7 +173,8 @@ func archivingRemover(ctx context.Context, log *slog.Logger, archiveDir string, 
 		defer taken.release()
 		rctx, cancel := ctxutil.WithTimeout(ctx, timeout)
 		defer cancel()
-		archived, err := gitops.RemoveClone(rctx, repo.LocalPath, archiveDir, key, gitops.RemoveOptions{KeepHistory: taken.leansOn, Repo: key})
+		opts := gitops.RemoveOptions{KeepHistory: taken.leansOn, Repo: key}
+		archived, err := gitops.RemoveClone(rctx, repo.LocalPath, archiveDir, key, opts)
 		err = ctxutil.TimedOut(rctx, err, "archiving and deleting "+repo.LocalPath, timeout, "sync.clone_timeout")
 		if err != nil {
 			log.Warn("stale repo kept", "repo", key, "path", repo.LocalPath, "error", err)
@@ -171,11 +187,12 @@ func archivingRemover(ctx context.Context, log *slog.Logger, archiveDir string, 
 		entry := archiveEntry(archived, key, repo.LocalPath)
 		return &entry, nil
 	}
+	return remove
 }
 
 // cloneArchiver moves stale clones, whole, into archiveDir.
 func cloneArchiver(ctx context.Context, log *slog.Logger, archiveDir string, timeout time.Duration, take func(context.Context, string, string) (takenRepo, error)) discovery.RemoveFunc {
-	return func(key string, repo *state.RepoState) (*state.ArchiveEntry, error) {
+	archive := func(key string, repo *state.RepoState) (*state.ArchiveEntry, error) {
 		taken, err := take(ctx, key, repo.LocalPath)
 		if err != nil {
 			log.Warn("stale repo kept", "repo", key, "path", repo.LocalPath, "error", err)
@@ -194,6 +211,7 @@ func cloneArchiver(ctx context.Context, log *slog.Logger, archiveDir string, tim
 		}
 		return entry, err
 	}
+	return archive
 }
 
 // archiveClone moves repo key's clone at path, whole, into archiveDir and

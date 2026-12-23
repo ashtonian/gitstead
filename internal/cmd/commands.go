@@ -85,12 +85,15 @@ func (c *StatusCmd) Run(ctx *Context) error {
 	}
 
 	if c.Live {
-		return c.runLive(ctx, st, pass)
+		err = c.runLive(ctx, st, pass)
+		return err
 	}
 	if ctx.JSON {
-		return c.runJSON(ctx, st, pass)
+		err = c.runJSON(ctx, st, pass)
+		return err
 	}
-	return c.runTable(st, pass)
+	err = c.runTable(st, pass)
+	return err
 }
 
 // statusFilter applies the cached-status filters (--dirty/--stale/--errors);
@@ -115,7 +118,8 @@ func (c *StatusCmd) runJSON(ctx *Context, st *state.State, pass func(string, *st
 			filtered[key] = repo
 		}
 	}
-	return ctx.Emit(filtered)
+	err := ctx.Emit(filtered)
+	return err
 }
 
 func (c *StatusCmd) runTable(st *state.State, pass func(string, *state.RepoState) bool) error {
@@ -199,16 +203,18 @@ func (c *StatusCmd) runTable(st *state.State, pass func(string, *state.RepoState
 
 func timeAgo(t time.Time) string {
 	d := time.Since(t)
+	var ago string
 	switch {
 	case d < time.Minute:
-		return fmt.Sprintf("%ds ago", int(d.Seconds()))
+		ago = fmt.Sprintf("%ds ago", int(d.Seconds()))
 	case d < time.Hour:
-		return fmt.Sprintf("%dm ago", int(d.Minutes()))
+		ago = fmt.Sprintf("%dm ago", int(d.Minutes()))
 	case d < 24*time.Hour:
-		return fmt.Sprintf("%dh ago", int(d.Hours()))
+		ago = fmt.Sprintf("%dh ago", int(d.Hours()))
 	default:
-		return fmt.Sprintf("%dd ago", int(d.Hours()/24))
+		ago = fmt.Sprintf("%dd ago", int(d.Hours()/24))
 	}
+	return ago
 }
 
 // BootstrapCmd sets up a fresh machine in one command.

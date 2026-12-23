@@ -249,7 +249,8 @@ func (s *State) migrate(data []byte) error {
 		}
 	}
 	if s.Version < 4 {
-		if err := s.runsFromV3(data); err != nil {
+		err := s.runsFromV3(data)
+		if err != nil {
 			return err
 		}
 	}
@@ -268,7 +269,8 @@ func (s *State) runsFromV3(data []byte) error {
 			} `yaml:"replicas"`
 		} `yaml:"workspaces"`
 	}
-	if err := yaml.Unmarshal(data, &old); err != nil {
+	err := yaml.Unmarshal(data, &old)
+	if err != nil {
 		return err
 	}
 	for name, ows := range old.Workspaces {

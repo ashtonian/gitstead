@@ -55,7 +55,8 @@ func newCopyFixture(t *testing.T, isolation string) *copyFixture {
 // does: into the repo's clone, then into a clone copy from there.
 func (f *copyFixture) pushUpstream(t *testing.T, name string) string {
 	t.Helper()
-	if err := os.WriteFile(filepath.Join(f.seed, name), []byte(name+"\n"), 0o644); err != nil {
+	err := os.WriteFile(filepath.Join(f.seed, name), []byte(name+"\n"), 0o644)
+	if err != nil {
 		t.Fatal(err)
 	}
 	mustGit(t, f.seed, "add", ".")
@@ -63,16 +64,19 @@ func (f *copyFixture) pushUpstream(t *testing.T, name string) string {
 	mustGit(t, f.seed, "push", "-q", "origin", "HEAD:main")
 	mustGit(t, f.source, "fetch", "-q", "origin")
 	if f.spec.Isolation != config.IsolationWorktree {
-		if err := gitops.RefreshFromSource(context.Background(), f.copy.Path, f.source); err != nil {
+		err := gitops.RefreshFromSource(context.Background(), f.copy.Path, f.source)
+		if err != nil {
 			t.Fatal(err)
 		}
 	}
-	return mustGit(t, f.seed, "rev-parse", "HEAD")
+	head := mustGit(t, f.seed, "rev-parse", "HEAD")
+	return head
 }
 
 func (f *copyFixture) health(t *testing.T) workspace.CopyHealth {
 	t.Helper()
-	return workspace.Health(context.Background(), f.spec, f.spec.Targets())[0]
+	hs := workspace.Health(context.Background(), f.spec, f.spec.Targets())
+	return hs[0]
 }
 
 var copyIsolations = []string{config.IsolationWorktree, config.IsolationClone, config.IsolationReferenceClone}
@@ -90,7 +94,8 @@ func TestUpdateToBase(t *testing.T) {
 				t.Fatalf("Baseline = %+v", b)
 			}
 			head := f.pushUpstream(t, "second")
-			if h := f.health(t); !strings.Contains(strings.Join(h.Issues, ";"), "behind origin/HEAD by 1") {
+			h := f.health(t)
+			if !strings.Contains(strings.Join(h.Issues, ";"), "behind origin/HEAD by 1") {
 				t.Fatalf("before: %+v", h)
 			}
 
@@ -98,19 +103,23 @@ func TestUpdateToBase(t *testing.T) {
 			if err != nil || skipped || out != "fast-forwarded to origin/HEAD" {
 				t.Fatalf("UpdateToBase = %q, %v, %v", out, skipped, err)
 			}
-			if got := mustGit(t, f.copy.Path, "rev-parse", "HEAD"); got != head {
+			got := mustGit(t, f.copy.Path, "rev-parse", "HEAD")
+			if got != head {
 				t.Errorf("HEAD = %s, want %s", got, head)
 			}
-			if h := f.health(t); len(h.Issues) != 0 || h.Behind != 0 {
+			h = f.health(t)
+			if len(h.Issues) != 0 || h.Behind != 0 {
 				t.Errorf("after: %+v", h)
 			}
-			if out, skipped, err := workspace.UpdateToBase(ctx, f.copy.Path, b.Ref, false); err != nil || skipped || out != "up to date with origin/HEAD" {
+			out, skipped, err = workspace.UpdateToBase(ctx, f.copy.Path, b.Ref, false)
+			if err != nil || skipped || out != "up to date with origin/HEAD" {
 				t.Errorf("again: %q, %v, %v", out, skipped, err)
 			}
 
 			// An agent's own commit and a new one upstream: the fast-forward
 			// is refused, the rebase carries the commit across.
-			if err := os.WriteFile(filepath.Join(f.copy.Path, "work"), []byte("mine\n"), 0o644); err != nil {
+			err = os.WriteFile(filepath.Join(f.copy.Path, "work"), []byte("mine\n"), 0o644)
+			if err != nil {
 				t.Fatal(err)
 			}
 			mustGit(t, f.copy.Path, "add", "work")
@@ -124,7 +133,8 @@ func TestUpdateToBase(t *testing.T) {
 			if err != nil || skipped || out != "rebased onto origin/HEAD" {
 				t.Fatalf("rebase: %q, %v, %v", out, skipped, err)
 			}
-			if h := f.health(t); len(h.Issues) != 0 || h.Ahead != 1 || h.Behind != 0 {
+			h = f.health(t)
+			if len(h.Issues) != 0 || h.Ahead != 1 || h.Behind != 0 {
 				t.Errorf("after the rebase: %+v", h)
 			}
 		})
@@ -149,7 +159,8 @@ func TestBaseline(t *testing.T) {
 		t.Run(tt.isolation+"/"+tt.baseRef, func(t *testing.T) {
 			f := newCopyFixture(t, tt.isolation)
 			f.spec.BaseRef = tt.baseRef
-			if got := f.spec.Baseline(ctx, f.copy); got != tt.want {
+			got := f.spec.Baseline(ctx, f.copy)
+			if got != tt.want {
 				t.Errorf("Baseline = %+v, want %+v", got, tt.want)
 			}
 		})
@@ -161,7 +172,8 @@ func TestBaseline(t *testing.T) {
 			f.spec.BaseRef = "main"
 			mustGit(t, f.copy.Path, "push", "-q", "-u", "origin", f.copy.Branch)
 			want := workspace.Baseline{Upstream: "origin/" + f.copy.Branch, Ref: "origin/" + f.copy.Branch}
-			if got := f.spec.Baseline(ctx, f.copy); got != want {
+			got := f.spec.Baseline(ctx, f.copy)
+			if got != want {
 				t.Errorf("%s: Baseline = %+v, want %+v", isolation, got, want)
 			}
 		}
@@ -170,7 +182,8 @@ func TestBaseline(t *testing.T) {
 	t.Run("a shared folder without an upstream has nothing to compare with", func(t *testing.T) {
 		f := newCopyFixture(t, config.IsolationWorktree)
 		f.spec.Isolation = config.IsolationShared
-		if got := f.spec.Baseline(ctx, f.copy); got != (workspace.Baseline{}) {
+		got := f.spec.Baseline(ctx, f.copy)
+		if got != (workspace.Baseline{}) {
 			t.Errorf("Baseline = %+v", got)
 		}
 		out, skipped, err := workspace.UpdateToBase(ctx, f.copy.Path, "", false)

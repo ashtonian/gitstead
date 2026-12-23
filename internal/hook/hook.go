@@ -98,16 +98,21 @@ func (r Runner) Run(ctx context.Context, h Hook) error {
 	if len(h.Commands) == 0 {
 		return nil
 	}
-	if err := os.MkdirAll(r.LogDir, 0o700); err != nil {
-		return fmt.Errorf("%s: creating the hook log dir: %w", h.Event, err)
+	err := os.MkdirAll(r.LogDir, 0o700)
+	if err != nil {
+		err = fmt.Errorf("%s: creating the hook log dir: %w", h.Event, err)
+		return err
 	}
-	logPath := filepath.Join(r.LogDir, pathutil.FileName(h.Name)+"."+h.Event+".log")
+	logName := pathutil.FileName(h.Name) + "." + h.Event + ".log"
+	logPath := filepath.Join(r.LogDir, logName)
 	log, err := os.OpenFile(logPath, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, 0o600)
 	if err != nil {
-		return fmt.Errorf("%s: opening its log: %w", h.Event, err)
+		err = fmt.Errorf("%s: opening its log: %w", h.Event, err)
+		return err
 	}
 	defer log.Close()
-	fmt.Fprintf(log, "# %s in %s, %s\n", h.Event, h.Dir, time.Now().Format(time.RFC3339))
+	started := time.Now().Format(time.RFC3339)
+	fmt.Fprintf(log, "# %s in %s, %s\n", h.Event, h.Dir, started)
 
 	for _, command := range h.Commands {
 		fmt.Fprintf(log, "$ %s\n", command)
@@ -116,9 +121,12 @@ func (r Runner) Run(ctx context.Context, h Hook) error {
 		if r.Echo != nil {
 			out = io.MultiWriter(out, r.Echo)
 		}
-		if err := r.run(ctx, h, command, out); err != nil {
+		err = r.run(ctx, h, command, out)
+		if err != nil {
 			fmt.Fprintf(log, "# failed: %v\n", err)
-			return &Error{Event: h.Event, Command: command, Log: logPath, Tail: lastLines(string(tail.buf), tailLines), Err: err}
+			output := string(tail.buf)
+			failed := &Error{Event: h.Event, Command: command, Log: logPath, Tail: lastLines(output, tailLines), Err: err}
+			return failed
 		}
 	}
 	return nil
@@ -132,18 +140,23 @@ func (r Runner) run(ctx context.Context, h Hook, command string, out io.Writer) 
 	}
 	cmd := exec.CommandContext(ctx, "/bin/sh", "-c", command)
 	cmd.Dir = h.Dir
-	cmd.Env = append(append(config.Environ(), gitops.BatchEnv()...), h.environ()...)
+	env := config.Environ()
+	env = append(env, gitops.BatchEnv()...)
+	env = append(env, h.environ()...)
+	cmd.Env = env
 	cmd.Stdout, cmd.Stderr = out, out
 	procutil.Detach(cmd, killGrace)
 	err := cmd.Run()
-	if err != nil && errors.Is(ctx.Err(), context.DeadlineExceeded) && r.Timeout > 0 {
-		return fmt.Errorf("timed out after %s (hooks.timeout): %w", r.Timeout, err)
+	timedOut := errors.Is(ctx.Err(), context.DeadlineExceeded)
+	if err != nil && timedOut && r.Timeout > 0 {
+		err = fmt.Errorf("timed out after %s (hooks.timeout): %w", r.Timeout, err)
 	}
 	return err
 }
 
 func (h Hook) environ() []string {
-	env := append(slices.Clone(h.Vars), "GITSTEAD_EVENT="+h.Event, "GITSTEAD_PATH="+h.Dir)
+	env := slices.Clone(h.Vars)
+	env = append(env, "GITSTEAD_EVENT="+h.Event, "GITSTEAD_PATH="+h.Dir)
 	for k, v := range map[string]string{
 		"GITSTEAD_REPO":      h.Env.Repo,
 		"GITSTEAD_SOURCE":    h.Env.Source,
@@ -169,14 +182,17 @@ func (t *tailBuffer) Write(p []byte) (int, error) {
 	if len(t.buf) > 2*t.max {
 		t.buf = append([]byte(nil), t.buf[len(t.buf)-t.max:]...)
 	}
-	return len(p), nil
+	written := len(p)
+	return written, nil
 }
 
 // lastLines is the last n lines of s.
 func lastLines(s string, n int) string {
-	lines := strings.Split(strings.TrimRight(s, "\n"), "\n")
+	body := strings.TrimRight(s, "\n")
+	lines := strings.Split(body, "\n")
 	if len(lines) > n {
 		lines = lines[len(lines)-n:]
 	}
-	return strings.Join(lines, "\n")
+	last := strings.Join(lines, "\n")
+	return last
 }

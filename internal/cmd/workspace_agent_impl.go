@@ -43,16 +43,18 @@ func (c *WSEnvCmd) Run(ctx *Context) error {
 	}
 	name, agent := c.Name, c.Agent
 	if agent == "" {
-		here, err := os.Getwd()
-		if err != nil {
-			return err
+		here, wdErr := os.Getwd()
+		if wdErr != nil {
+			return wdErr
 		}
 		ws, a := replicaAt(st, here)
 		switch {
 		case a == "":
-			return errors.New("this directory isn't in an agent's folder; name the workspace and agent")
+			err = errors.New("this directory isn't in an agent's folder; name the workspace and agent")
+			return err
 		case name != "" && ws != name:
-			return fmt.Errorf("this directory is in workspace %q, not %q; name the agent", ws, name)
+			err = fmt.Errorf("this directory is in workspace %q, not %q; name the agent", ws, name)
+			return err
 		}
 		name, agent = ws, a
 	}
@@ -66,7 +68,8 @@ func (c *WSEnvCmd) Run(ctx *Context) error {
 		vars[k] = v
 	}
 	if ctx.JSON {
-		return ctx.Emit(vars)
+		err = ctx.Emit(vars)
+		return err
 	}
 	for _, k := range slices.Sorted(maps.Keys(vars)) {
 		fmt.Printf("export %s=%s\n", k, shellutil.Quote(vars[k]))
@@ -92,10 +95,12 @@ func replicaAt(st *state.State, dir string) (ws, agent string) {
 }
 
 func resolvedPath(p string) string {
-	if r, err := filepath.EvalSymlinks(p); err == nil {
+	r, err := filepath.EvalSymlinks(p)
+	if err == nil {
 		return r
 	}
-	return filepath.Clean(p)
+	clean := filepath.Clean(p)
+	return clean
 }
 
 // WSWaitingCmd tells gitstead an agent is waiting for you: what an agent's own
@@ -111,17 +116,18 @@ type WSWaitingCmd struct {
 }
 
 func (c *WSWaitingCmd) Run(ctx *Context) error {
-	ws, agent := orDefault(c.Workspace, os.Getenv("GITSTEAD_WORKSPACE")), orDefault(c.Agent, os.Getenv("GITSTEAD_AGENT"))
+	ws := orDefault(c.Workspace, os.Getenv("GITSTEAD_WORKSPACE"))
+	agent := orDefault(c.Agent, os.Getenv("GITSTEAD_AGENT"))
 	doc := map[string]any{"workspace": ws, "agent": agent, "recorded": false}
-	if ws == "" || agent == "" {
-		return ctx.finish(doc, nil) // not an agent gitstead runs
+	if ws != "" && agent != "" { // else not an agent gitstead runs
+		noteErr := c.note(ctx, ws, agent)
+		if noteErr != nil {
+			fmt.Fprintf(os.Stderr, "gitstead: %s/%s waiting: %v\n", ws, agent, noteErr)
+		}
+		doc["recorded"] = noteErr == nil
 	}
-	if err := c.note(ctx, ws, agent); err != nil {
-		fmt.Fprintf(os.Stderr, "gitstead: %s/%s waiting: %v\n", ws, agent, err)
-		return ctx.finish(doc, nil)
-	}
-	doc["recorded"] = true
-	return ctx.finish(doc, nil)
+	err := ctx.finish(doc, nil)
+	return err
 }
 
 func (c *WSWaitingCmd) note(ctx *Context, ws, agent string) error {
@@ -135,11 +141,13 @@ func (c *WSWaitingCmd) note(ctx *Context, ws, agent string) error {
 	}
 	// The run this hook's agent is: ws run gives its command GITSTEAD_RUN.
 	pid := 0
-	if run := callerRun(); run != nil && run.Agent == agent {
+	run := callerRun()
+	if run != nil && run.Agent == agent {
 		pid = run.PID
 	}
 	if c.Clear {
-		return clearWaiting(cfg, st, ws, agent, pid)
+		err = clearWaiting(cfg, st, ws, agent, pid)
+		return err
 	}
 	what := c.Message
 	if what == "" {
@@ -149,7 +157,9 @@ func (c *WSWaitingCmd) note(ctx *Context, ws, agent string) error {
 		}
 		what = waitingMessage(payload)
 	}
-	return noteWaiting(cfg, st, ws, agent, pid, orDefault(what, "waiting for you"), false)
+	what = orDefault(what, "waiting for you")
+	err = noteWaiting(cfg, st, ws, agent, pid, what, false)
+	return err
 }
 
 // readStdin reads up to limit bytes of r, giving up after wait: a hook's
@@ -157,7 +167,8 @@ func (c *WSWaitingCmd) note(ctx *Context, ws, agent string) error {
 func readStdin(r io.Reader, limit int64, wait time.Duration) []byte {
 	got := make(chan []byte, 1)
 	go func() {
-		data, _ := io.ReadAll(io.LimitReader(r, limit))
+		limited := io.LimitReader(r, limit)
+		data, _ := io.ReadAll(limited)
 		got <- data
 	}()
 	select {
@@ -181,21 +192,28 @@ func waitingMessage(payload []byte) string {
 		ClaudeLast string `json:"last_assistant_message"`
 		CodexLast  string `json:"last-assistant-message"`
 	}
-	if len(payload) == 0 || json.Unmarshal(payload, &n) != nil {
+	if len(payload) == 0 {
+		return ""
+	}
+	err := json.Unmarshal(payload, &n)
+	if err != nil {
 		return ""
 	}
 	switch {
 	case n.Message != "":
 		return n.Message
 	case n.Event == "Stop" || n.Type == "agent-turn-complete":
-		line, _, _ := strings.Cut(strings.TrimSpace(n.ClaudeLast+n.CodexLast), "\n")
-		if r := []rune(line); len(r) > 100 {
+		last := strings.TrimSpace(n.ClaudeLast + n.CodexLast)
+		line, _, _ := strings.Cut(last, "\n")
+		r := []rune(line)
+		if len(r) > 100 {
 			line = string(r[:99]) + "…"
 		}
-		if line != "" {
-			return "finished: " + line
+		if line == "" {
+			return "finished"
 		}
-		return "finished"
+		finished := "finished: " + line
+		return finished
 	}
 	return ""
 }
@@ -211,8 +229,8 @@ const waitingBurst = 10 * time.Second
 // repeats one within waitingBurst.
 func noteWaiting(cfg *config.Config, st *state.State, ws, agent string, pid int, what string, watched bool) error {
 	notifyNow := false
-	err := st.Update(hookLockTimeout(cfg), func(st *state.State) error {
-		run := runningRun(st, ws, agent, pid)
+	record := func(locked *state.State) error {
+		run := runningRun(locked, ws, agent, pid)
 		if run == nil {
 			return nil
 		}
@@ -222,9 +240,12 @@ func noteWaiting(cfg *config.Config, st *state.State, ws, agent string, pid int,
 		run.Waiting, run.WaitingFor = time.Now(), what
 		notifyNow = true
 		return nil
-	})
+	}
+	timeout := hookLockTimeout(cfg)
+	err := st.Update(timeout, record)
 	if err == nil && notifyNow && cfg.Notify.Enabled && cfg.Notify.OnWaiting {
-		notify.Send(context.Background(), cfg.Notify.Timeout, "gitstead", fmt.Sprintf("%s/%s is waiting: %s", ws, agent, what))
+		message := fmt.Sprintf("%s/%s is waiting: %s", ws, agent, what)
+		notify.Send(context.Background(), cfg.Notify.Timeout, "gitstead", message)
 	}
 	return err
 }
@@ -232,12 +253,16 @@ func noteWaiting(cfg *config.Config, st *state.State, ws, agent string, pid int,
 // clearWaiting records that agent's run, as noteWaiting finds it, is
 // working again.
 func clearWaiting(cfg *config.Config, st *state.State, ws, agent string, pid int) error {
-	return st.Update(hookLockTimeout(cfg), func(st *state.State) error {
-		if run := runningRun(st, ws, agent, pid); run != nil {
+	markWorking := func(locked *state.State) error {
+		run := runningRun(locked, ws, agent, pid)
+		if run != nil {
 			run.Waiting, run.WaitingFor = time.Time{}, ""
 		}
 		return nil
-	})
+	}
+	timeout := hookLockTimeout(cfg)
+	err := st.Update(timeout, markWorking)
+	return err
 }
 
 // runningRun is the record of agent's run in workspace ws that process pid
@@ -271,7 +296,8 @@ func runningRun(st *state.State, ws, agent string, pid int) *state.RunState {
 // hookLockTimeout bounds how long recording a wait waits for the state lock:
 // an agent's hook must not stall it.
 func hookLockTimeout(cfg *config.Config) time.Duration {
-	return min(cfg.LockTimeout, 5*time.Second)
+	timeout := min(cfg.LockTimeout, 5*time.Second)
+	return timeout
 }
 
 // watchPane watches the tmux pane an agent runs in, until ctx ends, and
@@ -286,13 +312,18 @@ func watchPane(ctx context.Context, cfg *config.Config, statePath, ws, agent str
 	if err != nil {
 		return
 	}
+	waiting := func(quiet time.Duration) {
+		ago := activity.Ago(quiet)
+		what := "its pane has been quiet for " + strings.TrimSuffix(ago, " ago")
+		_ = noteWaiting(cfg, st, ws, agent, h.PID, what, true)
+	}
+	working := func() { _ = clearWaiting(cfg, st, ws, agent, h.PID) }
+	tracker := activity.NewTracker()
 	w := &activity.Watch{
-		Tracker: activity.NewTracker(), Holder: h,
+		Tracker: tracker, Holder: h,
 		Every: 2 * time.Second, Quiet: cfg.Notify.WaitingAfter, Busy: 5 * time.Second,
-		Waiting: func(quiet time.Duration) {
-			_ = noteWaiting(cfg, st, ws, agent, h.PID, "its pane has been quiet for "+strings.TrimSuffix(activity.Ago(quiet), " ago"), true)
-		},
-		Working: func() { _ = clearWaiting(cfg, st, ws, agent, h.PID) },
+		Waiting: waiting,
+		Working: working,
 	}
 	w.Run(ctx)
 }

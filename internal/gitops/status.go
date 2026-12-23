@@ -27,17 +27,22 @@ func GetStatus(ctx context.Context, repoPath string) (*RepoStatus, error) {
 	}
 	rs.CurrentBranch = branch
 
-	rs.HasStaged = GitExitCode(ctx, repoPath, "diff", "--cached", "--quiet") != 0
-	rs.HasUnstaged = GitExitCode(ctx, repoPath, "diff", "--quiet") != 0
+	stagedCode := GitExitCode(ctx, repoPath, "diff", "--cached", "--quiet")
+	rs.HasStaged = stagedCode != 0
+	unstagedCode := GitExitCode(ctx, repoPath, "diff", "--quiet")
+	rs.HasUnstaged = unstagedCode != 0
 
 	untracked, _ := Git(ctx, repoPath, "ls-files", "--others", "--exclude-standard")
 	rs.HasUntracked = untracked != ""
 
-	gitDir := ResolveGitDirs(ctx, repoPath).GitDir
-	rs.InRebase = fileExists(filepath.Join(gitDir, "rebase-merge")) ||
-		fileExists(filepath.Join(gitDir, "rebase-apply"))
-	rs.InMerge = fileExists(filepath.Join(gitDir, "MERGE_HEAD"))
-	rs.InCherryPick = fileExists(filepath.Join(gitDir, "CHERRY_PICK_HEAD"))
+	dirs := ResolveGitDirs(ctx, repoPath)
+	rebaseMerge := filepath.Join(dirs.GitDir, "rebase-merge")
+	rebaseApply := filepath.Join(dirs.GitDir, "rebase-apply")
+	rs.InRebase = fileExists(rebaseMerge) || fileExists(rebaseApply)
+	mergeHead := filepath.Join(dirs.GitDir, "MERGE_HEAD")
+	rs.InMerge = fileExists(mergeHead)
+	cherryPickHead := filepath.Join(dirs.GitDir, "CHERRY_PICK_HEAD")
+	rs.InCherryPick = fileExists(cherryPickHead)
 
 	return rs, nil
 }
@@ -55,5 +60,6 @@ func (rs *RepoStatus) StatusString() string {
 
 func fileExists(path string) bool {
 	_, err := os.Stat(path)
-	return err == nil
+	exists := err == nil
+	return exists
 }
