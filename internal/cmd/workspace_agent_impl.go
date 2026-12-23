@@ -19,6 +19,7 @@ import (
 	agents "github.com/ashtonian/gitstead/internal/agent"
 	"github.com/ashtonian/gitstead/internal/config"
 	"github.com/ashtonian/gitstead/internal/notify"
+	"github.com/ashtonian/gitstead/internal/pathutil"
 	"github.com/ashtonian/gitstead/internal/shellutil"
 	"github.com/ashtonian/gitstead/internal/state"
 	"github.com/ashtonian/gitstead/internal/workspace"
@@ -79,14 +80,16 @@ func (c *WSEnvCmd) Run(ctx *Context) error {
 
 // replicaAt finds the agent whose folder holds dir: its workspace and name,
 // or "" for none. The deepest folder wins, so a shared folder inside
-// another's doesn't hide it.
+// another's doesn't hide it. dir may spell the folder otherwise than it is
+// recorded, as a shell that got there by another spelling does on a
+// filesystem that ignores case (pathutil.Within).
 func replicaAt(st *state.State, dir string) (ws, agent string) {
 	dir = resolvedPath(dir)
 	best := -1
 	for _, w := range st.Workspaces {
 		for _, r := range w.Replicas {
 			p := resolvedPath(r.Path)
-			if (dir == p || strings.HasPrefix(dir, p+string(filepath.Separator))) && len(p) > best {
+			if len(p) > best && pathutil.Within(p, dir) {
 				ws, agent, best = w.Name, r.Agent, len(p)
 			}
 		}

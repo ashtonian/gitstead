@@ -17,6 +17,7 @@ import (
 	agents "github.com/ashtonian/gitstead/internal/agent"
 	"github.com/ashtonian/gitstead/internal/config"
 	"github.com/ashtonian/gitstead/internal/gitops"
+	"github.com/ashtonian/gitstead/internal/pathutil"
 	"github.com/ashtonian/gitstead/internal/reconcile"
 	"github.com/ashtonian/gitstead/internal/state"
 	"github.com/ashtonian/gitstead/internal/workspace"
@@ -163,12 +164,12 @@ func counterpart(ws *state.WorkspaceState, parent, at string, r *state.ReplicaSt
 		return r.Path
 	}
 	root := resolvedPath(from.Path)
-	rel, err := filepath.Rel(root, at)
-	if err != nil || rel == "." || strings.HasPrefix(rel, "..") {
+	rel, inside := pathutil.Below(root, at)
+	if !inside || rel == "." {
 		return r.Path
 	}
 	path := filepath.Join(r.Path, rel)
-	_, err = os.Stat(path)
+	_, err := os.Stat(path)
 	if err != nil {
 		return r.Path
 	}
@@ -643,8 +644,7 @@ func placeOf(st *state.State, dir string) (name, agent string) {
 	best := -1
 	for _, w := range st.Workspaces {
 		root := resolvedPath(w.Dir)
-		within := dir == root || strings.HasPrefix(dir, root+string(filepath.Separator))
-		if within && len(root) > best {
+		if len(root) > best && pathutil.Within(root, dir) {
 			name, best = w.Name, len(root)
 		}
 	}

@@ -12,15 +12,26 @@ import (
 // filesystem can say, so names that differ only by case are settled by
 // asking it whether they are the same file.
 func Within(dir, path string) bool {
+	_, inside := Below(dir, path)
+	return inside
+}
+
+// Below returns where path is below dir -- "." for dir itself -- and
+// whether it is dir or inside it, as Within tells it.
+func Below(dir, path string) (string, bool) {
 	prefix, ok := prefixOf(dir, path)
 	if !ok {
-		return false
+		return "", false
 	}
-	if prefix == filepath.Clean(dir) {
-		return true
+	if prefix != filepath.Clean(dir) && !sameFile(dir, prefix) {
+		return "", false
 	}
-	same := sameFile(dir, prefix)
-	return same
+	rest := strings.TrimPrefix(filepath.Clean(path), prefix)
+	rest = strings.TrimPrefix(rest, string(os.PathSeparator))
+	if rest == "" {
+		return ".", true
+	}
+	return rest, true
 }
 
 // prefixOf returns the leading part of path that has as many components as

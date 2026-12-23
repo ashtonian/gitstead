@@ -111,14 +111,16 @@ func (ws *WorkspaceState) Replica(agent string) *ReplicaState {
 	return nil
 }
 
-// UpsertReplica returns the agent's replica, adding it at path if missing.
+// UpsertReplica returns the agent's replica, adding it at path, in its
+// place in name order, if missing.
 func (ws *WorkspaceState) UpsertReplica(agent, path string) *ReplicaState {
 	r := ws.Replica(agent)
 	if r != nil {
 		return r
 	}
 	ws.Replicas = append(ws.Replicas, ReplicaState{Agent: agent, Path: path})
-	added := &ws.Replicas[len(ws.Replicas)-1]
+	ws.SortReplicas()
+	added := ws.Replica(agent)
 	return added
 }
 

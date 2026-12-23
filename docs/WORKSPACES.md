@@ -137,7 +137,8 @@ workspace_defaults:
 
 `gitstead ws run` without an agent *claims* one: in the workspace's own
 folder, or with only the workspace named. It takes the first replica, in name
-order, that no run or claim holds and that is *vacant* -- nothing changed,
+order (`agent-9` before `agent-10`, whichever was made first), that no run or
+claim holds and that is *vacant* -- nothing changed,
 untracked, stashed or unpushed, and no commit only its agent branch has,
 whatever the isolation -- and starts it afresh: fetched, back on the agent's
 branch at its base with no upstream, as a new copy starts, its last pull

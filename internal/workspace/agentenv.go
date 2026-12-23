@@ -147,7 +147,7 @@ func agentNumber(names []string, w *state.WorkspaceState, agent string) int {
 		for _, r := range w.Replicas {
 			recorded = append(recorded, r.Agent)
 		}
-		slices.Sort(recorded)
+		slices.SortFunc(recorded, state.CompareAgents)
 		i = slices.Index(recorded, agent)
 	}
 	number := i + 1

@@ -1326,7 +1326,7 @@ workspaces:
     base_ref: ""                 # "" = the upstream's default branch
     declared: true
     created_at: 2026-10-12T14:00:00Z
-    replicas:                    # one per agent
+    replicas:                    # one per agent, in name order (agent-9 before agent-10)
       - agent: agent-1
         path: "/Users/me/workspaces/app/agent-1"
         copies:                  # one per repo; the replica itself when there is one repo
@@ -2480,7 +2480,9 @@ tags of the same submodule checked out there, and a branch on any of its remotes
 counts, as it was last fetched. Commits whose work the copy's base (`Spec.Base`)
 already has don't count either (`gitops.Landed`, below).
 `workspace.Pick` takes, for
-a run's holder or a claim's, the first free replica in name order -- one that
+a run's holder or a claim's, the first free replica in name order
+(`state.CompareAgents`, a run of digits by its value; state keeps replicas
+in that order and sorts what it reads) -- one that
 holds nothing before one that is vacant because its work landed -- else the
 first name among `agent_name` 1..`max_agents` with no replica, recorded or
 being made; for each it takes the lease first and, for an existing replica,
@@ -2655,7 +2657,11 @@ claim exits non-zero, which fails the worktree's creation. `ws where [dir]` prin
 replica, deepest first; none in the workspace's own folder) and exits
 non-zero outside every workspace and in a shared folder, where `ws run` needs
 names, for shell launchers that route an agent started
-in a workspace through `ws run`.
+in a workspace through `ws run`. A folder is placed by what it is, not how it
+is spelled (`pathutil.Within`): a path that differs from a recorded one only
+by case is the same folder when the filesystem says the two are one file, as
+on macOS's default volumes, so a shell that got to its replica as
+`/volumes/data/...` is placed like one that got there as `/Volumes/Data/...`.
 
 `ws stop` reads the holder's pid from the lease, sends SIGTERM, and waits up to
 `--timeout` for the lease to be released; with `--kill`, it then SIGKILLs the

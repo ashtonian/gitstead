@@ -220,6 +220,12 @@ func Load(path string) (*State, error) {
 		err = fmt.Errorf("migrating state file %s: %w", path, err)
 		return nil, err
 	}
+	// Replicas are recorded as they were made; every reader wants them by
+	// name, so a file from before that, or one edited by hand, is put right
+	// as it is read.
+	for _, ws := range s.Workspaces {
+		ws.SortReplicas()
+	}
 	return s, nil
 }
 
