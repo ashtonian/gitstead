@@ -4,6 +4,8 @@ import (
 	"context"
 	"fmt"
 
+	"golang.org/x/sync/errgroup"
+
 	"github.com/ashtonian/gitstead/internal/gitops"
 )
 
@@ -75,12 +77,20 @@ func Flagged(hs []CopyHealth) int {
 }
 
 // Health inspects targets, locally: it reads only what was last fetched.
+// Several are inspected at once (gitops.ScanConcurrency); out[i] is
+// targets[i]'s.
 func Health(ctx context.Context, spec *Spec, targets []Located) []CopyHealth {
-	out := make([]CopyHealth, 0, len(targets))
-	for _, t := range targets {
-		h := copyHealth(ctx, spec, t)
-		out = append(out, h)
+	out := make([]CopyHealth, len(targets))
+	var g errgroup.Group
+	limit := gitops.ScanConcurrency(spec.Concurrency)
+	g.SetLimit(limit)
+	for i, t := range targets {
+		g.Go(func() error {
+			out[i] = copyHealth(ctx, spec, t)
+			return nil
+		})
 	}
+	_ = g.Wait()
 	return out
 }
 
@@ -130,12 +140,16 @@ func copyHealth(ctx context.Context, spec *Spec, t Located) CopyHealth {
 		h.Issues = append(h.Issues, fmt.Sprintf("on branch %q, expected %q", rs.CurrentBranch, t.Branch))
 	}
 
-	b := spec.Baseline(ctx, t)
+	b := spec.baselineOf(ctx, t, rs.Upstream)
 	h.Upstream = b.Upstream
 	if b.Ref == "" {
 		return h
 	}
-	ahead, behind, err := gitops.AheadBehind(ctx, t.Path, b.Ref)
+	// The status already counted against the branch's upstream.
+	ahead, behind := rs.Ahead, rs.Behind
+	if b.Ref != rs.Upstream {
+		ahead, behind, err = gitops.AheadBehind(ctx, t.Path, b.Ref)
+	}
 	switch {
 	case err != nil:
 		h.Issues = append(h.Issues, fmt.Sprintf("can't compare with %s: %v", b.Ref, err))

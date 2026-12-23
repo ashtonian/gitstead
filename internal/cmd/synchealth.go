@@ -9,6 +9,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/ashtonian/gitstead/internal/activity"
 	"github.com/ashtonian/gitstead/internal/config"
 	"github.com/ashtonian/gitstead/internal/gitops"
 	"github.com/ashtonian/gitstead/internal/state"
@@ -139,7 +140,7 @@ func (f failingCopy) describe(now time.Time) string {
 		return described
 	}
 	since := f.FailingSince.Local().Format("2006-01-02 15:04")
-	age := ago(now.Sub(f.FailingSince))
+	age := activity.Ago(now.Sub(f.FailingSince))
 	described := fmt.Sprintf("%s: failed %d runs in a row, since %s (%s): %s", f.Label, f.FailedRuns, since, age, why)
 	return described
 }
@@ -237,20 +238,4 @@ func failureNote(labels []string, failing []failingCopy) string {
 	}
 	note += ". `gitstead doctor` says what to do."
 	return note
-}
-
-// ago writes how long ago something was, to the largest whole unit.
-func ago(d time.Duration) string {
-	var text string
-	switch {
-	case d < time.Minute:
-		text = fmt.Sprintf("%ds ago", int(d.Seconds()))
-	case d < time.Hour:
-		text = fmt.Sprintf("%dm ago", int(d.Minutes()))
-	case d < 24*time.Hour:
-		text = fmt.Sprintf("%dh ago", int(d.Hours()))
-	default:
-		text = fmt.Sprintf("%dd ago", int(d.Hours()/24))
-	}
-	return text
 }

@@ -49,7 +49,8 @@ func (c *StatusCmd) runLive(ctx *Context, st *state.State, pass func(string, *st
 	rows := make([]liveRepo, len(cands))
 	goCtx := ctx.GoCtx()
 	g, gctx := errgroup.WithContext(goCtx)
-	sem := make(chan struct{}, concurrency)
+	scans := gitops.ScanConcurrency(concurrency)
+	sem := make(chan struct{}, scans)
 	for i, cd := range cands {
 		g.Go(func() error {
 			sem <- struct{}{}
@@ -67,15 +68,7 @@ func (c *StatusCmd) runLive(ctx *Context, st *state.State, pass func(string, *st
 				}
 				row.State = rs.StatusString()
 				row.Branch = rs.CurrentBranch
-				up := gitops.Upstream(gctx, cd.repo.LocalPath)
-				if up == "" {
-					break
-				}
-				row.Upstream = up
-				ahead, behind, aerr := gitops.AheadBehind(gctx, cd.repo.LocalPath, up)
-				if aerr == nil {
-					row.Ahead, row.Behind = ahead, behind
-				}
+				row.Upstream, row.Ahead, row.Behind = rs.Upstream, rs.Ahead, rs.Behind
 			}
 			rows[i] = row
 			return nil

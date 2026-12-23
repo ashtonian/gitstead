@@ -54,8 +54,8 @@ type Spec struct {
 	// ProfilesShare makes a replica hold a run of each profile at once
 	// (runs_per_replica: one_per_profile) rather than one run.
 	ProfilesShare bool
-	// Concurrency bounds how many replicas a claim inspects at once (config
-	// concurrency); 0 is one at a time.
+	// Concurrency bounds how many copies are inspected at once, for a claim
+	// and for the copies' health (config concurrency); 0 is one at a time.
 	Concurrency int
 }
 

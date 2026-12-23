@@ -119,7 +119,34 @@ and takes the next.
 it -- then the pull requests its copies opened and the agents recently
 retired. Under `--json` each copy carries its agent's `runs`: the latest run
 of each profile, each `running` or not, with its status probe's
-`agent_status`.
+`agent_status`. A run whose own process is gone while the agent it started
+still holds the replica is shown as that (`run_gone` under `--json`);
+`ws stop` names what holds it.
+
+With `--idle`, `ws status` also says what the replica of each agent no run
+or claim is in is to a claim: `free`, or holding work, with when it last
+showed work and when a claim that finds none free may reclaim it (after
+`reclaim_after`) -- or why none will: a linked worktree depends on it, how
+long it has been idle can't be told, or `reclaim_after` is 0. It reads those
+replicas as a claim does, their files and their history, which takes several
+times as long as the rest of `ws status`; without it, `ws status` says how
+many agents are idle and names the option. Under `--json` what it finds is
+each copy's `replica`: `free`, `holds`, `last_active`, `reclaimable_at`,
+`kept` and `retiring`.
+
+`ws ls` lists each workspace's isolation, its agents as `N of MAX` (those it
+has, of the most it may have: `max_agents`), how many are in use (`R running,
+C claimed`), its copies, status and folder. `--json` carries `max_agents`,
+`running` and `claimed`.
+
+`ws status`, `ws overview`, `status --live` and `top` read each copy with one
+`git status`, several copies at once: `concurrency` of them, and no more than
+a third of the machine's CPUs, since git spreads a large tree's file checks
+over threads of its own and more only contend. They read through git's
+untracked cache and file system monitor where you have turned those on
+(`core.untrackedCache`, `core.fsmonitor`) and update neither, so a large copy
+your own `git status` has visited is read several times faster than one it
+hasn't.
 
 ## Claiming replicas: runs and subagents
 
@@ -497,13 +524,13 @@ that act on copies take `--agent` to pick one agent's.
 | `publish <name> [agent...]` | Push agents' branches; `--pr` opens a pull request per repo (`--draft`, `--base`, `--title`, `--body`). |
 | `retire <name> <agent...>` | Archive the agents' copies' unique work, remove the copies, keep tombstones. `--all`, `--stop`, `--timeout`, `--force`, `--yes`. |
 | `check <name>` | Exit non-zero when a copy is missing, on the wrong branch, mid-rebase or merge, or behind. `--agent`. |
-| `status <name>` / `overview` | Agents' states and copies' status for one workspace / across all of them (`--json`). |
+| `status <name>` / `overview` | Agents' states and copies' status for one workspace / across all of them (`--json`). `status --idle` also inspects the replicas no run or claim is in: which are free, what the others hold and when a claim may reclaim them. |
 | `fetch <name>` | Fetch each source once, then refresh the clones from it. |
 | `pull <name>` | Bring every copy up to what `status` compares it with: its upstream (`git pull`), or for an agent branch without one what it started from (`base_ref`, else origin's default branch), fetched first as `fetch` fetches it. Fast-forwards only, unless `--rebase`; a copy that has diverged, has a change in the way, or whose rebase stops is left as it was, with the reason. Backs up dirty copies first (`--backup-first`, on by default). |
 | `commit`, `push`, `exec` | Run across copies. |
 | `backup <name>` / `recover <name>` | Back up / restore each copy's WIP (`--offsite`; `recover --into`/`--apply`). |
 | `prune <name>` | Remove copies with no unique work: clean, no stash, nothing unpushed but commits whose work has [landed](#claiming-replicas-runs-and-subagents), verified by a full inspection. A clone's landed commits are archived; a worktree's stay on its branch. A copy of a replica the workspace always has needs an upstream it is level with; one made past `agents` doesn't, but needs no commit only its agent branch has, landed ones aside. `--dry-run`, `--all`. |
-| `ls` | List workspaces, created and declared. |
+| `ls` | List workspaces, created and declared: isolation, agents of the most each may have, how many are in use, copies, status and folder (`--json`). |
 | `rm <name>` | Forget the workspace, leaving its files. `--delete` retires every copy; `--force` discards unique work instead; `--offsite` takes each copy offsite first and keeps any it can't; `--stop` ends running agents first. |
 | `adopt <name> <dir>` | Record a directory of existing checkouts as a workspace, one agent per checkout. |
 

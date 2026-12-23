@@ -145,7 +145,8 @@ func Collect(ctx context.Context, cfg *config.Config, st *state.State, opts Opti
 	snap.Repos = make([]RepoRow, len(keys))
 
 	g, gctx := errgroup.WithContext(ctx)
-	g.SetLimit(max(opts.Concurrency, 1))
+	limit := gitops.ScanConcurrency(opts.Concurrency)
+	g.SetLimit(limit)
 	for i, j := range jobs {
 		g.Go(func() error {
 			snap.Copies[i] = copyRow(gctx, st, j.spec, j.loc, held, acts)
@@ -247,15 +248,7 @@ func repoRow(ctx context.Context, key string, r *state.RepoState) RepoRow {
 		return row
 	}
 	row.State, row.Branch = rs.StatusString(), rs.CurrentBranch
-	up := gitops.Upstream(ctx, r.LocalPath)
-	if up == "" {
-		return row
-	}
-	row.Upstream = up
-	ahead, behind, err := gitops.AheadBehind(ctx, r.LocalPath, up)
-	if err == nil {
-		row.Ahead, row.Behind = ahead, behind
-	}
+	row.Upstream, row.Ahead, row.Behind = rs.Upstream, rs.Ahead, rs.Behind
 	return row
 }
 

@@ -42,7 +42,10 @@ clone_protocol: "ssh"
 
 # Max concurrent git operations: fetches, backups, the clones and other
 # changes of different repos that sync and apply make, and the copies and
-# replicas a claim inspects.
+# replicas a claim inspects. The views that only read working trees (ws
+# status, ws overview, status --live, top) read this many at once and no more
+# than a third of the CPUs (at least 2): git status spreads a large tree's
+# file checks over its own threads.
 concurrency: 8
 
 # How long a command waits for another run to finish writing the state file

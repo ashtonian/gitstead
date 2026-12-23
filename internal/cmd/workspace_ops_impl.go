@@ -26,6 +26,7 @@ import (
 // WSStatusCmd shows the status of a workspace's copies.
 type WSStatusCmd struct {
 	Name string `arg:"" help:"Workspace name." predictor:"workspace"`
+	Idle bool   `help:"Say of each agent no run or claim is in whether its replica is free or holds work, and when a claim may reclaim it. Slower: it reads those replicas as a claim does."`
 }
 
 func (c *WSStatusCmd) Run(ctx *Context) error {
@@ -35,6 +36,9 @@ func (c *WSStatusCmd) Run(ctx *Context) error {
 	}
 	hs := workspace.Health(ctx.GoCtx(), spec, spec.Targets())
 	runs := agentRuns(st, c.Name)
+	if c.Idle {
+		inspectIdle(ctx.GoCtx(), spec, st, runs)
+	}
 	cfg, err := ctx.LoadConfig()
 	if err == nil {
 		probeStatuses(ctx.GoCtx(), cfg, st, c.Name, runs)
@@ -44,7 +48,7 @@ func (c *WSStatusCmd) Run(ctx *Context) error {
 		err = ctx.Emit(views)
 		return err
 	}
-	printAgents(st, c.Name, runs)
+	printAgents(st, c.Name, runs, c.Idle, ctx.now())
 	tw := tabwriter.NewWriter(os.Stdout, 0, 0, 2, ' ', 0)
 	fmt.Fprintln(tw, "COPY\tBRANCH\tSTATE\tUPSTREAM\tAHEAD/BEHIND\tNOTES")
 	for _, h := range hs {
@@ -716,21 +720,25 @@ type copyStatusJSON struct {
 	Runs       []runView `json:"runs,omitempty"`
 	// ClaimedFor is, for a replica claimed for a subagent, the agent that
 	// claimed it, and ClaimLabel what for.
-	ClaimedFor string   `json:"claimed_for,omitempty"`
-	ClaimLabel string   `json:"claim_label,omitempty"`
-	Repo       string   `json:"repo,omitempty"`
-	Path       string   `json:"path"`
-	Branch     string   `json:"branch,omitempty"`
-	State      string   `json:"state"` // missing|clean|dirty|untracked|rebase|merge|cherry-pick
-	Present    bool     `json:"present"`
-	Dirty      bool     `json:"dirty"`
-	Untracked  bool     `json:"untracked"`
-	Locked     bool     `json:"locked"`
-	Stuck      string   `json:"stuck,omitempty"`
-	Upstream   string   `json:"upstream,omitempty"`
-	Ahead      int      `json:"ahead"`
-	Behind     int      `json:"behind"`
-	Issues     []string `json:"issues,omitempty"`
+	ClaimedFor string `json:"claimed_for,omitempty"`
+	ClaimLabel string `json:"claim_label,omitempty"`
+	// Replica says, of an agent no run or claim is in, whether its replica
+	// is free or holds work, and when a claim may reclaim it: what
+	// ws status --idle inspects for, and nothing else does.
+	Replica   *idleView `json:"replica,omitempty"`
+	Repo      string    `json:"repo,omitempty"`
+	Path      string    `json:"path"`
+	Branch    string    `json:"branch,omitempty"`
+	State     string    `json:"state"` // missing|clean|dirty|untracked|rebase|merge|cherry-pick
+	Present   bool      `json:"present"`
+	Dirty     bool      `json:"dirty"`
+	Untracked bool      `json:"untracked"`
+	Locked    bool      `json:"locked"`
+	Stuck     string    `json:"stuck,omitempty"`
+	Upstream  string    `json:"upstream,omitempty"`
+	Ahead     int       `json:"ahead"`
+	Behind    int       `json:"behind"`
+	Issues    []string  `json:"issues,omitempty"`
 }
 
 // agentRun is an agent's lifecycle state and its runs.
@@ -740,14 +748,20 @@ type agentRun struct {
 	runs []runView
 	// claim is the subagent's claim holding the replica, when one does.
 	claim *agents.Holder
+	// idle says what the replica holds while no run or claim is in it,
+	// when inspectIdle has asked.
+	idle *idleView
 }
 
 // runView is an agent's latest run of a profile, whether it is running,
 // and what the profile's status probe says while it runs.
 type runView struct {
 	state.RunState
-	Running bool   `json:"running"`
-	Status  string `json:"agent_status,omitempty"`
+	Running bool `json:"running"`
+	// Gone reports a run whose own process has exited while what it
+	// started still holds the replica (agents.Holder.RunGone).
+	Gone   bool   `json:"run_gone,omitempty"`
+	Status string `json:"agent_status,omitempty"`
 }
 
 // shown are the runs ws status lists: each running one, else the latest.
@@ -807,10 +821,14 @@ func agentRuns(st *state.State, name string) map[string]agentRun {
 		running := workspace.RunningRuns(st.Dir(), name, r)
 		for _, run := range r.Runs {
 			v := runView{RunState: run}
-			v.Running = slices.ContainsFunc(running, func(rr workspace.Running) bool {
+			at := slices.IndexFunc(running, func(rr workspace.Running) bool {
 				same := rr.Run != nil && rr.Run.PID == run.PID && rr.Run.Started.Equal(run.Started)
 				return same
 			})
+			if at >= 0 {
+				v.Running = true
+				v.Gone = running[at].Holder.RunGone()
+			}
 			ar.runs = append(ar.runs, v)
 		}
 		out[r.Agent] = ar
@@ -823,7 +841,7 @@ func (v *copyStatusJSON) addRun(runs map[string]agentRun) {
 	if !ok {
 		return
 	}
-	v.AgentState, v.Runs = ar.state, ar.runs
+	v.AgentState, v.Runs, v.Replica = ar.state, ar.runs, ar.idle
 	if ar.claim != nil {
 		v.ClaimedFor, v.ClaimLabel = ar.claim.Parent.Agent, ar.claim.Label
 	}
@@ -843,6 +861,10 @@ func runState(agentState string, v runView) string {
 
 // runText is what ws status says of run v.
 func runText(v runView) string {
+	if v.Gone {
+		text := fmt.Sprintf("its run (pid %d) is gone, and what it started still holds the replica; 'gitstead ws stop' names it", v.PID)
+		return text
+	}
 	if v.Running {
 		text := fmt.Sprintf("since %s (pid %d)", v.Started.Local().Format(time.DateTime), v.PID)
 		since, what, waiting := workspace.WaitingFor(&v.RunState)
@@ -862,37 +884,61 @@ func runText(v runView) string {
 	return text
 }
 
-// printAgents lists a workspace's agents and their runs.
-func printAgents(st *state.State, name string, runs map[string]agentRun) {
+// printAgents lists a workspace's agents and their runs. With inspected,
+// what inspectIdle found is listed too: of each agent no run or claim is
+// in, what its replica holds at now.
+func printAgents(st *state.State, name string, runs map[string]agentRun, inspected bool, now time.Time) {
 	ws := st.Workspaces[name]
 	if ws == nil || len(ws.Replicas) == 0 {
 		return
 	}
 	tw := tabwriter.NewWriter(os.Stdout, 0, 0, 2, ' ', 0)
-	fmt.Fprintln(tw, "AGENT\tSTATE\tPROFILE\tLAST RUN")
+	header := []string{"AGENT", "STATE", "PROFILE", "LAST RUN"}
+	if inspected {
+		header = append(header, "REPLICA")
+	}
+	fmt.Fprintln(tw, strings.Join(header, "\t"))
+	idle := 0
 	for _, r := range ws.Replicas {
 		ar := runs[r.Agent]
-		profile, last := "-", "-"
+		if !inUse(ar.state) {
+			idle++
+		}
+		replica := "in use"
+		if ar.idle != nil {
+			replica = ar.idle.text(now)
+		}
+		row := func(agentState, profile, last string) {
+			cells := []string{r.Agent, agentState, profile, last}
+			if inspected {
+				cells = append(cells, replica)
+			}
+			fmt.Fprintln(tw, strings.Join(cells, "\t"))
+		}
 		h := ar.claim
 		if h != nil {
-			last = fmt.Sprintf("for a subagent of %s since %s", h.Parent.Agent, h.Started.Local().Format(time.DateTime))
+			last := fmt.Sprintf("for a subagent of %s since %s", h.Parent.Agent, h.Started.Local().Format(time.DateTime))
 			if h.Label != "" {
 				last += " (" + h.Label + ")"
 			}
-			fmt.Fprintf(tw, "%s\t%s\t%s\t%s\n", r.Agent, ar.state, profile, last)
+			row(ar.state, "-", last)
 			continue
 		}
 		shown := ar.shown()
 		if len(shown) == 0 {
-			fmt.Fprintf(tw, "%s\t%s\t%s\t%s\n", r.Agent, ar.state, profile, last)
+			row(ar.state, "-", "-")
 			continue
 		}
 		// A row per running run: profiles sharing the replica each have one.
 		for _, v := range shown {
-			fmt.Fprintf(tw, "%s\t%s\t%s\t%s\n", r.Agent, runState(ar.state, v), dashIfEmpty(v.Profile), runText(v))
+			row(runState(ar.state, v), dashIfEmpty(v.Profile), runText(v))
 		}
 	}
 	tw.Flush()
+	if idle > 0 && !inspected {
+		fmt.Printf("%d of %d %s idle; 'gitstead ws status %s --idle' says which replicas are free and when a claim may reclaim the others\n",
+			idle, len(ws.Replicas), plural(idle, "agent is", "agents are"), name)
+	}
 	for _, r := range ws.Replicas {
 		for _, c := range r.Copies {
 			if c.PR != "" {

@@ -674,7 +674,9 @@ path_template: "{{.Host}}/{{.Owner}}/{{.Name}}"
 # repos: entries given by `repo:` key; a `url:` entry keeps its URL's.
 clone_protocol: "ssh"
 
-# Max concurrent git operations (clone, fetch, backup).
+# Max concurrent git operations (clone, fetch, backup). The views that only
+# read working trees (ws status, ws overview, status --live, top) read this
+# many at once and no more than a third of the CPUs (at least 2).
 concurrency: 8
 
 # How long a command waits for another run's state write before exiting 75.
@@ -2330,6 +2332,31 @@ own view of origin, as the last refresh from the source left it. Uncommitted
 and untracked work is reported but isn't a failure: agents are expected to
 have WIP. `workspace.Spec.Baseline` is this comparison for `ws status`,
 `ws check`, `ws overview` and `ws pull` alike.
+
+A copy is read with one `git status --porcelain=v2 --branch
+--untracked-files=normal --no-renames` (`gitops.GetStatus`): its branch, what
+is staged, changed and untracked, and its upstream with the commits ahead of
+and behind it, which is the comparison when the branch has one. A branch
+without an upstream costs one `rev-list` against what it started from, and a
+linked worktree one `rev-parse` for its git directories. One status reads the
+index once and uses git's untracked cache and file system monitor where the
+copy has them; gitstead runs git with `--no-optional-locks`, so it updates
+neither. Untracked files are asked for by name because
+`status.showUntrackedFiles` can hide them. A submodule whose only change is
+files it doesn't track is `git diff --quiet`'s to judge, since that follows
+`diff.ignoreSubmodules` and `submodule.<name>.ignore` where status always
+lists it. A repository with no commit is an error (`gitops.ErrNoCommits`).
+Copies are read `gitops.ScanConcurrency` at a time: `concurrency`, and no
+more than a third of the CPUs, at least 2. On a 12-CPU machine with 112
+copies, twelve of them of a 76,000-file repository, `ws overview` runs 279
+git processes in 8 s; reading more than four at once finished no sooner and
+used up to twice the CPU time.
+
+`ws status --idle` also inspects each replica no run or claim is in as a
+claim does (`Spec.InspectIdle`): free, or what it holds, when it last showed
+work (`Spec.InspectHeld`) and when a claim may reclaim it. That reads each
+such copy's files and history again, several times the cost of the rest, so
+it is asked for rather than done on every `ws status`.
 
 ### Pull
 

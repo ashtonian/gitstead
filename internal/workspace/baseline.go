@@ -30,6 +30,13 @@ type Baseline struct {
 // default branch has nothing to compare with.
 func (s *Spec) Baseline(ctx context.Context, t Located) Baseline {
 	upstream := gitops.Upstream(ctx, t.Path)
+	b := s.baselineOf(ctx, t, upstream)
+	return b
+}
+
+// baselineOf is Baseline for a copy whose branch's upstream is known: "" for
+// none.
+func (s *Spec) baselineOf(ctx context.Context, t Located, upstream string) Baseline {
 	b := Baseline{Upstream: upstream}
 	switch {
 	case b.Upstream != "":

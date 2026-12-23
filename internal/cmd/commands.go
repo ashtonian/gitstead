@@ -8,6 +8,7 @@ import (
 	"text/tabwriter"
 	"time"
 
+	"github.com/ashtonian/gitstead/internal/activity"
 	"github.com/ashtonian/gitstead/internal/config"
 	"github.com/ashtonian/gitstead/internal/state"
 )
@@ -208,7 +209,7 @@ func (c *StatusCmd) runTable(ctx *Context, cfg *config.Config, st *state.State, 
 // stopped, and what has been failing run after run.
 func printSyncHealth(ctx *Context, cfg *config.Config, st *state.State, now time.Time) {
 	if !st.LastSync.IsZero() {
-		line := "Last sync " + ago(now.Sub(st.LastSync))
+		line := "Last sync " + activity.Ago(now.Sub(st.LastSync))
 		limit := syncStoppedAfter(cfg, st)
 		if syncStopped(st, syncScheduled(ctx, st), limit, now) {
 			line += ", though a background sync is installed: it has stopped; `gitstead doctor` says more"
@@ -230,8 +231,19 @@ func printSyncHealth(ctx *Context, cfg *config.Config, st *state.State, now time
 }
 
 func timeAgo(t time.Time) string {
-	text := ago(time.Since(t))
-	return text
+	d := time.Since(t)
+	var ago string
+	switch {
+	case d < time.Minute:
+		ago = fmt.Sprintf("%ds ago", int(d.Seconds()))
+	case d < time.Hour:
+		ago = fmt.Sprintf("%dm ago", int(d.Minutes()))
+	case d < 24*time.Hour:
+		ago = fmt.Sprintf("%dh ago", int(d.Hours()))
+	default:
+		ago = fmt.Sprintf("%dd ago", int(d.Hours()/24))
+	}
+	return ago
 }
 
 // BootstrapCmd sets up a fresh machine in one command.

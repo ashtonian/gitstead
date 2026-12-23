@@ -33,7 +33,7 @@ type GitDirs struct {
 // lock and in-progress-operation checks are correct for linked worktrees (where
 // .git is a file pointing at .git/worktrees/<name>). When .git is a real
 // directory -- the common case -- it is both dirs and no git process is spawned;
-// only linked worktrees pay for the rev-parse calls. Falls back to <repo>/.git.
+// only linked worktrees pay for a rev-parse. Falls back to <repo>/.git.
 func ResolveGitDirs(ctx context.Context, repoPath string) GitDirs {
 	dotGit := filepath.Join(repoPath, ".git")
 	dirs := GitDirs{GitDir: dotGit, CommonDir: dotGit}
@@ -42,15 +42,17 @@ func ResolveGitDirs(ctx context.Context, repoPath string) GitDirs {
 		return dirs
 	}
 
-	gitDir, err := Git(ctx, repoPath, "rev-parse", "--absolute-git-dir")
-	if err != nil || gitDir == "" {
+	out, err := Git(ctx, repoPath, "rev-parse", "--absolute-git-dir", "--git-common-dir")
+	if err != nil {
+		return dirs
+	}
+	gitDir, commonDir, _ := strings.Cut(out, "\n")
+	if gitDir == "" {
 		return dirs
 	}
 	dirs.GitDir = filepath.Clean(gitDir)
 	dirs.CommonDir = dirs.GitDir
-
-	commonDir, err := Git(ctx, repoPath, "rev-parse", "--git-common-dir")
-	if err != nil || commonDir == "" {
+	if commonDir == "" {
 		return dirs
 	}
 	if !filepath.IsAbs(commonDir) {

@@ -15,6 +15,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/ashtonian/gitstead/internal/activity"
 	"github.com/ashtonian/gitstead/internal/config"
 	"github.com/ashtonian/gitstead/internal/gitops"
 	"github.com/ashtonian/gitstead/internal/launch"
@@ -426,7 +427,7 @@ func checkLastSync(cfg *config.Config, st *state.State, scheduled bool, now time
 		}
 		return
 	}
-	last := fmt.Sprintf("last sync %s (%s)", ago(now.Sub(st.LastSync)), st.LastSync.Local().Format("2006-01-02 15:04"))
+	last := fmt.Sprintf("last sync %s (%s)", activity.Ago(now.Sub(st.LastSync)), st.LastSync.Local().Format("2006-01-02 15:04"))
 	limit := syncStoppedAfter(cfg, st)
 	if !syncStopped(st, scheduled, limit, now) {
 		d.ok(last)

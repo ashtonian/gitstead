@@ -110,6 +110,10 @@ func TestE2E_KilledRunLeavesItsAgentHoldingTheReplica(t *testing.T) {
 	if code == 0 || !strings.Contains(out, "sleep (pid "+strconv.Itoa(agent)+")") {
 		t.Errorf("stop (exit %d) should name the agent holding the replica:\n%s", code, out)
 	}
+	status := w.run(t, "ws", "status", "app")
+	if !strings.Contains(status, "is gone, and what it started still holds the replica") {
+		t.Errorf("ws status should say the run is gone and the replica still held:\n%s", status)
+	}
 
 	err = syscall.Kill(agent, syscall.SIGKILL)
 	if err != nil {
