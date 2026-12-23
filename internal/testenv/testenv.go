@@ -11,11 +11,20 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/ashtonian/gitstead/internal/gitenv"
 )
 
 // Main isolates the environment, runs the tests and returns their exit code;
 // call it from TestMain as os.Exit(testenv.Main(m)).
 func Main(m *testing.M) int {
+	// Run from a git hook, the tests would otherwise act on the repository
+	// the hook belongs to.
+	err := gitenv.Unset()
+	if err != nil {
+		fmt.Fprintln(os.Stderr, "testenv:", err)
+		return 1
+	}
 	root, err := os.MkdirTemp("", "gitstead-test-")
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "testenv:", err)

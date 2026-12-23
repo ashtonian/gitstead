@@ -446,9 +446,10 @@ The ones that shape the code most:
 | `internal/setup` | `gitstead setup`'s logic: detecting what the machine has, proposing answers, rendering them into config, checking it, and the shell's startup-file line. |
 | `internal/repourl` | Parsing remote URLs into host/owner/name keys. |
 | `internal/pathtemplate`, `internal/pathutil`, `internal/shellutil`, `internal/ctxutil`, `internal/procutil` | Path templates; deletion guards, renames that never replace, moves across filesystems and durable writes; shell quoting; optional deadlines; commands that never prompt and die with their context. |
+| `internal/gitenv` | Dropping the variables that tie git to the caller's repository (`GIT_DIR` and the rest), before anything is started. |
 | `internal/scheduler` | launchd, systemd and cron installation. |
 | `internal/oplog`, `internal/logfile`, `internal/notify` | The operation log; rotating the plain-text logs, `log.file` and the scheduled sync's output, past their bound; desktop notifications. |
-| `internal/testenv` | Isolating each package's tests from the machine: home, XDG directories, git config, temporary directories. |
+| `internal/testenv` | Isolating each package's tests from the machine: home, XDG directories, git config, the repository a git hook names, temporary directories. |
 | `e2e/` | End-to-end tests, a module of their own: the built binary against local remotes and a Forgejo container. |
 | `examples/` | Complete configs for common setups, and a config directory with fragments (`examples/fragments`), each loaded by the tests, and [what each one produces](../examples/README.md). |
 | `docs/` | [User guides](README.md); [ARCHITECTURE.md](ARCHITECTURE.md), how the parts fit and why; [RELEASING.md](RELEASING.md), cutting a release. |

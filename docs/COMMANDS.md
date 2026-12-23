@@ -119,3 +119,4 @@ never change a gitstead run inside a workspace. Notable ones:
 | `GITSTEAD_BASE_DIR` | Override `base_dir`. |
 | `GITSTEAD_MACHINE` | This machine's name for `machines:` (same as `--machine`), a section's or one of its `aliases`; unset, the macOS local host name or the host name. |
 | `GITHUB_TOKEN` / `GITLAB_TOKEN` / `GITEA_TOKEN` / `FORGEJO_TOKEN` | Default provider tokens. |
+| `GIT_DIR`, `GIT_WORK_TREE`, `GIT_INDEX_FILE` and the rest of `git rev-parse --local-env-vars` | Dropped when gitstead starts, apart from `GIT_CONFIG_PARAMETERS` and `GIT_CONFIG_COUNT` (the caller's `git -c` settings). git sets them for hooks, aliases and `rebase --exec`, where they would send every git command gitstead runs, and every hook, agent and command it starts, to the caller's repository. |
