@@ -293,20 +293,14 @@ func outlives(ctx context.Context, keeper, repoPath string) bool {
 	return whole
 }
 
-// noLazyFetch keeps git from fetching into a partial clone what it is only
-// asked about.
-var noLazyFetch = []string{"GIT_NO_LAZY_FETCH=1"}
-
 // reachedFrom returns those of commits that refs, --branches or --tags, of the
 // repository at repoPath reach.
 func reachedFrom(ctx context.Context, repoPath, refs string, commits []string) ([]string, error) {
-	input := []byte(strings.Join(commits, "\n") + "\n")
-	out, err := gitWithStdin(ctx, repoPath, noLazyFetch, input, "cat-file", "--batch-check=%(objectname) %(objecttype)")
-	if err != nil {
-		return nil, err
-	}
 	var present []string
-	for _, line := range strings.Split(out, "\n") {
+	for line, askErr := range objectInfo(ctx, repoPath, "%(objectname) %(objecttype)", commits) {
+		if askErr != nil {
+			return nil, askErr
+		}
 		commit, found := strings.CutSuffix(line, " commit")
 		if found {
 			present = append(present, commit)
@@ -315,8 +309,8 @@ func reachedFrom(ctx context.Context, repoPath, refs string, commits []string) (
 	if len(present) == 0 {
 		return nil, nil
 	}
-	input = []byte(strings.Join(present, "\n") + "\n")
-	out, err = gitWithStdin(ctx, repoPath, noLazyFetch, input, "rev-list", "--stdin", "--not", refs)
+	input := []byte(strings.Join(present, "\n") + "\n")
+	out, err := gitWithStdin(ctx, repoPath, noLazyFetch, input, "rev-list", "--stdin", "--not", refs)
 	if err != nil {
 		return nil, err
 	}
