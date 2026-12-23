@@ -133,6 +133,7 @@ func (c *SyncCmd) Run(ctx *Context) error {
 	outcomes = append(outcomes, runCopies(ctx.GoCtx(), log, copyJobs, cfg.Concurrency)...)
 	err = st.Update(cfg.LockTimeout, func(st *state.State) error {
 		recordCopies(st, outcomes)
+		forgetFleets(cfg, st)
 		st.LastSync = time.Now()
 		return nil
 	})
@@ -345,6 +346,30 @@ func rotateScheduleLogs(st *state.State, current string, log *slog.Logger) {
 			log.Warn("rotating the background sync's log", "path", p, "error", err)
 		case rotated:
 			log.Info("rotated the background sync's log", "path", p, "older", logfile.Rotated(p))
+		}
+	}
+}
+
+// forgetFleets drops what opening left of a fleet that can't be opened
+// again: one that is no longer in config, or the one ws open keeps for a
+// workspace that is gone. Nothing else removes such a record, and while it
+// stays the Muxy projects it names count as in use, so no other fleet's open
+// prunes them.
+func forgetFleets(cfg *config.Config, st *state.State) {
+	openable := make(map[string]bool)
+	for i := range cfg.Fleets {
+		fleet := &cfg.Fleets[i]
+		for _, part := range fleet.Parts() {
+			name := fleet.PlanName(part)
+			openable[name] = true
+		}
+	}
+	for name := range st.Workspaces {
+		openable[name] = true
+	}
+	for name := range st.Fleets {
+		if !openable[name] {
+			delete(st.Fleets, name)
 		}
 	}
 }

@@ -182,13 +182,11 @@ func hasContentOf(ctx context.Context, keeper, repoPath string, objects []string
 		return false, err
 	}
 	reached := slices.DeleteFunc(strings.Fields(out), func(object string) bool { return strings.HasPrefix(object, "?") })
-	input := []byte(strings.Join(reached, "\n") + "\n")
-	out, err = gitWithStdin(ctx, keeper, noLazyFetch, input, "cat-file", "--batch-check=%(objecttype) %(objectsize) %(objectname)")
-	if err != nil {
-		return false, err
-	}
 	var small []string
-	for _, line := range strings.Split(out, "\n") {
+	for line, askErr := range objectInfo(ctx, keeper, "%(objecttype) %(objectsize) %(objectname)", reached) {
+		if askErr != nil {
+			return false, askErr
+		}
 		if strings.HasSuffix(line, " missing") {
 			return false, nil
 		}
@@ -213,7 +211,7 @@ func hasContentOf(ctx context.Context, keeper, repoPath string, objects []string
 	if len(lacking) == 0 || len(small) == 0 {
 		return true, nil
 	}
-	input = []byte(strings.Join(small, "\n") + "\n")
+	input := []byte(strings.Join(small, "\n") + "\n")
 	out, err = gitWithStdin(ctx, repoPath, noLazyFetch, input, "cat-file", "--batch")
 	if err != nil {
 		return false, err

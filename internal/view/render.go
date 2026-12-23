@@ -230,7 +230,7 @@ func age(now, t time.Time) string {
 
 func stateStyle(state string) *lipgloss.Style {
 	switch state {
-	case "clean":
+	case "clean", "empty":
 		return nil
 	case "dirty", "untracked":
 		return &warn

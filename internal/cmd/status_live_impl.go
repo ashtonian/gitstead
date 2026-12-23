@@ -108,7 +108,7 @@ func (c *StatusCmd) runLive(ctx *Context, st *state.State, pass func(string, *st
 	tw.Flush()
 
 	var parts []string
-	for _, s := range []string{"dirty", "conflict", "missing", "error", "clean"} {
+	for _, s := range []string{"dirty", "conflict", "missing", "error", "empty", "clean"} {
 		if counts[s] > 0 {
 			parts = append(parts, fmt.Sprintf("%d %s", counts[s], s))
 		}

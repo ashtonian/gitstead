@@ -100,7 +100,7 @@ func TestWantsJSON(t *testing.T) {
 	for args, want := range map[string]bool{
 		"--json status":       true,
 		"status --json=true":  true,
-		"run -- echo --json":  false,
+		"exec -- echo --json": false,
 		"status --jsonx":      false,
 		"ws run app agent-1 ": false,
 	} {

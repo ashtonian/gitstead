@@ -14,9 +14,10 @@ import (
 // concurrently (bounded by concurrency), and prints per-repo output. It is the
 // managed-repo counterpart to `ws exec`. Output is buffered per repo and printed
 // in a stable order so concurrent runs stay readable.
-func (c *RunCmd) Run(ctx *Context) error {
+func (c *ExecCmd) Run(ctx *Context) error {
 	if len(c.Command) == 0 {
-		return errors.New("no command given; usage: gitstead run [--set/--tag/--repos] -- <command> [args]")
+		err := errors.New("no command given; usage: gitstead exec [--set/--tag/--repos] -- <command> [args]")
+		return err
 	}
 	cfg, err := ctx.LoadConfig()
 	if err != nil {
@@ -33,12 +34,14 @@ func (c *RunCmd) Run(ctx *Context) error {
 
 	var targets []string
 	for _, k := range keys {
-		if r := st.Repos[k]; r.Cloned && gitops.HasGitDir(r.LocalPath) {
+		r := st.Repos[k]
+		if r.Cloned && gitops.HasGitDir(r.LocalPath) {
 			targets = append(targets, k)
 		}
 	}
 	if len(targets) == 0 {
-		return fmt.Errorf("no matching cloned repos")
+		err = errors.New("no matching cloned repos")
+		return err
 	}
 
 	type result struct {
@@ -70,9 +73,17 @@ func (c *RunCmd) Run(ctx *Context) error {
 	_ = g.Wait()
 
 	failed := 0
-	doc := make([]runJSON, 0, len(results))
+	doc := make([]execJSON, 0, len(results))
 	for _, r := range results {
-		doc = append(doc, runJSON{Repo: r.key, Path: st.Repos[r.key].LocalPath, OK: r.err == nil, ExitCode: exitStatus(r.err), Output: string(r.out), Error: errString(r.err)})
+		ran := execJSON{
+			Repo:     r.key,
+			Path:     st.Repos[r.key].LocalPath,
+			OK:       r.err == nil,
+			ExitCode: exitStatus(r.err),
+			Output:   string(r.out),
+			Error:    errString(r.err),
+		}
+		doc = append(doc, ran)
 		if r.err != nil {
 			failed++
 		}
@@ -85,16 +96,19 @@ func (c *RunCmd) Run(ctx *Context) error {
 		}
 		fmt.Printf("== %s (%s) ==\n", r.key, status)
 		_, _ = os.Stdout.Write(r.out)
-		if n := len(r.out); n > 0 && r.out[n-1] != '\n' {
+		n := len(r.out)
+		if n > 0 && r.out[n-1] != '\n' {
 			fmt.Println()
 		}
 	}
 	fmt.Printf("\nran in %d repos, %d failed\n", len(targets), failed)
-	return ctx.finish(doc, outcome(failed, len(targets), "repos failed"))
+	failures := outcome(failed, len(targets), "repos failed")
+	err = ctx.finish(doc, failures)
+	return err
 }
 
-// runJSON is what a command run in one repo did.
-type runJSON struct {
+// execJSON is what a command run in one repo did.
+type execJSON struct {
 	Repo     string `json:"repo"`
 	Path     string `json:"path"`
 	OK       bool   `json:"ok"`

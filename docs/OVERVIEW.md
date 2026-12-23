@@ -39,7 +39,7 @@ archived.
   SSH key and signing, so you and your agents commit as the right person.
 - **Structured layout** — repos land at `{{.Host}}/{{.Owner}}/{{.Name}}` (fully
   templatable). Operate them in bulk with named **sets** (`--set`) and
-  `run -- <cmd>`.
+  `exec -- <cmd>`.
 - **Clone shapes for big repos** — partial and shallow clones, sparse checkout,
   submodules and Git LFS skipping, per account or repo, for the repo's clone
   and every workspace copy alike ([Clone options](CONFIGURATION.md#clone-options)).
@@ -51,7 +51,7 @@ archived.
   agents, each agent in its own worktree (or clone) on its own branch, made from
   the repo's tracked clone so nothing is downloaded twice
   (`ws create app --repo github.com/me/app --agents 4 --open --agent claude`);
-  per-copy backup, safe teardown, recover and prune keep agent WIP from ever
+  per-copy backup, safe teardown, restore and prune keep agent WIP from ever
   being lost.
 - **Cron-safe sync** — flock-guarded, fetch-only, with per-repo fetch intervals
   and retry/back-off; an **operation log** (`report`/`log`) records what ran.

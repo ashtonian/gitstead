@@ -64,7 +64,7 @@ func runGit(cmd *exec.Cmd, args []string) ([]byte, error) {
 	if err != nil {
 		command := repourl.Redact("git " + strings.Join(args, " "))
 		said := repourl.Redact(strings.TrimSpace(stderr.String()))
-		err = &CommandError{Command: command, Err: err, Stderr: said}
+		err = &CommandError{Command: command, Err: err, Stderr: said, Output: stdout.Bytes()}
 		return nil, err
 	}
 	out := stdout.Bytes()
@@ -73,10 +73,12 @@ func runGit(cmd *exec.Cmd, args []string) ([]byte, error) {
 
 // CommandError is a git command that failed: what ran, how it ended and
 // what it wrote to stderr, the first and last with credentials redacted.
+// Output is what it had written to stdout by then, as it wrote it.
 type CommandError struct {
 	Command string
 	Err     error
 	Stderr  string
+	Output  []byte
 }
 
 func (e *CommandError) Error() string {
