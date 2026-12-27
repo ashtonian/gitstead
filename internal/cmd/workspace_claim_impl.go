@@ -16,6 +16,7 @@ import (
 
 	agents "github.com/ashtonian/gitstead/internal/agent"
 	"github.com/ashtonian/gitstead/internal/config"
+	"github.com/ashtonian/gitstead/internal/filelock"
 	"github.com/ashtonian/gitstead/internal/gitops"
 	"github.com/ashtonian/gitstead/internal/pathutil"
 	"github.com/ashtonian/gitstead/internal/reconcile"
@@ -416,7 +417,7 @@ func failsEveryReplica(ctx context.Context, err error) bool {
 	var submodules *gitops.SubmoduleError
 	everyones := ctx.Err() != nil ||
 		errors.Is(err, errRepoUnfetched) ||
-		errors.Is(err, state.ErrLocked) ||
+		errors.Is(err, filelock.ErrLocked) ||
 		errors.As(err, &submodules)
 	return everyones
 }
@@ -587,7 +588,7 @@ func makeReplica(ctx *Context, cfg *config.Config, st *state.State, name, agent 
 // returns those archives, failing or not.
 func startAfresh(ctx *Context, cfg *config.Config, st *state.State, spec *workspace.Spec, agent string) ([]state.ArchiveEntry, error) {
 	archives, startErr := spec.StartAfresh(ctx.GoCtx(), st.Workspaces[spec.Name], agent, cfg.Backup.ArchiveDir)
-	err := st.Update(cfg.LockTimeout, func(st *state.State) error {
+	err := st.Update(ctx.GoCtx(), cfg.LockTimeout, func(st *state.State) error {
 		st.Bury(nil, archives)
 		ws := st.Workspaces[spec.Name]
 		if ws == nil || startErr != nil {
@@ -633,7 +634,7 @@ func reapOnDemand(ctx *Context, cfg *config.Config, st *state.State, name, agent
 	opts := workspace.RetireOptions{StateDir: st.Dir(), ArchiveDir: cfg.Backup.ArchiveDir, Timeout: cfg.Sync.CloneTimeout, Guard: guard}
 	retired := workspace.Retire(ctx.GoCtx(), spec, ws, agent, nil, opts)
 	byAgent := map[string]workspace.Retired{agent: retired}
-	err = recordRetired(cfg, st, name, byAgent, false)
+	err = recordRetired(ctx.GoCtx(), cfg, st, name, byAgent, false)
 	if err != nil {
 		err = fmt.Errorf("recording %s/%s's removal: %w", name, agent, err)
 		return false, err

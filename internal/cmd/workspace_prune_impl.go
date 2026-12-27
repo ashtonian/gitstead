@@ -147,7 +147,7 @@ func (c *WSPruneCmd) Run(ctx *Context) error {
 			reportRetired(spec, r, ctx.Quiet)
 			doc.add(spec, r)
 		}
-		err = recordRetired(cfg, st, name, retired, true)
+		err = recordRetired(ctx.GoCtx(), cfg, st, name, retired, true)
 		if err != nil {
 			err = fmt.Errorf("recording %s's removed copies: %w", name, err)
 			return err

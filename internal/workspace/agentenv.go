@@ -1,6 +1,7 @@
 package workspace
 
 import (
+	"context"
 	"fmt"
 	"net"
 	"os"
@@ -53,13 +54,13 @@ func SettingsFor(cfg *config.Config, name string) AgentSettings {
 
 // Update saves a change to the state under its lock, as state.Update and
 // reconcile.Env.Update do.
-type Update func(change func(*state.State) error) error
+type Update func(ctx context.Context, change func(*state.State) error) error
 
 // AgentEnv returns the environment agent's commands in workspace ws run
 // with: its GITSTEAD_* variables, then the workspace's env. An agent without
 // ports is given its block first, through update, which keeps it for the
 // replica's life; the shared cache directory is made.
-func AgentEnv(st *state.State, update Update, s AgentSettings, ws, agent string) ([]string, error) {
+func AgentEnv(ctx context.Context, st *state.State, update Update, s AgentSettings, ws, agent string) ([]string, error) {
 	vars, err := agentVars(st, s, ws, agent)
 	if err != nil {
 		return nil, err
@@ -85,7 +86,7 @@ func AgentEnv(st *state.State, update Update, s AgentSettings, ws, agent string)
 			vars.Port, vars.Ports = r.Port, r.Ports
 			return nil
 		}
-		err = update(givePorts)
+		err = update(ctx, givePorts)
 		if err != nil {
 			err = fmt.Errorf("giving %s/%s its ports: %w", ws, agent, err)
 			return nil, err

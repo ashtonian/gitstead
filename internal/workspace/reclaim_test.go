@@ -47,7 +47,7 @@ func heldWorld(t *testing.T, isolation string) *world {
 
 func (w *world) updateReplica(agent string, change func(*state.ReplicaState)) {
 	w.t.Helper()
-	err := w.st.Update(time.Second, func(st *state.State) error {
+	err := w.st.Update(w.t.Context(), time.Second, func(st *state.State) error {
 		change(st.Workspaces["app"].Replica(agent))
 		return nil
 	})

@@ -156,7 +156,7 @@ func (c *RemoveCmd) Run(ctx *Context) error {
 		}
 		return nil
 	}
-	err = st.Update(cfg.LockTimeout, untrackAll)
+	err = st.Update(ctx.GoCtx(), cfg.LockTimeout, untrackAll)
 	if err != nil {
 		return err
 	}
@@ -180,7 +180,7 @@ func (c *RemoveCmd) Run(ctx *Context) error {
 	// Other machines reading the manifest no longer clone it; the ones that
 	// have it keep it, as with a repos: entry dropped.
 	keptErr := outcomeOf(keptErrs, len(toRemove), "repos could not be deleted or archived and are still tracked: %s", strings.Join(keptKeys, ", "))
-	manifestErr := dropFromManifest(cfg, removed...)
+	manifestErr := dropFromManifest(ctx.GoCtx(), cfg, removed...)
 	err = errors.Join(keptErr, manifestErr)
 	doc := struct {
 		Removed  []string             `json:"removed"`

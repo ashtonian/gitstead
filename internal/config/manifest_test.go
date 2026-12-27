@@ -1,14 +1,20 @@
 package config
 
 import (
+	"context"
+	"errors"
 	"os"
 	"path/filepath"
 	"reflect"
 	"strings"
 	"sync"
 	"testing"
+	"testing/synctest"
+	"time"
 
 	"gopkg.in/yaml.v3"
+
+	"github.com/ashtonian/gitstead/internal/filelock"
 )
 
 func TestPortablePath(t *testing.T) {
@@ -50,13 +56,13 @@ func TestUpdateManifest(t *testing.T) {
 	var wg sync.WaitGroup
 	for _, url := range []string{"git@github.com:a/one.git", "git@github.com:a/two.git", "git@github.com:a/three.git"} {
 		wg.Go(func() {
-			if err := UpdateManifest(path, func(m *Manifest) error { m.Upsert(ManualRepo{URL: url}); return nil }); err != nil {
+			if err := UpdateManifest(t.Context(), path, func(m *Manifest) error { m.Upsert(ManualRepo{URL: url}); return nil }); err != nil {
 				t.Error(err)
 			}
 		})
 	}
 	wg.Wait()
-	err := UpdateManifest(path, func(m *Manifest) error {
+	err := UpdateManifest(t.Context(), path, func(m *Manifest) error {
 		m.Upsert(ManualRepo{URL: "https://github.com/a/one.git", Tags: []string{"x"}})
 		m.Remove("github.com/a/two")
 		return nil
@@ -220,4 +226,40 @@ func TestUpsertKeepsHowAnEntryNamesItsRepo(t *testing.T) {
 	if !reflect.DeepEqual(written.Repos, []ManualRepo{{Repo: "github.com/acme/api", Account: "work"}}) || !strings.Contains(string(data), "# by key") {
 		t.Errorf("config after UpsertRepo:\n%s", data)
 	}
+}
+
+// A manifest another run keeps locked names its lock file and reads as held;
+// an interrupt ends the wait for it.
+func TestUpdateManifest_Held(t *testing.T) {
+	t.Setenv("XDG_CACHE_HOME", t.TempDir())
+	path := filepath.Join(t.TempDir(), "repos.yaml")
+	lock, err := manifestLock(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	unchanged := func(*Manifest) error {
+		t.Error("the change ran without the lock")
+		return nil
+	}
+	synctest.Test(t, func(t *testing.T) {
+		release, err := filelock.Take(t.Context(), lock, 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer release()
+
+		err = UpdateManifest(t.Context(), path, unchanged)
+		if !errors.Is(err, filelock.ErrLocked) || !strings.Contains(err.Error(), lock) {
+			t.Errorf("UpdateManifest = %v, want ErrLocked naming %s", err, lock)
+		}
+
+		ctx, cancel := context.WithCancel(t.Context())
+		time.AfterFunc(time.Second, cancel)
+		start := time.Now()
+		err = UpdateManifest(ctx, path, unchanged)
+		waited := time.Since(start)
+		if !errors.Is(err, context.Canceled) || waited > 10*time.Second {
+			t.Errorf("UpdateManifest = %v after %s, want it to end soon after the interrupt", err, waited)
+		}
+	})
 }

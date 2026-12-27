@@ -1,6 +1,7 @@
 package state
 
 import (
+	"context"
 	"errors"
 	"sync"
 	"testing"
@@ -12,7 +13,7 @@ func TestGroupCommit_SharesWrites(t *testing.T) {
 		st := &State{Repos: map[string]*RepoState{}}
 		release := make(chan struct{})
 		writes := 0
-		g := NewGroupCommit(func(change func(*State) error) error {
+		g := NewGroupCommit(func(_ context.Context, change func(*State) error) error {
 			writes++
 			if writes == 1 {
 				<-release
@@ -29,11 +30,11 @@ func TestGroupCommit_SharesWrites(t *testing.T) {
 
 		errs := make([]error, 4)
 		var wg sync.WaitGroup
-		wg.Go(func() { errs[0] = g.Update(track("first")) })
+		wg.Go(func() { errs[0] = g.Update(t.Context(), track("first")) })
 		synctest.Wait() // the first write is under way
-		wg.Go(func() { errs[1] = g.Update(track("a")) })
-		wg.Go(func() { errs[2] = g.Update(func(*State) error { return refused }) })
-		wg.Go(func() { errs[3] = g.Update(track("b")) })
+		wg.Go(func() { errs[1] = g.Update(t.Context(), track("a")) })
+		wg.Go(func() { errs[2] = g.Update(t.Context(), func(*State) error { return refused }) })
+		wg.Go(func() { errs[3] = g.Update(t.Context(), track("b")) })
 		synctest.Wait() // and the other three wait for it
 		close(release)
 		wg.Wait()
@@ -53,7 +54,7 @@ func TestGroupCommit_SharesWrites(t *testing.T) {
 func TestGroupCommit_FailedWriteFailsItsChanges(t *testing.T) {
 	full := errors.New("disk full")
 	fail := true
-	g := NewGroupCommit(func(change func(*State) error) error {
+	g := NewGroupCommit(func(_ context.Context, change func(*State) error) error {
 		if err := change(&State{}); err != nil {
 			return err
 		}
@@ -62,11 +63,11 @@ func TestGroupCommit_FailedWriteFailsItsChanges(t *testing.T) {
 		}
 		return nil
 	})
-	if err := g.Update(func(*State) error { return nil }); !errors.Is(err, full) {
+	if err := g.Update(t.Context(), func(*State) error { return nil }); !errors.Is(err, full) {
 		t.Errorf("Update = %v, want the write's error", err)
 	}
 	fail = false
-	if err := g.Update(func(*State) error { return nil }); err != nil {
+	if err := g.Update(t.Context(), func(*State) error { return nil }); err != nil {
 		t.Errorf("after a failed write, Update = %v", err)
 	}
 }

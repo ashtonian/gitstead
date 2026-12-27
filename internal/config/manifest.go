@@ -12,11 +12,11 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
-	"syscall"
 	"time"
 
 	"gopkg.in/yaml.v3"
 
+	"github.com/ashtonian/gitstead/internal/filelock"
 	"github.com/ashtonian/gitstead/internal/pathutil"
 	"github.com/ashtonian/gitstead/internal/repourl"
 )
@@ -44,14 +44,19 @@ func ReadManifest(path string) (Manifest, error) {
 		return m, nil
 	}
 	if err != nil {
-		return m, fmt.Errorf("reading manifest %s: %w", path, err)
+		err = fmt.Errorf("reading manifest %s: %w", path, err)
+		return m, err
 	}
-	if err := yaml.Unmarshal(data, &m); err != nil {
-		return m, fmt.Errorf("manifest %s: %w", path, err)
+	err = yaml.Unmarshal(data, &m)
+	if err != nil {
+		err = fmt.Errorf("manifest %s: %w", path, err)
+		return m, err
 	}
 	for i, r := range m.Repos {
-		if err := checkManualRepo(i+1, r); err != nil {
-			return m, fmt.Errorf("manifest %s: %w", path, err)
+		err = checkManualRepo(i+1, r)
+		if err != nil {
+			err = fmt.Errorf("manifest %s: %w", path, err)
+			return m, err
 		}
 	}
 	return m, nil
@@ -61,40 +66,49 @@ func ReadManifest(path string) (Manifest, error) {
 // a lock other gitstead runs on this machine take too, and atomically, so a
 // reader -- or a sync tool copying it to another machine -- never sees half
 // a file.
-func UpdateManifest(path string, change func(*Manifest) error) error {
-	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+func UpdateManifest(ctx context.Context, path string, change func(*Manifest) error) error {
+	err := os.MkdirAll(filepath.Dir(path), 0o755)
+	if err != nil {
 		return err
 	}
 	lock, err := manifestLock(path)
 	if err != nil {
 		return err
 	}
-	unlock, err := lockFile(lock, manifestLockWait)
+	unlock, err := filelock.Take(ctx, lock, manifestLockWait)
 	if err != nil {
-		return fmt.Errorf("locking manifest %s: %w", path, err)
+		err = fmt.Errorf("locking manifest %s: %w", path, err)
+		return err
 	}
 	defer unlock()
 	m, err := ReadManifest(path)
 	if err != nil {
 		return err
 	}
-	if err := change(&m); err != nil {
+	err = change(&m)
+	if err != nil {
 		return err
 	}
 	var b bytes.Buffer
 	b.WriteString(manifestHeader)
 	enc := yaml.NewEncoder(&b)
 	enc.SetIndent(2)
-	if err := enc.Encode(m); err != nil {
+	err = enc.Encode(m)
+	if err != nil {
 		return err
 	}
-	return pathutil.WriteFileAtomic(path, b.Bytes(), 0o644)
+	err = pathutil.WriteFileAtomic(path, b.Bytes(), 0o644)
+	return err
 }
 
 // Upsert adds r, or replaces the entry for the same repo.
 func (m *Manifest) Upsert(r ManualRepo) {
 	key := manualKey(r)
-	if i := slices.IndexFunc(m.Repos, func(e ManualRepo) bool { return manualKey(e) == key }); i >= 0 {
+	i := slices.IndexFunc(m.Repos, func(e ManualRepo) bool {
+		same := manualKey(e) == key
+		return same
+	})
+	if i >= 0 {
 		m.Repos[i] = r.namedAs(m.Repos[i])
 		return
 	}
@@ -104,22 +118,32 @@ func (m *Manifest) Upsert(r ManualRepo) {
 // Remove drops the entry for repo key, reporting whether there was one.
 func (m *Manifest) Remove(key string) bool {
 	n := len(m.Repos)
-	m.Repos = slices.DeleteFunc(m.Repos, func(e ManualRepo) bool { return manualKey(e) == key })
-	return len(m.Repos) < n
+	m.Repos = slices.DeleteFunc(m.Repos, func(e ManualRepo) bool {
+		same := manualKey(e) == key
+		return same
+	})
+	removed := len(m.Repos) < n
+	return removed
 }
 
 // Has reports whether the manifest has an entry for repo key.
 func (m Manifest) Has(key string) bool {
-	return slices.ContainsFunc(m.Repos, func(e ManualRepo) bool { return manualKey(e) == key })
+	has := slices.ContainsFunc(m.Repos, func(e ManualRepo) bool {
+		same := manualKey(e) == key
+		return same
+	})
+	return has
 }
 
 // Identity is the repo the entry names: by its url, which keeps its own
 // transport, or by its repo key, whose identity has no URL of its own.
 func (r ManualRepo) Identity() (*repourl.Identity, error) {
 	if r.Repo != "" {
-		return repourl.ParseKey(r.Repo)
+		id, err := repourl.ParseKey(r.Repo)
+		return id, err
 	}
-	return repourl.Parse(r.URL)
+	id, err := repourl.Parse(r.URL)
+	return id, err
 }
 
 // namedAs is r naming its repo the way have, the entry it updates, does: by
@@ -145,10 +169,13 @@ func (r ManualRepo) Ref() string {
 }
 
 func manualKey(r ManualRepo) string {
-	if id, err := r.Identity(); err == nil {
-		return id.Key()
+	id, err := r.Identity()
+	if err == nil {
+		key := id.Key()
+		return key
 	}
-	return r.Ref()
+	ref := r.Ref()
+	return ref
 }
 
 // checkManualRepo checks a repos: or manifest entry, the nth: it names its
@@ -156,15 +183,21 @@ func manualKey(r ManualRepo) string {
 func checkManualRepo(n int, r ManualRepo) error {
 	switch {
 	case r.URL == "" && r.Repo == "":
-		return fmt.Errorf("repos entry %d has neither url nor repo: give one", n)
+		err := fmt.Errorf("repos entry %d has neither url nor repo: give one", n)
+		return err
 	case r.URL != "" && r.Repo != "":
-		return fmt.Errorf("repos entry %s also sets repo %s: give url or repo, not both", r.URL, r.Repo)
+		err := fmt.Errorf("repos entry %s also sets repo %s: give url or repo, not both", r.URL, r.Repo)
+		return err
 	}
-	if err := repourl.CheckNoCredentials(r.URL); err != nil {
-		return fmt.Errorf("repos entry %d: %w", n, err)
+	err := repourl.CheckNoCredentials(r.URL)
+	if err != nil {
+		err = fmt.Errorf("repos entry %d: %w", n, err)
+		return err
 	}
-	if _, err := r.Identity(); err != nil {
-		return fmt.Errorf("repos entry %s: %w", r.Ref(), err)
+	_, err = r.Identity()
+	if err != nil {
+		err = fmt.Errorf("repos entry %s: %w", r.Ref(), err)
+		return err
 	}
 	return nil
 }
@@ -177,12 +210,16 @@ func PortablePath(local, templated, baseDir string) string {
 	if local == filepath.Clean(templated) {
 		return ""
 	}
-	if rel, err := filepath.Rel(baseDir, local); err == nil && !strings.HasPrefix(rel, "..") {
+	rel, err := filepath.Rel(baseDir, local)
+	if err == nil && !strings.HasPrefix(rel, "..") {
 		return rel
 	}
-	if home, err := os.UserHomeDir(); err == nil {
-		if rel, err := filepath.Rel(home, local); err == nil && !strings.HasPrefix(rel, "..") {
-			return "~/" + filepath.ToSlash(rel)
+	home, err := os.UserHomeDir()
+	if err == nil {
+		rel, err = filepath.Rel(home, local)
+		if err == nil && !strings.HasPrefix(rel, "..") {
+			underHome := "~/" + filepath.ToSlash(rel)
+			return underHome
 		}
 	}
 	return local
@@ -193,9 +230,11 @@ func PortablePath(local, templated, baseDir string) string {
 func (c *Config) ManualPath(key, path string) string {
 	path = ExpandHome(path)
 	if filepath.IsAbs(path) {
-		return filepath.Clean(path)
+		cleaned := filepath.Clean(path)
+		return cleaned
 	}
-	return filepath.Join(ExpandHome(c.ResolveForRepo(key).BaseDir), path)
+	underBase := filepath.Join(ExpandHome(c.ResolveForRepo(key).BaseDir), path)
+	return underBase
 }
 
 // loadManifest adds the shared manifest's repos to cfg.Repos, checked as
@@ -207,11 +246,13 @@ func loadManifest(_ context.Context, cfg *Config) error {
 	path := ExpandHome(cfg.Manifest)
 	m, err := ReadManifest(path)
 	if err != nil {
-		return &stepError{err}
+		err = &stepError{err}
+		return err
 	}
 	for _, r := range m.Repos {
 		if r.Account != "" && cfg.FindAccount(r.Account) == nil {
-			return &stepError{fmt.Errorf("manifest %s: repos entry %s names unknown account %q", path, r.Ref(), r.Account)}
+			err = &stepError{fmt.Errorf("manifest %s: repos entry %s names unknown account %q", path, r.Ref(), r.Account)}
+			return err
 		}
 	}
 	cfg.Repos = append(cfg.Repos, m.Repos...)
@@ -231,47 +272,23 @@ func (c *Config) RepoEntry(key string) (ManualRepo, bool) {
 // MatchesRepo reports whether a repos: entry, as a config file's YAML node,
 // is repo key's.
 func MatchesRepo(key string) func(*yaml.Node) bool {
-	return func(n *yaml.Node) bool {
+	matches := func(n *yaml.Node) bool {
 		var r ManualRepo
-		return n.Decode(&r) == nil && manualKey(r) == key
+		same := n.Decode(&r) == nil && manualKey(r) == key
+		return same
 	}
+	return matches
 }
 
 // manifestLock is the lock file for the manifest at path: in gitstead's cache
 // directory, named for the manifest's path, never beside it, where it would
 // end up committed to the dotfiles repo it sits in.
 func manifestLock(path string) (string, error) {
-	dir := filepath.Join(CacheDir(), "locks")
-	if err := os.MkdirAll(dir, 0o700); err != nil {
-		return "", err
-	}
 	abs, err := filepath.Abs(path)
 	if err != nil {
 		return "", err
 	}
 	sum := sha256.Sum256([]byte(abs))
-	return filepath.Join(dir, "manifest-"+hex.EncodeToString(sum[:8])+".lock"), nil
-}
-
-// lockFile takes an exclusive flock on path, retrying until wait passes.
-func lockFile(path string, wait time.Duration) (func(), error) {
-	f, err := os.OpenFile(path, os.O_RDWR|os.O_CREATE, 0o644)
-	if err != nil {
-		return nil, err
-	}
-	deadline := time.Now().Add(wait)
-	for {
-		err := syscall.Flock(int(f.Fd()), syscall.LOCK_EX|syscall.LOCK_NB)
-		if err == nil {
-			return func() {
-				syscall.Flock(int(f.Fd()), syscall.LOCK_UN)
-				f.Close()
-			}, nil
-		}
-		if !errors.Is(err, syscall.EWOULDBLOCK) || time.Now().After(deadline) {
-			f.Close()
-			return nil, err
-		}
-		time.Sleep(100 * time.Millisecond)
-	}
+	lock := filepath.Join(CacheDir(), "locks", "manifest-"+hex.EncodeToString(sum[:8])+".lock")
+	return lock, nil
 }

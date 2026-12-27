@@ -5,8 +5,8 @@ import (
 	"fmt"
 	"slices"
 
+	"github.com/ashtonian/gitstead/internal/filelock"
 	"github.com/ashtonian/gitstead/internal/gitops"
-	"github.com/ashtonian/gitstead/internal/state"
 )
 
 // Exit codes. kong adds 80 for usage errors; see the README for the table.
@@ -22,7 +22,8 @@ func problems(n int, format string, args ...any) error {
 	if n == 0 {
 		return nil
 	}
-	return &exitError{exitProblems, fmt.Errorf(format, args...)}
+	err := &exitError{exitProblems, fmt.Errorf(format, args...)}
+	return err
 }
 
 // exitError gives an error the exit code main uses for it.
@@ -31,7 +32,10 @@ type exitError struct {
 	err  error
 }
 
-func (e *exitError) Error() string { return e.err.Error() }
+func (e *exitError) Error() string {
+	message := e.err.Error()
+	return message
+}
 func (e *exitError) Unwrap() error { return e.err }
 func (e *exitError) ExitCode() int { return e.code }
 
@@ -42,7 +46,8 @@ func ExitCode(err error) int {
 	}
 	var coded interface{ ExitCode() int }
 	if errors.As(err, &coded) {
-		return coded.ExitCode()
+		code := coded.ExitCode()
+		return code
 	}
 	if busy(err) {
 		return exitBusy
@@ -53,7 +58,8 @@ func ExitCode(err error) int {
 // busy reports whether err is another gitstead command holding a lock that
 // was needed: the same command later can succeed.
 func busy(err error) bool {
-	return errors.Is(err, state.ErrLocked) || errors.Is(err, gitops.ErrRepoInUse)
+	held := errors.Is(err, filelock.ErrLocked) || errors.Is(err, gitops.ErrRepoInUse)
+	return held
 }
 
 // outcome reports a command over total targets of which failed failed: nil
@@ -65,9 +71,11 @@ func outcome(failed, total int, format string, args ...any) error {
 	}
 	err := fmt.Errorf("%d of %d %s", failed, total, fmt.Sprintf(format, args...))
 	if failed < total {
-		return &exitError{exitPartial, err}
+		err = &exitError{exitPartial, err}
+		return err
 	}
-	return &exitError{exitFailed, err}
+	err = &exitError{exitFailed, err}
+	return err
 }
 
 // outcomeOf is outcome for total targets, of which those that failed failed
@@ -77,7 +85,14 @@ func outcome(failed, total int, format string, args ...any) error {
 func outcomeOf(errs []error, total int, format string, args ...any) error {
 	err := outcome(len(errs), total, format, args...)
 	var coded *exitError
-	if errors.As(err, &coded) && coded.code == exitFailed && !slices.ContainsFunc(errs, func(e error) bool { return !busy(e) }) {
+	if !errors.As(err, &coded) || coded.code != exitFailed {
+		return err
+	}
+	otherwise := slices.ContainsFunc(errs, func(e error) bool {
+		other := !busy(e)
+		return other
+	})
+	if !otherwise {
 		coded.code = exitBusy
 	}
 	return err

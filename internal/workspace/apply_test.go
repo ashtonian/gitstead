@@ -98,8 +98,10 @@ func (w *world) apply(p *reconcile.Plan, include func(reconcile.Action) bool) []
 func (w *world) applyIn(scope workspace.Scope, p *reconcile.Plan, include func(reconcile.Action) bool) []reconcile.Result {
 	w.t.Helper()
 	env := &reconcile.Env{
-		State:       w.st,
-		Update:      func(change func(*state.State) error) error { return w.st.Update(time.Second, change) },
+		State: w.st,
+		Update: func(ctx context.Context, change func(*state.State) error) error {
+			return w.st.Update(ctx, time.Second, change)
+		},
 		Concurrency: w.cfg.Concurrency,
 		ArchiveDir:  w.cfg.Backup.ArchiveDir,
 		StateDir:    w.st.Dir(),
@@ -582,7 +584,7 @@ func TestPlan_LeavesAnUnfinishedRetirement(t *testing.T) {
 	w.cfg.Workspaces = []config.Workspace{{Name: "app", Repos: []string{"local/remotes/app"}, Agents: 2}}
 	w.converge()
 	ws := w.st.Workspaces["app"]
-	if err := w.st.Update(time.Second, func(st *state.State) error {
+	if err := w.st.Update(t.Context(), time.Second, func(st *state.State) error {
 		st.Workspaces["app"].Replica("agent-1").Retiring = time.Now()
 		return nil
 	}); err != nil {

@@ -119,7 +119,7 @@ func (c *WSRetireCmd) Run(ctx *Context) error {
 		}
 		return nil
 	}
-	err = st.Update(cfg.LockTimeout, markRetiring)
+	err = st.Update(ctx.GoCtx(), cfg.LockTimeout, markRetiring)
 	if err != nil {
 		return err
 	}
@@ -160,7 +160,7 @@ func (c *WSRetireCmd) Run(ctx *Context) error {
 			}
 			return nil
 		}
-		err = st.Update(cfg.LockTimeout, drop)
+		err = st.Update(ctx.GoCtx(), cfg.LockTimeout, drop)
 		if err != nil {
 			return err
 		}
@@ -168,7 +168,7 @@ func (c *WSRetireCmd) Run(ctx *Context) error {
 			workspace.ForgetRuns(st.Dir(), c.Name, a)
 		}
 	} else {
-		err = recordRetired(cfg, st, c.Name, retired, false)
+		err = recordRetired(ctx.GoCtx(), cfg, st, c.Name, retired, false)
 		if err != nil {
 			return err
 		}
@@ -292,7 +292,7 @@ func (c *WSPublishCmd) Run(ctx *Context) error {
 		}
 		return nil
 	}
-	err = st.Update(cfg.LockTimeout, record)
+	err = st.Update(ctx.GoCtx(), cfg.LockTimeout, record)
 	if err != nil {
 		return err
 	}

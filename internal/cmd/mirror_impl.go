@@ -44,10 +44,12 @@ func (c *MirrorCmd) Run(ctx *Context) error {
 	jobs, recent := mirrorJobs(cfg, st, pass, c.Force)
 	if len(jobs) == 0 && recent == 0 {
 		fmt.Println("No repo to mirror: turn mirror.enabled on, or mirror some with accounts[].mirror or overrides[].mirror.")
-		return ctx.finish(map[string]any{"mirrors": []mirrorJSON{}, "skipped_recent": 0}, nil)
+		err = ctx.finish(map[string]any{"mirrors": []mirrorJSON{}, "skipped_recent": 0}, nil)
+		return err
 	}
 	outcomes := runMirrors(ctx.GoCtx(), jobs, cfg.Concurrency)
-	if err := recordMirrors(cfg, st, outcomes); err != nil {
+	err = recordMirrors(ctx.GoCtx(), cfg, st, outcomes)
+	if err != nil {
 		return err
 	}
 	failed := 0
@@ -66,8 +68,9 @@ func (c *MirrorCmd) Run(ctx *Context) error {
 		fmt.Printf("Mirrors: %d updated, %d skipped (within mirror.interval; --force updates them), %d failed\n", len(outcomes)-failed, recent, failed)
 	}
 	logEvent(ctx, "mirror", "", fmt.Sprintf("updated=%d failed=%d skipped_recent=%d", len(outcomes)-failed, failed, recent))
-	return ctx.finish(map[string]any{"mirrors": mirrorsJSON(outcomes), "skipped_recent": recent},
+	err = ctx.finish(map[string]any{"mirrors": mirrorsJSON(outcomes), "skipped_recent": recent},
 		outcome(failed, len(outcomes), "mirrors failed"))
+	return err
 }
 
 // mirrorJob is one repo's mirror to make or update.
@@ -133,9 +136,11 @@ func runMirror(ctx context.Context, job mirrorJob) mirrorOutcome {
 	// that went through but not cleanly is reported once the mirror is run.
 	var moveErr error
 	if job.from != "" && job.from != job.path && exists(job.from) && !exists(job.path) {
-		if err := pathutil.Move(job.from, job.path); err != nil {
+		err := pathutil.Move(job.from, job.path)
+		if err != nil {
 			moveErr = fmt.Errorf("moving its mirror from %s: %w", job.from, err)
-			if moved := (*pathutil.MovedError)(nil); !errors.As(err, &moved) {
+			moved := (*pathutil.MovedError)(nil)
+			if !errors.As(err, &moved) {
 				o.err = moveErr
 				return o
 			}
@@ -149,11 +154,11 @@ func runMirror(ctx context.Context, job mirrorJob) mirrorOutcome {
 }
 
 // recordMirrors saves what the mirror runs did.
-func recordMirrors(cfg *config.Config, st *state.State, outcomes []mirrorOutcome) error {
+func recordMirrors(ctx context.Context, cfg *config.Config, st *state.State, outcomes []mirrorOutcome) error {
 	if len(outcomes) == 0 {
 		return nil
 	}
-	return st.Update(cfg.LockTimeout, func(st *state.State) error {
+	err := st.Update(ctx, cfg.LockTimeout, func(st *state.State) error {
 		for _, o := range outcomes {
 			repo := st.Repos[o.job.key]
 			if repo == nil {
@@ -170,9 +175,11 @@ func recordMirrors(cfg *config.Config, st *state.State, outcomes []mirrorOutcome
 		}
 		return nil
 	})
+	return err
 }
 
 func exists(path string) bool {
 	_, err := os.Lstat(path)
-	return !errors.Is(err, fs.ErrNotExist)
+	found := !errors.Is(err, fs.ErrNotExist)
+	return found
 }

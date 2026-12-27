@@ -617,7 +617,7 @@ the repo's `base_dir`, and replaces `path_template` for it. After a hand
 addition is applied (`addByHand`: clone, adopt, manifest import), the repo's
 entry is upserted -- URL, user tags, `config.PortablePath` of its path
 (`""` when templated) -- and `remove` drops the entries of what it untracked.
-Writes hold an flock (30s wait) on a lock file in gitstead's cache directory (`$XDG_CACHE_HOME/gitstead/locks/manifest-<hash of its path>.lock`), never beside the manifest, and replace the file
+Writes hold an flock (30s wait, then exit 75) on a lock file in gitstead's cache directory (`$XDG_CACHE_HOME/gitstead/locks/manifest-<hash of its path>.lock`), never beside the manifest, and replace the file
 through a synced temp file and rename. Entries match by repo key, so a URL's
 transport may differ. Manifest commands never write config, with one
 exception: without `manifest:`, `manifest import` keeps an entry's `account`
@@ -1506,7 +1506,8 @@ State lock:    <state_file>.lock       (e.g. ~/.local/share/gitstead/state.yaml.
 Sync run lock: <state_file>.sync.lock
 Muxy projects: <state_file>.muxy-projects.lock
 Repo lock:     <repo's git common dir>/gitstead.lock, shared or exclusive
-Mechanism:     flock(fd, LOCK_EX | LOCK_NB), retried every 100ms (repo lock: 50ms)
+Mechanism:     flock(fd, LOCK_EX | LOCK_NB), retried after 10ms, doubling to 250ms
+               (repo lock: every 50ms)
 ```
 
 The repo lock keeps a tracked repo from being deleted, archived or moved while
@@ -1524,7 +1525,9 @@ work -- clones, fetches, backups, archives, prompts -- without it, then records
 the outcome with an update:
 
 1. Acquire the state lock, waiting up to `lock_timeout` (default 2m); past
-   that, fail with exit code 75
+   that, fail with exit code 75. An interrupt (SIGINT, SIGTERM) ends the wait
+   1s later at most: long enough to record what the command had finished, if
+   the holder is only writing
 2. Re-read the state file
 3. Apply the change to what was read, skipping anything that changed meanwhile
    (a repo moved or untracked by another run keeps its new record)
@@ -2193,7 +2196,7 @@ The tool is cron-safe because:
 | 1 | The command failed: bad config, unreadable state, every target failed, or it has no `--json` output or needs `--yes`. |
 | 2 | A check ran and found problems: `doctor`, `ws check`. |
 | 3 | Partial failure: some repos, copies or changes failed and the rest succeeded. Each failure is printed to stderr. |
-| 75 | Another gitstead run holds the state lock or a repo's lock, and every target failed for that reason alone; try again (EX_TEMPFAIL). Commands aggregating targets keep each failure's error (`outcomeOf`): some busy and the rest done is 3, some busy and the rest failed otherwise is 1. |
+| 75 | Another gitstead run holds the state lock, the shared manifest's or a repo's, and every target failed for that reason alone; try again (EX_TEMPFAIL). Commands aggregating targets keep each failure's error (`outcomeOf`): some busy and the rest done is 3, some busy and the rest failed otherwise is 1. |
 | 80 | Usage error: unknown command or flag. |
 
    `--json` (global) prints one document on stdout: `main` keeps the real

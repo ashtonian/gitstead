@@ -188,14 +188,14 @@ func TestInstallAgent_UninstallLeavesAnotherToolsSchedule(t *testing.T) {
 	}
 	c := &InstallAgentCmd{Name: scheduler.DefaultName, Kind: string(scheduler.Launchd), Uninstall: true}
 	var refused *unmanagedError
-	if _, err := c.uninstall(cfg, st, h.Host); !errors.As(err, &refused) || !strings.Contains(err.Error(), "--force removes it") {
+	if _, err := c.uninstall(&Context{Ctx: t.Context()}, cfg, st, h.Host); !errors.As(err, &refused) || !strings.Contains(err.Error(), "--force removes it") {
 		t.Fatalf("uninstall = %v, want it refused", err)
 	}
 	if _, err := os.Stat(path); err != nil || h.ran("launchctl bootout") {
 		t.Fatalf("a refused uninstall removed it: %v, %v", err, h.calls)
 	}
 	c.Force = true
-	if _, err := c.uninstall(cfg, st, h.Host); err != nil {
+	if _, err := c.uninstall(&Context{Ctx: t.Context()}, cfg, st, h.Host); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := os.Stat(path); !os.IsNotExist(err) {

@@ -70,7 +70,7 @@ constraints:
     fetch, backup, post_create) YAML, accounts, locks, group
     archive, offsite)           overrides)    commit)
      |
-   pathutil, procutil, shellutil, repourl, pathtemplate, ctxutil   (leaf helpers)
+   pathutil, procutil, shellutil, repourl, pathtemplate, ctxutil, filelock   (leaf helpers)
 ```
 
 The **inventory** subsystem -- `config`, `discovery`, `reconcile`, `gitops`,
@@ -365,10 +365,15 @@ its holder dies.
 | Repo | `.git/gitstead.lock` | shared while a copy is made from the repo, until recorded; exclusive while it is deleted, archived or moved | a repo is never deleted or moved from under a copy being made of it |
 | Agent lease | `runs/<ws>/<agent>.lease` | while the agent runs, the agent inheriting it from `ws run`; shared while profiles' runs share the replica; for a subagent's claim, no lock, only the claiming run's identity, held while that run's own lease is | its copies aren't removed, and no other run or claim takes the replica, while it works |
 | Profile lease | `runs/<ws>/<agent>/<profile>.lease` | while that profile runs in a replica profiles share | the same profile never runs twice in one replica |
-| Manifest | `locks/manifest-<digest>.lock` | one manifest write | the shared manifest, written by several machines' runs |
-| Operation log | `events.jsonl.lock` | one append or trim | no line lost to a concurrent trim |
+| Manifest | `locks/manifest-<digest>.lock` | one manifest write; up to 30s to get it | the shared manifest, written by several machines' runs |
+| Operation log | `events.jsonl.lock` | one append or trim; up to 10s to get it, then the event is dropped | no line lost to a concurrent trim |
 | Plain-text log | `<log>.lock` (`gitstead.log`, `log.file`) | one rotation | a rotation that sized the log before another rotated it can't move the new, small log over the older generation |
 | git's own | `index.lock`, ref locks | never taken by gitstead | checked before deleting (CheckIdle); backups don't need them |
+
+Waiting: the state, Muxy projects, manifest and operation-log locks are taken
+through `internal/filelock`. An interrupt ends its waits a second later at
+most, rather than at once: a command that has cloned, archived or deleted
+something still records it unless another run keeps the lock.
 
 Ordering: the repo lock is always taken before the state lock, never while
 holding it, so the two can't deadlock. Slow work -- clones, fetches,
@@ -452,6 +457,7 @@ The ones that shape the code most:
 | `internal/discovery` | Provider clients (GitHub, GitLab, Gitea/Forgejo), rule filtering, stale detection. |
 | `internal/reconcile` | Desired vs recorded vs on-disk for tracked repos, and the plan engine: applies changes, several repos at once, then serial ones. |
 | `internal/state` | The state file: schema, migrations, locking, atomic writes, and `GroupCommit`, which saves concurrent changes in one write. |
+| `internal/filelock` | Waiting for the locks on gitstead's own files (on [`github.com/ashtonian/pkg/state`](https://github.com/ashtonian/pkg/tree/main/state)): how long, what an interrupt does, and the error for a lock another run holds. |
 | `internal/gitops` | Everything that runs git: clone, fetch, status, snapshots, backups, restore, archives, upkeep (`maintain.go`), copy IDs, worktrees, and telling work merged by squash or rebase from work that isn't (`landed.go`). |
 | `internal/workspace` | Workspaces: resolving config into replicas and copies, planning their changes on the reconcile engine, making, moving and removing copies, health and what a copy is compared with (which `ws pull` brings it up to). Depends on the inventory, never the reverse. |
 | `internal/hook` | Running `post_clone` and `post_create` hooks: environment, timeouts, logs. |

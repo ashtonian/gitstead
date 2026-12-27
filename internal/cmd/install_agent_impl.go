@@ -58,13 +58,16 @@ func (c *InstallAgentCmd) Run(ctx *Context) error {
 
 	switch {
 	case c.List:
-		return ctx.finish(scheduleList(st), listSchedules(st))
+		err = ctx.finish(scheduleList(st), listSchedules(st))
+		return err
 	case c.Uninstall:
-		doc, err := c.uninstall(cfg, st, host)
-		return ctx.finish(doc, err)
+		doc, err := c.uninstall(ctx, cfg, st, host)
+		err = ctx.finish(doc, err)
+		return err
 	}
 	doc, err := c.install(ctx, cfg, st, host)
-	return ctx.finish(doc, err)
+	err = ctx.finish(doc, err)
+	return err
 }
 
 // scheduleJSON is what install-agent did, or with --print would do: the
@@ -88,7 +91,8 @@ func scheduleList(st *state.State) []*state.ScheduleState {
 
 func (c *InstallAgentCmd) install(ctx *Context, cfg *config.Config, st *state.State, host scheduler.Host) (scheduleJSON, error) {
 	doc := scheduleJSON{Name: c.Name, Planned: c.Print, Actions: []string{}}
-	if _, err := (selection{c.Repos, c.Tag, c.Set}).predicate(cfg); err != nil {
+	_, err := (selection{c.Repos, c.Tag, c.Set}).predicate(cfg)
+	if err != nil {
 		return doc, err
 	}
 	s, notes, err := c.schedule(ctx)
@@ -96,7 +100,8 @@ func (c *InstallAgentCmd) install(ctx *Context, cfg *config.Config, st *state.St
 		return doc, err
 	}
 	doc.Kind = string(s.Kind)
-	if err := s.Validate(); err != nil {
+	err = s.Validate()
+	if err != nil {
 		return doc, err
 	}
 
@@ -104,10 +109,12 @@ func (c *InstallAgentCmd) install(ctx *Context, cfg *config.Config, st *state.St
 	// replaced: removed first unless this install writes over it.
 	others, err := unmanagedSchedules(host, st, s.Name)
 	if err != nil {
-		return doc, fmt.Errorf("looking for another tool's schedule %q: %w", s.Name, err)
+		err = fmt.Errorf("looking for another tool's schedule %q: %w", s.Name, err)
+		return doc, err
 	}
 	if len(others) > 0 && !c.Force {
-		return doc, &unmanagedError{defs: others, force: "replaces"}
+		err = &unmanagedError{defs: others, force: "replaces"}
+		return doc, err
 	}
 	for _, other := range others {
 		if other.Kind == s.Kind && other.Daemon == s.Daemon {
@@ -117,17 +124,20 @@ func (c *InstallAgentCmd) install(ctx *Context, cfg *config.Config, st *state.St
 		printActions("remove the "+string(other.Kind)+" schedule another tool installed", actions)
 		doc.Actions = append(doc.Actions, actions...)
 		if err != nil {
-			return doc, fmt.Errorf("removing another tool's %s schedule %q: %w", other.Kind, other.Name, err)
+			err = fmt.Errorf("removing another tool's %s schedule %q: %w", other.Kind, other.Name, err)
+			return doc, err
 		}
 	}
 
 	// Moving a schedule to another backend removes it from the old one.
-	if old := st.Schedules[s.Name]; old != nil && (scheduler.Kind(old.Kind) != s.Kind || old.Daemon != s.Daemon) {
+	old := st.Schedules[s.Name]
+	if old != nil && (scheduler.Kind(old.Kind) != s.Kind || old.Daemon != s.Daemon) {
 		actions, err := host.Uninstall(scheduleOf(old), c.Print)
 		printActions("remove the "+old.Kind+" schedule", actions)
 		doc.Actions = append(doc.Actions, actions...)
 		if err != nil {
-			return doc, fmt.Errorf("removing the %s schedule %q: %w", old.Kind, old.Name, err)
+			err = fmt.Errorf("removing the %s schedule %q: %w", old.Kind, old.Name, err)
+			return doc, err
 		}
 	}
 	actions, err := host.Install(s, c.Print)
@@ -139,16 +149,18 @@ func (c *InstallAgentCmd) install(ctx *Context, cfg *config.Config, st *state.St
 		return doc, err
 	}
 	if err != nil {
-		return doc, fmt.Errorf("installing the %s schedule %q: %w", s.Kind, s.Name, err)
+		err = fmt.Errorf("installing the %s schedule %q: %w", s.Kind, s.Name, err)
+		return doc, err
 	}
 	printActions(fmt.Sprintf("Installed schedule %q (%s)", s.Name, s.Kind), actions)
 
-	err = st.Update(cfg.LockTimeout, func(st *state.State) error {
+	err = st.Update(ctx.GoCtx(), cfg.LockTimeout, func(st *state.State) error {
 		st.Schedules[s.Name] = recordOf(s, time.Now())
 		return nil
 	})
 	if err != nil {
-		return doc, fmt.Errorf("recording the schedule: %w", err)
+		err = fmt.Errorf("recording the schedule: %w", err)
+		return doc, err
 	}
 
 	notes = append(notes, c.afterInstall(s, host)...)
@@ -170,9 +182,11 @@ func (c *InstallAgentCmd) schedule(ctx *Context) (scheduler.Schedule, []string, 
 	if bin == "" {
 		exe, err := os.Executable()
 		if err != nil {
-			return scheduler.Schedule{}, nil, fmt.Errorf("finding the gitstead binary: %w", err)
+			err = fmt.Errorf("finding the gitstead binary: %w", err)
+			return scheduler.Schedule{}, nil, err
 		}
-		if bin, err = scheduler.StableBinary(exe, exec.LookPath, scheduler.SameFile); err != nil {
+		bin, err = scheduler.StableBinary(exe, exec.LookPath, scheduler.SameFile)
+		if err != nil {
 			return scheduler.Schedule{}, nil, err
 		}
 	}
@@ -217,26 +231,33 @@ func (c *InstallAgentCmd) afterInstall(s scheduler.Schedule, host scheduler.Host
 		lingering, err := host.Lingering(u.Username)
 		switch {
 		case err != nil:
-			return []string{fmt.Sprintf("couldn't check lingering (%v); without it the timer stops when you log out", err)}
+			notes := []string{fmt.Sprintf("couldn't check lingering (%v); without it the timer stops when you log out", err)}
+			return notes
 		case lingering:
 			return nil
 		case c.Linger:
-			if err := host.EnableLingering(u.Username); err != nil {
-				return []string{fmt.Sprintf("enabling lingering failed (%v); run `loginctl enable-linger %s` (may need sudo)", err, u.Username)}
+			err = host.EnableLingering(u.Username)
+			if err != nil {
+				notes := []string{fmt.Sprintf("enabling lingering failed (%v); run `loginctl enable-linger %s` (may need sudo)", err, u.Username)}
+				return notes
 			}
-			return []string{"enabled lingering: the timer runs while you are logged out"}
+			notes := []string{"enabled lingering: the timer runs while you are logged out"}
+			return notes
 		default:
-			return []string{"the timer stops when you log out; re-run with --linger (loginctl enable-linger) to keep it running"}
+			notes := []string{"the timer stops when you log out; re-run with --linger (loginctl enable-linger) to keep it running"}
+			return notes
 		}
 	case s.Kind == scheduler.Launchd && !s.Daemon:
-		return []string{"a LaunchAgent runs only while you are logged in to the Mac; for a machine nobody logs in to, re-run with --daemon"}
+		notes := []string{"a LaunchAgent runs only while you are logged in to the Mac; for a machine nobody logs in to, re-run with --daemon"}
+		return notes
 	}
 	return nil
 }
 
-func (c *InstallAgentCmd) uninstall(cfg *config.Config, st *state.State, host scheduler.Host) (scheduleJSON, error) {
+func (c *InstallAgentCmd) uninstall(ctx *Context, cfg *config.Config, st *state.State, host scheduler.Host) (scheduleJSON, error) {
 	s := scheduler.Schedule{Name: c.Name, Kind: scheduler.Kind(c.Kind), Daemon: c.Daemon}
-	if rec := st.Schedules[c.Name]; rec != nil {
+	rec := st.Schedules[c.Name]
+	if rec != nil {
 		s = scheduleOf(rec)
 	} else if s.Kind == "" {
 		s.Kind = scheduler.DefaultKind()
@@ -244,11 +265,18 @@ func (c *InstallAgentCmd) uninstall(cfg *config.Config, st *state.State, host sc
 	if !c.Force {
 		others, err := unmanagedSchedules(host, st, s.Name)
 		if err != nil {
-			return scheduleJSON{Name: s.Name, Kind: string(s.Kind), Actions: []string{}}, fmt.Errorf("looking for another tool's schedule %q: %w", s.Name, err)
+			doc := scheduleJSON{Name: s.Name, Kind: string(s.Kind), Actions: []string{}}
+			err = fmt.Errorf("looking for another tool's schedule %q: %w", s.Name, err)
+			return doc, err
 		}
-		others = slices.DeleteFunc(others, func(d scheduler.Definition) bool { return d.Kind != s.Kind || d.Daemon != s.Daemon })
+		others = slices.DeleteFunc(others, func(d scheduler.Definition) bool {
+			moved := d.Kind != s.Kind || d.Daemon != s.Daemon
+			return moved
+		})
 		if len(others) > 0 {
-			return scheduleJSON{Name: s.Name, Kind: string(s.Kind), Actions: []string{}}, &unmanagedError{defs: others, force: "removes"}
+			doc := scheduleJSON{Name: s.Name, Kind: string(s.Kind), Actions: []string{}}
+			err = &unmanagedError{defs: others, force: "removes"}
+			return doc, err
 		}
 	}
 	actions, err := host.Uninstall(s, c.Print)
@@ -258,13 +286,15 @@ func (c *InstallAgentCmd) uninstall(cfg *config.Config, st *state.State, host sc
 		return doc, err
 	}
 	if err != nil {
-		return doc, fmt.Errorf("removing the %s schedule %q: %w", s.Kind, s.Name, err)
+		err = fmt.Errorf("removing the %s schedule %q: %w", s.Kind, s.Name, err)
+		return doc, err
 	}
 	printActions(fmt.Sprintf("Removed schedule %q (%s)", s.Name, s.Kind), actions)
-	return doc, st.Update(cfg.LockTimeout, func(st *state.State) error {
+	err = st.Update(ctx.GoCtx(), cfg.LockTimeout, func(st *state.State) error {
 		delete(st.Schedules, c.Name)
 		return nil
 	})
+	return doc, err
 }
 
 // unmanagedSchedules are the schedules defined on this machine under
@@ -276,7 +306,8 @@ func unmanagedSchedules(host scheduler.Host, st *state.State, name string) ([]sc
 	defs = slices.DeleteFunc(defs, func(d scheduler.Definition) bool {
 		rec := st.Schedules[d.Name]
 		ours := rec != nil && scheduler.Kind(rec.Kind) == d.Kind && rec.Daemon == d.Daemon
-		return ours || name != "" && d.Name != name
+		skip := ours || name != "" && d.Name != name
+		return skip
 	})
 	return defs, err
 }
@@ -287,7 +318,8 @@ func unmanagedHere(ctx *Context, st *state.State, name string) ([]scheduler.Defi
 	if err != nil {
 		return nil, err
 	}
-	return unmanagedSchedules(host, st, name)
+	others, err := unmanagedSchedules(host, st, name)
+	return others, err
 }
 
 // definitionsWhere is where the definitions are, for a message.
@@ -298,7 +330,8 @@ func definitionsWhere(defs []scheduler.Definition) string {
 			where = append(where, tildify(w))
 		}
 	}
-	return strings.Join(where, ", ")
+	joined := strings.Join(where, ", ")
+	return joined
 }
 
 // unmanagedError is a schedule install-agent leaves alone: another tool
@@ -309,8 +342,9 @@ type unmanagedError struct {
 }
 
 func (e *unmanagedError) Error() string {
-	return fmt.Sprintf("background sync %s is installed by another tool (%s), which manages it: gitstead has no record of installing it, so it leaves it alone; --force %s it",
+	note := fmt.Sprintf("background sync %s is installed by another tool (%s), which manages it: gitstead has no record of installing it, so it leaves it alone; --force %s it",
 		e.defs[0].Job(), definitionsWhere(e.defs), e.force)
+	return note
 }
 
 func listSchedules(st *state.State) error {
@@ -328,7 +362,8 @@ func listSchedules(st *state.State) error {
 		}
 		fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\n", name, kind, scheduleOf(s).Every(), describeSelection(s.Sync), s.Bin)
 	}
-	return tw.Flush()
+	err := tw.Flush()
+	return err
 }
 
 // newHost is the scheduler host for this machine and state file.
@@ -337,12 +372,13 @@ func newHost(ctx *Context) (scheduler.Host, error) {
 	if err != nil {
 		return scheduler.Host{}, err
 	}
-	return scheduler.Host{
+	host := scheduler.Host{
 		Home:      home,
 		UID:       os.Getuid(),
 		Run:       runScheduler,
 		BackupDir: filepath.Join(filepath.Dir(ctx.StatePath()), "backups"),
-	}, nil
+	}
+	return host, nil
 }
 
 // runScheduler runs a scheduler tool (launchctl, systemctl, crontab, sudo).
@@ -357,9 +393,11 @@ func runScheduler(name string, args ...string) ([]byte, error) {
 	if err != nil {
 		var exitErr *exec.ExitError
 		if errors.As(err, &exitErr) || stderr.Len() > 0 {
-			return out, fmt.Errorf("%s %s: %w: %s", name, strings.Join(args, " "), err, strings.TrimSpace(stderr.String()))
+			err = fmt.Errorf("%s %s: %w: %s", name, strings.Join(args, " "), err, strings.TrimSpace(stderr.String()))
+			return out, err
 		}
-		return out, fmt.Errorf("%s: %w", name, err)
+		err = fmt.Errorf("%s: %w", name, err)
+		return out, err
 	}
 	return out, nil
 }
@@ -370,7 +408,8 @@ func scheduleOf(r *state.ScheduleState) scheduler.Schedule {
 		Global: r.Global, Sync: r.Sync, Env: r.Env, LogPath: r.LogPath,
 	}
 	if r.Daemon {
-		if u, err := user.Current(); err == nil {
+		u, err := user.Current()
+		if err == nil {
 			s.User, s.Home = u.Username, u.HomeDir
 		}
 	}
@@ -378,17 +417,19 @@ func scheduleOf(r *state.ScheduleState) scheduler.Schedule {
 }
 
 func recordOf(s scheduler.Schedule, now time.Time) *state.ScheduleState {
-	return &state.ScheduleState{
+	record := &state.ScheduleState{
 		Name: s.Name, Kind: string(s.Kind), Daemon: s.Daemon, Interval: s.Interval, Bin: s.Bin,
 		Global: s.Global, Sync: s.Sync, Env: s.Env, LogPath: s.LogPath, Installed: now,
 	}
+	return record
 }
 
 func describeSelection(sync []string) string {
 	if len(sync) == 0 {
 		return "all repos"
 	}
-	return strings.Join(sync, " ")
+	joined := strings.Join(sync, " ")
+	return joined
 }
 
 func printActions(title string, actions []string) {
@@ -408,7 +449,9 @@ func printNotes(notes []string) {
 // the data directory.
 func (c *InstallAgentCmd) logPath() string {
 	if c.Log == "" {
-		return config.DefaultScheduleLogPath()
+		path := config.DefaultScheduleLogPath()
+		return path
 	}
-	return config.ExpandHome(c.Log)
+	path := config.ExpandHome(c.Log)
+	return path
 }

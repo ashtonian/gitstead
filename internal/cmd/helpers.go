@@ -35,7 +35,7 @@ func logEvent(ctx *Context, action, repo, detail string) {
 		return
 	}
 	event := oplog.Event{Time: time.Now(), Action: action, Repo: repo, Detail: detail}
-	_ = oplog.Append(eventsPath(ctx), event)
+	_ = oplog.Append(ctx.GoCtx(), eventsPath(ctx), event)
 }
 
 // stateUpdater returns a func that applies a change to st under the state
@@ -43,9 +43,9 @@ func logEvent(ctx *Context, action, repo, detail string) {
 // change and saves. Commands that do slow work (clones, fetches, archives)
 // do it unlocked and record the outcome through this, so they never hold
 // up another command for longer than a write.
-func stateUpdater(cfg *config.Config, st *state.State) func(change func(*state.State) error) error {
-	update := func(change func(*state.State) error) error {
-		err := st.Update(cfg.LockTimeout, change)
+func stateUpdater(cfg *config.Config, st *state.State) func(ctx context.Context, change func(*state.State) error) error {
+	update := func(ctx context.Context, change func(*state.State) error) error {
+		err := st.Update(ctx, cfg.LockTimeout, change)
 		return err
 	}
 	return update
@@ -92,10 +92,10 @@ func hookRunner(cfg *config.Config, st *state.State, echo io.Writer) hook.Runner
 
 // agentEnv is the environment of agent's commands in workspace ws, giving
 // the agent its ports first if it has none (see workspace.AgentEnv).
-func agentEnv(cfg *config.Config, st *state.State, ws, agent string) ([]string, error) {
+func agentEnv(ctx context.Context, cfg *config.Config, st *state.State, ws, agent string) ([]string, error) {
 	update := stateUpdater(cfg, st)
 	settings := workspace.SettingsFor(cfg, ws)
-	env, err := workspace.AgentEnv(st, update, settings, ws, agent)
+	env, err := workspace.AgentEnv(ctx, st, update, settings, ws, agent)
 	return env, err
 }
 

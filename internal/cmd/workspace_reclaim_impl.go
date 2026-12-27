@@ -173,7 +173,7 @@ func retireHeld(ctx *Context, cfg *config.Config, st *state.State, name, agent s
 		fmt.Fprintf(os.Stderr, "gitstead: leaving %s/%s as it is: %v\n", name, agent, err)
 		return nil, nil
 	}
-	err = st.Update(cfg.LockTimeout, func(locked *state.State) error {
+	err = st.Update(ctx.GoCtx(), cfg.LockTimeout, func(locked *state.State) error {
 		recorded := locked.Workspaces[name]
 		if recorded == nil {
 			return nil
@@ -191,7 +191,7 @@ func retireHeld(ctx *Context, cfg *config.Config, st *state.State, name, agent s
 	opts := workspace.RetireOptions{StateDir: st.Dir(), ArchiveDir: cfg.Backup.ArchiveDir, Timeout: cfg.Sync.CloneTimeout, Leased: true, Guard: guard}
 	retired := workspace.Retire(ctx.GoCtx(), spec, ws, agent, nil, opts)
 	byAgent := map[string]workspace.Retired{agent: retired}
-	err = recordRetired(cfg, st, name, byAgent, false)
+	err = recordRetired(ctx.GoCtx(), cfg, st, name, byAgent, false)
 	if err != nil {
 		err = fmt.Errorf("recording the retirement of %s/%s: %w", name, agent, err)
 		return nil, err

@@ -93,7 +93,7 @@ broken setup. With `--quiet`, only failures are printed, to stderr.
 | 1 | The command failed: bad config, unreadable state, every target failed, or it has no `--json` output or needs `--yes`. |
 | 2 | A check ran and found problems: `doctor`, `ws check`. |
 | 3 | Partial failure: some repos, copies or changes failed and the rest succeeded, or `bootstrap` finished but couldn't install its schedule. Each failure is printed to stderr. |
-| 75 | Another gitstead run held the state lock, or a repo's lock (`.git/gitstead.lock`, held while a repo is deleted, moved or copied into a workspace), for longer than `lock_timeout`, and nothing else was done; try again (EX_TEMPFAIL). When other targets succeeded meanwhile it is a partial failure (3), and when others failed for another reason, a failure (1). `gitstead doctor` reports a stuck state-lock holder; `lsof <repo>/.git/gitstead.lock` shows a repo lock's. |
+| 75 | Another gitstead run held the state lock, or a repo's lock (`.git/gitstead.lock`, held while a repo is deleted, moved or copied into a workspace), for longer than `lock_timeout`, or the shared manifest's for 30 seconds, and nothing else was done; try again (EX_TEMPFAIL). When other targets succeeded meanwhile it is a partial failure (3), and when others failed for another reason, a failure (1). `gitstead doctor` reports a stuck state-lock holder; `lsof <repo>/.git/gitstead.lock` shows a repo lock's. |
 | 80 | Usage error: unknown command or flag. |
 
 ## Environment variables

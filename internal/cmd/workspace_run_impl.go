@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"os"
+	"os/signal"
 	"slices"
 	"strconv"
 	"strings"
@@ -126,7 +127,7 @@ func (c *WSRunCmd) run(ctx *Context) error {
 
 	// Resumed only from this profile's own last session here.
 	command := agents.CommandFor(profile, r.RunOf(profile.Name) != nil, c.Fresh)
-	vars, err := agentEnv(cfg, st, c.Name, c.Agent)
+	vars, err := agentEnv(ctx.GoCtx(), cfg, st, c.Name, c.Agent)
 	if err != nil {
 		return err
 	}
@@ -148,7 +149,7 @@ func (c *WSRunCmd) run(ctx *Context) error {
 		}
 		defer lease.Release()
 	}
-	err = c.record(cfg, st, func(rs *state.ReplicaState) { rs.RecordRun(run) })
+	err = c.record(ctx.GoCtx(), cfg, st, func(rs *state.ReplicaState) { rs.RecordRun(run) })
 	if err != nil {
 		return err
 	}
@@ -158,7 +159,10 @@ func (c *WSRunCmd) run(ctx *Context) error {
 	go watchPane(watchCtx, cfg, ctx.StatePath(), c.Name, c.Agent, agents.Holder{PID: holder.PID, Launcher: launcher, Session: session, Socket: socket})
 	code, runErr := agents.Run(agents.RunOptions{Dir: r.Path, Command: command, Env: env, Lease: lease})
 	stopWatch()
-	err = c.record(cfg, st, func(rs *state.ReplicaState) {
+	// Nor here: a Ctrl-C given to the agent isn't one for recording its end.
+	endCtx, stopEnd := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stopEnd()
+	err = c.record(endCtx, cfg, st, func(rs *state.ReplicaState) {
 		ended := rs.RunAt(run.PID, run.Started)
 		if ended != nil {
 			ended.Ended, ended.ExitCode = time.Now(), code
@@ -221,8 +225,8 @@ func (c *WSRunCmd) profile(cfg *config.Config) (config.AgentProfile, error) {
 }
 
 // record changes the agent's replica record under the state lock.
-func (c *WSRunCmd) record(cfg *config.Config, st *state.State, change func(*state.ReplicaState)) error {
-	err := st.Update(cfg.LockTimeout, func(locked *state.State) error {
+func (c *WSRunCmd) record(ctx context.Context, cfg *config.Config, st *state.State, change func(*state.ReplicaState)) error {
+	err := st.Update(ctx, cfg.LockTimeout, func(locked *state.State) error {
 		ws := locked.Workspaces[c.Name]
 		if ws == nil {
 			return nil
@@ -376,7 +380,7 @@ func stopAgents(ctx *Context, cfg *config.Config, st *state.State, name, agent, 
 				label = a + " (" + dashIfEmpty(h.Profile) + ")"
 			}
 			tried++
-			err := st.Update(cfg.LockTimeout, func(locked *state.State) error {
+			err := st.Update(ctx.GoCtx(), cfg.LockTimeout, func(locked *state.State) error {
 				r := locked.Workspaces[name].Replica(a)
 				if r != nil {
 					run := r.RunAt(h.PID, h.Started)

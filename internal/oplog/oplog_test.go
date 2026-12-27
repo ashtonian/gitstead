@@ -1,20 +1,25 @@
 package oplog
 
 import (
+	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
+
+	"github.com/ashtonian/gitstead/internal/filelock"
 )
 
 func TestTrim(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "e.jsonl")
 	for i := 0; i < 100; i++ {
-		if err := Append(path, Event{Time: time.Now(), Action: "x", Detail: fmt.Sprint(i)}); err != nil {
+		if err := Append(t.Context(), path, Event{Time: time.Now(), Action: "x", Detail: fmt.Sprint(i)}); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -36,7 +41,7 @@ func TestAppendRead(t *testing.T) {
 		{Time: t0.Add(-30 * time.Minute), Action: "backup", Repo: "b", Detail: "ref"},
 		{Time: t0, Action: "sync", Detail: "fetched=3"},
 	} {
-		if err := Append(path, ev); err != nil {
+		if err := Append(t.Context(), path, ev); err != nil {
 			t.Fatalf("append: %v", err)
 		}
 	}
@@ -64,7 +69,7 @@ func TestAppendRead(t *testing.T) {
 
 func TestAppend_RedactsURLCredentials(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "e.jsonl")
-	if err := Append(path, Event{Time: time.Now(), Action: "clone", Detail: "https://me:s3cret@github.com/acme/api.git"}); err != nil {
+	if err := Append(t.Context(), path, Event{Time: time.Now(), Action: "clone", Detail: "https://me:s3cret@github.com/acme/api.git"}); err != nil {
 		t.Fatal(err)
 	}
 	data, _ := os.ReadFile(path)
@@ -96,7 +101,7 @@ func TestAppend_ConcurrentWithTrims(t *testing.T) {
 	for w := 0; w < writers; w++ {
 		wg.Go(func() {
 			for i := 0; i < each; i++ {
-				if err := Append(path, Event{Time: time.Now(), Action: "new", Detail: fmt.Sprintf("%d-%d", w, i)}); err != nil {
+				if err := Append(t.Context(), path, Event{Time: time.Now(), Action: "new", Detail: fmt.Sprintf("%d-%d", w, i)}); err != nil {
 					t.Error(err)
 				}
 			}
@@ -120,4 +125,24 @@ func TestAppend_ConcurrentWithTrims(t *testing.T) {
 	if info, err := os.Stat(path); err != nil || info.Size() > maxBytes {
 		t.Errorf("the log was never trimmed: %v, %v", info.Size(), err)
 	}
+}
+
+// An interrupt ends an append's wait for the log.
+func TestAppend_Interrupted(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "events.jsonl")
+	synctest.Test(t, func(t *testing.T) {
+		release, err := filelock.Take(t.Context(), path+".lock", 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer release()
+		ctx, cancel := context.WithCancel(t.Context())
+		cancel()
+		start := time.Now()
+		err = Append(ctx, path, Event{Time: start, Action: "clone"})
+		waited := time.Since(start)
+		if !errors.Is(err, context.Canceled) || waited >= lockWait {
+			t.Errorf("Append = %v after %s, want it to end soon after the interrupt", err, waited)
+		}
+	})
 }

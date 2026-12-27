@@ -1,13 +1,16 @@
 package state_test
 
 import (
+	"context"
 	"errors"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 
+	"github.com/ashtonian/gitstead/internal/filelock"
 	"github.com/ashtonian/gitstead/internal/state"
 )
 
@@ -69,13 +72,13 @@ func TestAcquireLock(t *testing.T) {
 	path := filepath.Join(dir, "state.yaml")
 
 	st, _ := state.Load(path)
-	if err := st.Lock(0); err != nil {
+	if err := st.Lock(t.Context(), 0); err != nil {
 		t.Fatalf("first lock should succeed: %v", err)
 	}
 
 	// Second lock should fail
 	st2, _ := state.Load(path)
-	if err := st2.Lock(0); err == nil {
+	if err := st2.Lock(t.Context(), 0); err == nil {
 		t.Error("second lock should fail")
 	}
 
@@ -83,7 +86,7 @@ func TestAcquireLock(t *testing.T) {
 
 	// After release, locking should work again
 	st3, _ := state.Load(path)
-	if err := st3.Lock(0); err != nil {
+	if err := st3.Lock(t.Context(), 0); err != nil {
 		t.Fatalf("lock after release should succeed: %v", err)
 	}
 	st3.ReleaseLock()
@@ -221,12 +224,12 @@ func TestLoad_RefusesNewerVersion(t *testing.T) {
 func TestAcquireLock_HeldIsErrLocked(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "state.yaml")
 	first, _ := state.Load(path)
-	if err := first.Lock(0); err != nil {
+	if err := first.Lock(t.Context(), 0); err != nil {
 		t.Fatal(err)
 	}
 	defer first.ReleaseLock()
 	second, _ := state.Load(path)
-	if err := second.Lock(0); !errors.Is(err, state.ErrLocked) {
+	if err := second.Lock(t.Context(), 0); !errors.Is(err, filelock.ErrLocked) {
 		t.Fatalf("second lock = %v, want ErrLocked", err)
 	}
 }
@@ -234,12 +237,12 @@ func TestAcquireLock_HeldIsErrLocked(t *testing.T) {
 func TestLock_WaitsForRelease(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "state.yaml")
 	holder, _ := state.Load(path)
-	if err := holder.Lock(0); err != nil {
+	if err := holder.Lock(t.Context(), 0); err != nil {
 		t.Fatal(err)
 	}
 	waiter, _ := state.Load(path)
 	got := make(chan error, 1)
-	go func() { got <- waiter.Lock(10 * time.Second) }()
+	go func() { got <- waiter.Lock(t.Context(), 10*time.Second) }()
 	holder.ReleaseLock()
 	if err := <-got; err != nil {
 		t.Fatalf("a waiting Lock should get the lock once it is released: %v", err)
@@ -250,16 +253,16 @@ func TestLock_WaitsForRelease(t *testing.T) {
 func TestRunLock_IsSeparateFromTheStateLock(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "state.yaml")
 	st, _ := state.Load(path)
-	release, err := st.RunLock("sync")
+	release, err := st.RunLock(t.Context(), "sync")
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer release()
-	if _, err := st.RunLock("sync"); !errors.Is(err, state.ErrLocked) {
+	if _, err := st.RunLock(t.Context(), "sync"); !errors.Is(err, filelock.ErrLocked) {
 		t.Errorf("a second sync must not start: %v", err)
 	}
 	other, _ := state.Load(path)
-	if err := other.Lock(0); err != nil {
+	if err := other.Lock(t.Context(), 0); err != nil {
 		t.Fatalf("the state lock stays free while a sync runs: %v", err)
 	}
 	other.ReleaseLock()
@@ -269,13 +272,13 @@ func TestUpdate_AppliesToTheLatestState(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "state.yaml")
 	a, _ := state.Load(path)
 	b, _ := state.Load(path) // loaded before a's change
-	if err := a.Update(0, func(s *state.State) error {
+	if err := a.Update(t.Context(), 0, func(s *state.State) error {
 		s.Repos["one"] = &state.RepoState{Name: "one"}
 		return nil
 	}); err != nil {
 		t.Fatal(err)
 	}
-	if err := b.Update(0, func(s *state.State) error {
+	if err := b.Update(t.Context(), 0, func(s *state.State) error {
 		s.Repos["two"] = &state.RepoState{Name: "two"}
 		return nil
 	}); err != nil {
@@ -350,4 +353,35 @@ func TestRecordRun(t *testing.T) {
 	if run := r.RunAt(2, time.Time{}); run == nil || run.Profile != "codex" {
 		t.Errorf("RunAt(2) = %+v", run)
 	}
+}
+
+// An interrupt ends the wait for the state lock, and leaves the state alone.
+func TestUpdate_Interrupted(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "state.yaml")
+	synctest.Test(t, func(t *testing.T) {
+		holder, err := state.Load(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		err = holder.Lock(t.Context(), 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer holder.ReleaseLock()
+		waiter, err := state.Load(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		ctx, cancel := context.WithCancel(t.Context())
+		time.AfterFunc(time.Second, cancel)
+		start := time.Now()
+		err = waiter.Update(ctx, 2*time.Minute, func(*state.State) error {
+			t.Error("the change ran without the lock")
+			return nil
+		})
+		waited := time.Since(start)
+		if !errors.Is(err, context.Canceled) || waited > 10*time.Second {
+			t.Errorf("Update = %v after %s, want it to end soon after the interrupt", err, waited)
+		}
+	})
 }
