@@ -12,6 +12,7 @@ import (
 
 	"github.com/ashtonian/gitstead/internal/config"
 	"github.com/ashtonian/gitstead/internal/discovery"
+	"github.com/ashtonian/gitstead/internal/filelock"
 	"github.com/ashtonian/gitstead/internal/gitops"
 	"github.com/ashtonian/gitstead/internal/hook"
 	"github.com/ashtonian/gitstead/internal/logfile"
@@ -40,9 +41,9 @@ func (c *SyncCmd) Run(ctx *Context) error {
 	// Syncs don't overlap; a scheduled one that finds another running is
 	// routine. Other commands only wait on the state lock, which this run
 	// takes just long enough to record each change.
-	release, err := st.RunLock("sync")
+	release, err := st.RunLock(ctx.GoCtx(), "sync")
 	if err != nil {
-		if !errors.Is(err, state.ErrLocked) {
+		if !errors.Is(err, filelock.ErrLocked) {
 			return err
 		}
 		if !ctx.Quiet {
@@ -98,7 +99,7 @@ func (c *SyncCmd) Run(ctx *Context) error {
 			log.Warn("skipping stale detection: one or more discovery rules failed")
 		} else {
 			cleanup := staleCleanup(ctx, cfg, st)
-			outcome, staleErr := cleanup.Run(st, discoveredKeys(scope.Discovered), scope.Rules)
+			outcome, staleErr := cleanup.Run(ctx.GoCtx(), st, discoveredKeys(scope.Discovered), scope.Rules)
 			tried++
 			if staleErr != nil {
 				failures = append(failures, syncError{repo: "stale cleanup", err: staleErr})
@@ -119,7 +120,7 @@ func (c *SyncCmd) Run(ctx *Context) error {
 
 	machine := ""
 	if offsiteWanted(cfg) {
-		machine, err = ensureMachine(cfg, st)
+		machine, err = ensureMachine(ctx.GoCtx(), cfg, st)
 		if err != nil {
 			err = fmt.Errorf("naming this machine for offsite refs: %w", err)
 			return err
@@ -131,7 +132,7 @@ func (c *SyncCmd) Run(ctx *Context) error {
 	repoJobs, copyJobs := splitJobs(jobs)
 	outcomes := runCopies(ctx.GoCtx(), log, repoJobs, cfg.Concurrency)
 	outcomes = append(outcomes, runCopies(ctx.GoCtx(), log, copyJobs, cfg.Concurrency)...)
-	err = st.Update(cfg.LockTimeout, func(st *state.State) error {
+	err = st.Update(ctx.GoCtx(), cfg.LockTimeout, func(st *state.State) error {
 		recordCopies(st, outcomes)
 		forgetFleets(cfg, st)
 		st.LastSync = time.Now()
@@ -179,7 +180,7 @@ func (c *SyncCmd) Run(ctx *Context) error {
 		jobs, _ := mirrorJobs(cfg, st, pass, c.Force)
 		mirrors := runMirrors(ctx.GoCtx(), jobs, cfg.Concurrency)
 		doc.Mirrors = mirrorsJSON(mirrors)
-		recordMirrorsErr := recordMirrors(cfg, st, mirrors)
+		recordMirrorsErr := recordMirrors(ctx.GoCtx(), cfg, st, mirrors)
 		if recordMirrorsErr != nil {
 			recordingMirrorsErr := fmt.Errorf("recording mirrors: %w", recordMirrorsErr)
 			return recordingMirrorsErr

@@ -39,7 +39,7 @@ func BenchmarkUpdate(b *testing.B) {
 			s, _ := Load(path)
 			b.ResetTimer()
 			for i := 0; i < b.N; i++ {
-				if err := s.Update(time.Second, func(st *State) error { st.LastSync = time.Now(); return nil }); err != nil {
+				if err := s.Update(b.Context(), time.Second, func(st *State) error { st.LastSync = time.Now(); return nil }); err != nil {
 					b.Fatal(err)
 				}
 			}

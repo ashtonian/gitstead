@@ -167,7 +167,7 @@ func (c *DoctorCmd) Run(ctx *Context) error {
 	}
 
 	// --- Locks ---
-	release, lerr := st.RunLock("sync")
+	release, lerr := st.RunLock(ctx.GoCtx(), "sync")
 	if lerr != nil {
 		d.info("a sync is running")
 	} else {
@@ -175,7 +175,7 @@ func (c *DoctorCmd) Run(ctx *Context) error {
 	}
 	// A write holds the state lock for milliseconds; held longer, a run is
 	// stuck and every command will wait lock_timeout and fail.
-	lerr = st.Lock(stuckLockAfter)
+	lerr = st.Lock(ctx.GoCtx(), stuckLockAfter)
 	if lerr != nil {
 		d.warn(fmt.Sprintf("state lock: %v -- a gitstead process may be stuck; find it with lsof", lerr))
 	} else {

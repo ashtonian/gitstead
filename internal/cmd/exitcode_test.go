@@ -5,8 +5,8 @@ import (
 	"fmt"
 	"testing"
 
+	"github.com/ashtonian/gitstead/internal/filelock"
 	"github.com/ashtonian/gitstead/internal/gitops"
-	"github.com/ashtonian/gitstead/internal/state"
 )
 
 func TestExitCodes(t *testing.T) {
@@ -20,11 +20,11 @@ func TestExitCodes(t *testing.T) {
 		{"some failed", outcome(2, 5, "repos failed"), exitPartial},
 		{"all failed", outcome(5, 5, "repos failed"), exitFailed},
 		{"a plain error", errors.New("config invalid"), exitFailed},
-		{"another run holds the lock", fmt.Errorf("loading: %w", state.ErrLocked), exitBusy},
+		{"another run holds the lock", fmt.Errorf("loading: %w", filelock.ErrLocked), exitBusy},
 		{"a wrapped outcome keeps its code", fmt.Errorf("sync: %w", outcome(1, 3, "x")), exitPartial},
 		{"a check that found nothing", problems(0, "x"), 0},
 		{"a check that found problems", problems(2, "2 problems"), exitProblems},
-		{"every target busy", outcomeOf([]error{gitops.ErrRepoInUse, fmt.Errorf("x: %w", state.ErrLocked)}, 2, "x"), exitBusy},
+		{"every target busy", outcomeOf([]error{gitops.ErrRepoInUse, fmt.Errorf("x: %w", filelock.ErrLocked)}, 2, "x"), exitBusy},
 		{"some busy, the rest done", outcomeOf([]error{gitops.ErrRepoInUse}, 2, "x"), exitPartial},
 		{"every target failed, not all busy", outcomeOf([]error{gitops.ErrRepoInUse, errors.New("no")}, 2, "x"), exitFailed},
 		{"a busy repo", fmt.Errorf("removing: %w", gitops.ErrRepoInUse), exitBusy},

@@ -7,15 +7,14 @@
 package oplog
 
 import (
+	"context"
 	"encoding/json"
-	"errors"
-	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
-	"syscall"
 	"time"
 
+	"github.com/ashtonian/gitstead/internal/filelock"
 	"github.com/ashtonian/gitstead/internal/pathutil"
 	"github.com/ashtonian/gitstead/internal/repourl"
 )
@@ -47,12 +46,12 @@ type Event struct {
 // turns under path.lock, so a trim never drops a line another run appended
 // meanwhile. Returns an error, but callers generally ignore it so logging
 // can't break a command.
-func Append(path string, ev Event) error {
+func Append(ctx context.Context, path string, ev Event) error {
 	err := os.MkdirAll(filepath.Dir(path), 0o755)
 	if err != nil {
 		return err
 	}
-	unlock, err := lock(path+".lock", lockWait)
+	unlock, err := filelock.Take(ctx, path+".lock", lockWait)
 	if err != nil {
 		return err
 	}
@@ -97,27 +96,6 @@ func trim(path string, keep int) {
 		return
 	}
 	_ = pathutil.WriteFileAtomic(path, []byte(strings.Join(lines[start:], "\n")+"\n"), 0o600)
-}
-
-// lock takes the exclusive lock on path, retrying until wait has passed.
-func lock(path string, wait time.Duration) (unlock func(), err error) {
-	f, err := os.OpenFile(path, os.O_CREATE|os.O_RDWR, 0o600)
-	if err != nil {
-		return nil, err
-	}
-	deadline := time.Now().Add(wait)
-	for {
-		err := syscall.Flock(int(f.Fd()), syscall.LOCK_EX|syscall.LOCK_NB)
-		if err == nil {
-			return func() { f.Close() }, nil
-		}
-		if !errors.Is(err, syscall.EWOULDBLOCK) || time.Now().After(deadline) {
-			f.Close()
-			err = fmt.Errorf("locking %s: %w", path, err)
-			return nil, err
-		}
-		time.Sleep(10 * time.Millisecond)
-	}
 }
 
 // Read returns events from path with Time >= since (a zero since returns all).

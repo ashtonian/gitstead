@@ -59,7 +59,7 @@ func (c *WSEnvCmd) Run(ctx *Context) error {
 		}
 		name, agent = ws, a
 	}
-	env, err := agentEnv(cfg, st, name, agent)
+	env, err := agentEnv(ctx.GoCtx(), cfg, st, name, agent)
 	if err != nil {
 		return err
 	}
@@ -149,7 +149,7 @@ func (c *WSWaitingCmd) note(ctx *Context, ws, agent string) error {
 		pid = run.PID
 	}
 	if c.Clear {
-		err = clearWaiting(cfg, st, ws, agent, pid)
+		err = clearWaiting(ctx.GoCtx(), cfg, st, ws, agent, pid)
 		return err
 	}
 	what := c.Message
@@ -161,7 +161,7 @@ func (c *WSWaitingCmd) note(ctx *Context, ws, agent string) error {
 		what = waitingMessage(payload)
 	}
 	what = orDefault(what, "waiting for you")
-	err = noteWaiting(cfg, st, ws, agent, pid, what, false)
+	err = noteWaiting(ctx.GoCtx(), cfg, st, ws, agent, pid, what, false)
 	return err
 }
 
@@ -230,7 +230,7 @@ const waitingBurst = 10 * time.Second
 // and notifies under notify.on_waiting. A watched pane's report is dropped
 // while an earlier one stands; an agent's own replaces it, unless it
 // repeats one within waitingBurst.
-func noteWaiting(cfg *config.Config, st *state.State, ws, agent string, pid int, what string, watched bool) error {
+func noteWaiting(ctx context.Context, cfg *config.Config, st *state.State, ws, agent string, pid int, what string, watched bool) error {
 	notifyNow := false
 	record := func(locked *state.State) error {
 		run := runningRun(locked, ws, agent, pid)
@@ -245,7 +245,7 @@ func noteWaiting(cfg *config.Config, st *state.State, ws, agent string, pid int,
 		return nil
 	}
 	timeout := hookLockTimeout(cfg)
-	err := st.Update(timeout, record)
+	err := st.Update(ctx, timeout, record)
 	if err == nil && notifyNow && cfg.Notify.Enabled && cfg.Notify.OnWaiting {
 		message := fmt.Sprintf("%s/%s is waiting: %s", ws, agent, what)
 		notify.Send(context.Background(), cfg.Notify.Timeout, "gitstead", message)
@@ -255,7 +255,7 @@ func noteWaiting(cfg *config.Config, st *state.State, ws, agent string, pid int,
 
 // clearWaiting records that agent's run, as noteWaiting finds it, is
 // working again.
-func clearWaiting(cfg *config.Config, st *state.State, ws, agent string, pid int) error {
+func clearWaiting(ctx context.Context, cfg *config.Config, st *state.State, ws, agent string, pid int) error {
 	markWorking := func(locked *state.State) error {
 		run := runningRun(locked, ws, agent, pid)
 		if run != nil {
@@ -264,7 +264,7 @@ func clearWaiting(cfg *config.Config, st *state.State, ws, agent string, pid int
 		return nil
 	}
 	timeout := hookLockTimeout(cfg)
-	err := st.Update(timeout, markWorking)
+	err := st.Update(ctx, timeout, markWorking)
 	return err
 }
 
@@ -318,9 +318,9 @@ func watchPane(ctx context.Context, cfg *config.Config, statePath, ws, agent str
 	waiting := func(quiet time.Duration) {
 		ago := activity.Ago(quiet)
 		what := "its pane has been quiet for " + strings.TrimSuffix(ago, " ago")
-		_ = noteWaiting(cfg, st, ws, agent, h.PID, what, true)
+		_ = noteWaiting(ctx, cfg, st, ws, agent, h.PID, what, true)
 	}
-	working := func() { _ = clearWaiting(cfg, st, ws, agent, h.PID) }
+	working := func() { _ = clearWaiting(ctx, cfg, st, ws, agent, h.PID) }
 	tracker := activity.NewTracker()
 	w := &activity.Watch{
 		Tracker: tracker, Holder: h,

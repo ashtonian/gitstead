@@ -1,6 +1,7 @@
 package discovery
 
 import (
+	"context"
 	"errors"
 	"os"
 	"path/filepath"
@@ -55,8 +56,8 @@ func mustNotRemove(t *testing.T) RemoveFunc {
 // run is a Cleanup.Run whose state lives only in memory.
 func run(t *testing.T, st *state.State, discovered map[string]bool, scope StaleScope, cfg config.CleanupConfig, remove RemoveFunc) CleanupResult {
 	t.Helper()
-	c := Cleanup{Config: cfg, Remove: remove, Update: func(change func(*state.State) error) error { return change(st) }}
-	res, err := c.Run(st, discovered, scope)
+	c := Cleanup{Config: cfg, Remove: remove, Update: func(_ context.Context, change func(*state.State) error) error { return change(st) }}
+	res, err := c.Run(t.Context(), st, discovered, scope)
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -106,7 +106,7 @@ func (c *BackupCmd) Run(ctx *Context) error {
 		jobs = append(jobs, repoJob(cfg, key, repo, &b))
 	}
 	outcomes := runCopies(ctx.GoCtx(), ctx.Logger(), jobs, cfg.Concurrency)
-	err = st.Update(cfg.LockTimeout, func(st *state.State) error {
+	err = st.Update(ctx.GoCtx(), cfg.LockTimeout, func(st *state.State) error {
 		recordCopies(st, outcomes)
 		return nil
 	})

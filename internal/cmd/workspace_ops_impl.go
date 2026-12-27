@@ -472,7 +472,7 @@ func (c *WSExecCmd) Run(ctx *Context) error {
 		if made {
 			continue
 		}
-		envs[t.Agent], err = agentEnv(cfg, st, spec.Name, t.Agent)
+		envs[t.Agent], err = agentEnv(ctx.GoCtx(), cfg, st, spec.Name, t.Agent)
 		if err != nil {
 			return err
 		}
@@ -523,7 +523,7 @@ func (c *WSBackupCmd) Run(ctx *Context) error {
 	}
 	machine := ""
 	if c.Offsite {
-		machine, err = ensureMachine(cfg, st)
+		machine, err = ensureMachine(ctx.GoCtx(), cfg, st)
 		if err != nil {
 			return err
 		}
@@ -548,7 +548,7 @@ func (c *WSBackupCmd) Run(ctx *Context) error {
 		}
 	}
 	outcomes := runCopies(ctx.GoCtx(), ctx.Logger(), jobs, cfg.Concurrency)
-	err = st.Update(cfg.LockTimeout, func(st *state.State) error {
+	err = st.Update(ctx.GoCtx(), cfg.LockTimeout, func(st *state.State) error {
 		recordCopies(st, outcomes)
 		return nil
 	})
@@ -800,7 +800,7 @@ func probeStatuses(ctx context.Context, cfg *config.Config, st *state.State, nam
 			if !v.Running || profile == nil || profile.Status == "" {
 				continue
 			}
-			env, err := agentEnv(cfg, st, name, r.Agent)
+			env, err := agentEnv(ctx, cfg, st, name, r.Agent)
 			if err != nil {
 				v.Status = "status probe not run: " + err.Error()
 				continue

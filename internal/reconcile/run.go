@@ -39,7 +39,7 @@ func (p *Plan) Apply(ctx context.Context, env *Env, include func(Action) bool) [
 			})
 		}
 		_ = g.Wait()
-		err := r.commit.Update(func(st *state.State) error {
+		err := r.commit.Update(ctx, func(st *state.State) error {
 			for _, change := range changes {
 				if change != nil {
 					change(st)
@@ -144,7 +144,7 @@ func (r *runner) run(ctx context.Context, s *slot, a Action) (string, error) {
 	}
 	if out.Record != nil {
 		s.give()
-		rerr := r.commit.Update(out.Record)
+		rerr := r.commit.Update(ctx, out.Record)
 		if rerr != nil {
 			err = errors.Join(err, rerr)
 			return out.Info, err

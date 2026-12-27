@@ -5,8 +5,8 @@ import (
 	"fmt"
 	"slices"
 
+	"github.com/ashtonian/gitstead/internal/filelock"
 	"github.com/ashtonian/gitstead/internal/gitops"
-	"github.com/ashtonian/gitstead/internal/state"
 )
 
 // Exit codes. kong adds 80 for usage errors; see the README for the table.
@@ -58,7 +58,7 @@ func ExitCode(err error) int {
 // busy reports whether err is another gitstead command holding a lock that
 // was needed: the same command later can succeed.
 func busy(err error) bool {
-	held := errors.Is(err, state.ErrLocked) || errors.Is(err, gitops.ErrRepoInUse)
+	held := errors.Is(err, filelock.ErrLocked) || errors.Is(err, gitops.ErrRepoInUse)
 	return held
 }
 

@@ -209,7 +209,7 @@ func (c *ArchivesRestoreCmd) Run(ctx *Context) error {
 		if err != nil && !errors.Is(err, fs.ErrNotExist) {
 			ctx.Logger().Warn("restored archive's description left behind", "archive", a.ID, "error", err)
 		}
-		err = st.Update(cfg.LockTimeout, func(st *state.State) error {
+		err = st.Update(ctx.GoCtx(), cfg.LockTimeout, func(st *state.State) error {
 			st.Archives = slices.DeleteFunc(st.Archives, func(e state.ArchiveEntry) bool {
 				same := e.ID == a.ID
 				return same
@@ -303,7 +303,7 @@ func (c *ArchivesRemoveCmd) Run(ctx *Context) error {
 		deleted[a.ID] = true
 		fmt.Printf("  Deleted %s\n", a.ID)
 	}
-	err = st.Update(cfg.LockTimeout, func(st *state.State) error {
+	err = st.Update(ctx.GoCtx(), cfg.LockTimeout, func(st *state.State) error {
 		st.Archives = slices.DeleteFunc(st.Archives, func(e state.ArchiveEntry) bool { return deleted[e.ID] })
 		return nil
 	})
@@ -462,7 +462,7 @@ func pruneArchives(ctx *Context, cfg *config.Config, st *state.State, now time.T
 	if len(deleted) == 0 {
 		return res, nil
 	}
-	err := st.Update(cfg.LockTimeout, func(st *state.State) error {
+	err := st.Update(ctx.GoCtx(), cfg.LockTimeout, func(st *state.State) error {
 		st.Archives = slices.DeleteFunc(st.Archives, func(e state.ArchiveEntry) bool { return deleted[e.ID] })
 		return nil
 	})

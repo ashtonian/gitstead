@@ -184,7 +184,7 @@ type Env struct {
 	// state lock, so other gitstead runs can work between actions: an action
 	// does its slow disk work (a clone, an archive) first and only then
 	// records the result. Required.
-	Update func(change func(*state.State) error) error
+	Update func(ctx context.Context, change func(*state.State) error) error
 	// Concurrency is how many repos' actions do disk work at once; below 1
 	// means one.
 	Concurrency int

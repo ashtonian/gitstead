@@ -12,11 +12,11 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
-	"syscall"
 	"time"
 
 	"gopkg.in/yaml.v3"
 
+	"github.com/ashtonian/gitstead/internal/filelock"
 	"github.com/ashtonian/gitstead/internal/pathutil"
 	"github.com/ashtonian/gitstead/internal/repourl"
 )
@@ -66,7 +66,7 @@ func ReadManifest(path string) (Manifest, error) {
 // a lock other gitstead runs on this machine take too, and atomically, so a
 // reader -- or a sync tool copying it to another machine -- never sees half
 // a file.
-func UpdateManifest(path string, change func(*Manifest) error) error {
+func UpdateManifest(ctx context.Context, path string, change func(*Manifest) error) error {
 	err := os.MkdirAll(filepath.Dir(path), 0o755)
 	if err != nil {
 		return err
@@ -75,7 +75,7 @@ func UpdateManifest(path string, change func(*Manifest) error) error {
 	if err != nil {
 		return err
 	}
-	unlock, err := lockFile(lock, manifestLockWait)
+	unlock, err := filelock.Take(ctx, lock, manifestLockWait)
 	if err != nil {
 		err = fmt.Errorf("locking manifest %s: %w", path, err)
 		return err
@@ -284,39 +284,11 @@ func MatchesRepo(key string) func(*yaml.Node) bool {
 // directory, named for the manifest's path, never beside it, where it would
 // end up committed to the dotfiles repo it sits in.
 func manifestLock(path string) (string, error) {
-	dir := filepath.Join(CacheDir(), "locks")
-	err := os.MkdirAll(dir, 0o700)
-	if err != nil {
-		return "", err
-	}
 	abs, err := filepath.Abs(path)
 	if err != nil {
 		return "", err
 	}
 	sum := sha256.Sum256([]byte(abs))
-	lock := filepath.Join(dir, "manifest-"+hex.EncodeToString(sum[:8])+".lock")
+	lock := filepath.Join(CacheDir(), "locks", "manifest-"+hex.EncodeToString(sum[:8])+".lock")
 	return lock, nil
-}
-
-// lockFile takes an exclusive flock on path, retrying until wait passes.
-func lockFile(path string, wait time.Duration) (func(), error) {
-	f, err := os.OpenFile(path, os.O_RDWR|os.O_CREATE, 0o644)
-	if err != nil {
-		return nil, err
-	}
-	deadline := time.Now().Add(wait)
-	for {
-		err := syscall.Flock(int(f.Fd()), syscall.LOCK_EX|syscall.LOCK_NB)
-		if err == nil {
-			return func() {
-				syscall.Flock(int(f.Fd()), syscall.LOCK_UN)
-				f.Close()
-			}, nil
-		}
-		if !errors.Is(err, syscall.EWOULDBLOCK) || time.Now().After(deadline) {
-			f.Close()
-			return nil, err
-		}
-		time.Sleep(100 * time.Millisecond)
-	}
 }

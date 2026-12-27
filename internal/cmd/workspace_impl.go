@@ -1,6 +1,7 @@
 package cmd
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"maps"
@@ -233,7 +234,7 @@ func (c *WSAdoptCmd) Run(ctx *Context) error {
 	if err != nil {
 		return err
 	}
-	err = st.Update(cfg.LockTimeout, func(st *state.State) error {
+	err = st.Update(ctx.GoCtx(), cfg.LockTimeout, func(st *state.State) error {
 		if st.Workspaces[c.Name] != nil {
 			workspaceAlreadyExistsErr := fmt.Errorf("workspace %q already exists", c.Name)
 			return workspaceAlreadyExistsErr
@@ -453,7 +454,7 @@ func (c *WSRemoveCmd) Run(ctx *Context) error {
 	}
 
 	if !c.Delete {
-		err = st.Update(cfg.LockTimeout, func(st *state.State) error {
+		err = st.Update(ctx.GoCtx(), cfg.LockTimeout, func(st *state.State) error {
 			delete(st.Workspaces, c.Name)
 			return nil
 		})
@@ -469,7 +470,7 @@ func (c *WSRemoveCmd) Run(ctx *Context) error {
 
 	machine := ""
 	if c.Offsite && !c.Force {
-		machine, err = ensureMachine(cfg, st)
+		machine, err = ensureMachine(ctx.GoCtx(), cfg, st)
 		if err != nil {
 			return err
 		}
@@ -507,7 +508,7 @@ func (c *WSRemoveCmd) Run(ctx *Context) error {
 		reportRetired(spec, res, ctx.Quiet)
 		doc.add(spec, res)
 	}
-	err = recordRetired(cfg, st, c.Name, retired, kept == 0)
+	err = recordRetired(ctx.GoCtx(), cfg, st, c.Name, retired, kept == 0)
 	if err != nil {
 		return err
 	}
@@ -554,8 +555,8 @@ func reportRetired(spec *workspace.Spec, r workspace.Retired, quiet bool) {
 // recordRetired drops the retired copies from state with their tombstones
 // and archives, forgetting the workspace when forget is set and nothing of
 // it is left, then tidies the directories and leases they left.
-func recordRetired(cfg *config.Config, st *state.State, name string, retired map[string]workspace.Retired, forget bool) error {
-	err := st.Update(cfg.LockTimeout, func(st *state.State) error {
+func recordRetired(ctx context.Context, cfg *config.Config, st *state.State, name string, retired map[string]workspace.Retired, forget bool) error {
+	err := st.Update(ctx, cfg.LockTimeout, func(st *state.State) error {
 		ws := st.Workspaces[name]
 		if ws == nil {
 			return nil

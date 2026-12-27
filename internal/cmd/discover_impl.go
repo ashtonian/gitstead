@@ -78,7 +78,7 @@ func (c *DiscoverCmd) Run(ctx *Context) error {
 		var outcome discovery.CleanupResult
 		if c.Apply {
 			var cerr error
-			if outcome, cerr = cleanup.Run(st, discoveredKeys(discovered), scope); cerr != nil {
+			if outcome, cerr = cleanup.Run(ctx.GoCtx(), st, discoveredKeys(discovered), scope); cerr != nil {
 				return fmt.Errorf("recording stale repos: %w", cerr)
 			}
 		} else {

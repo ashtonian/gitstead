@@ -86,7 +86,7 @@ func addByHand(ctx *Context, cfg *config.Config, st *state.State, d reconcile.Re
 	results := plan.Apply(ctx.GoCtx(), reconcileEnv(cfg, st), reconcile.All)
 	ctx.noteChanges(plan, results)
 	printResults(results, resultsEach)
-	return errors.Join(changesOutcome(results, plan), recordInManifest(cfg, st, d.Key))
+	return errors.Join(changesOutcome(results, plan), recordInManifest(ctx.GoCtx(), cfg, st, d.Key))
 }
 
 func splitTags(s string) []string {
@@ -231,7 +231,7 @@ func (c *CloneCmd) cloneSelection(ctx *Context) error {
 	errs := []error{changesOutcome(applied, plan)}
 	if !save {
 		for _, key := range found {
-			errs = append(errs, recordInManifest(cfg, st, key))
+			errs = append(errs, recordInManifest(ctx.GoCtx(), cfg, st, key))
 		}
 	}
 	return ctx.finishChanges(errors.Join(errs...))

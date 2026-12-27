@@ -1,6 +1,7 @@
 package workspace
 
 import (
+	"context"
 	"net"
 	"os"
 	"path/filepath"
@@ -53,14 +54,16 @@ func TestAgentEnv(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	update := func(change func(*state.State) error) error { return st.Update(time.Second, change) }
+	update := func(ctx context.Context, change func(*state.State) error) error {
+		return st.Update(ctx, time.Second, change)
+	}
 	s := AgentSettings{
 		Env:      map[string]string{"PORT": "{{.Port}}", "DB": "app_{{.N}}"},
 		PortBase: 41000, PortCount: 10,
 		CacheDir: filepath.Join(dir, "cache", "app"),
 		Names:    []string{"agent-1", "agent-2"},
 	}
-	env, err := AgentEnv(st, update, s, "app", "agent-2")
+	env, err := AgentEnv(t.Context(), st, update, s, "app", "agent-2")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -80,11 +83,11 @@ func TestAgentEnv(t *testing.T) {
 	}
 
 	// The agent keeps its block; the next agent gets another.
-	again, _ := AgentEnv(st, update, s, "app", "agent-2")
+	again, _ := AgentEnv(t.Context(), st, update, s, "app", "agent-2")
 	if !slices.Contains(again, "GITSTEAD_PORT="+strconv.Itoa(port)) {
 		t.Errorf("the port changed:\n%s", strings.Join(again, "\n"))
 	}
-	_, err = AgentEnv(st, update, s, "app", "agent-1")
+	_, err = AgentEnv(t.Context(), st, update, s, "app", "agent-1")
 	if err != nil {
 		t.Fatal(err)
 	}

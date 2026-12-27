@@ -61,7 +61,7 @@ func (c *InstallAgentCmd) Run(ctx *Context) error {
 		err = ctx.finish(scheduleList(st), listSchedules(st))
 		return err
 	case c.Uninstall:
-		doc, err := c.uninstall(cfg, st, host)
+		doc, err := c.uninstall(ctx, cfg, st, host)
 		err = ctx.finish(doc, err)
 		return err
 	}
@@ -154,7 +154,7 @@ func (c *InstallAgentCmd) install(ctx *Context, cfg *config.Config, st *state.St
 	}
 	printActions(fmt.Sprintf("Installed schedule %q (%s)", s.Name, s.Kind), actions)
 
-	err = st.Update(cfg.LockTimeout, func(st *state.State) error {
+	err = st.Update(ctx.GoCtx(), cfg.LockTimeout, func(st *state.State) error {
 		st.Schedules[s.Name] = recordOf(s, time.Now())
 		return nil
 	})
@@ -254,7 +254,7 @@ func (c *InstallAgentCmd) afterInstall(s scheduler.Schedule, host scheduler.Host
 	return nil
 }
 
-func (c *InstallAgentCmd) uninstall(cfg *config.Config, st *state.State, host scheduler.Host) (scheduleJSON, error) {
+func (c *InstallAgentCmd) uninstall(ctx *Context, cfg *config.Config, st *state.State, host scheduler.Host) (scheduleJSON, error) {
 	s := scheduler.Schedule{Name: c.Name, Kind: scheduler.Kind(c.Kind), Daemon: c.Daemon}
 	rec := st.Schedules[c.Name]
 	if rec != nil {
@@ -290,7 +290,7 @@ func (c *InstallAgentCmd) uninstall(cfg *config.Config, st *state.State, host sc
 		return doc, err
 	}
 	printActions(fmt.Sprintf("Removed schedule %q (%s)", s.Name, s.Kind), actions)
-	err = st.Update(cfg.LockTimeout, func(st *state.State) error {
+	err = st.Update(ctx.GoCtx(), cfg.LockTimeout, func(st *state.State) error {
 		delete(st.Schedules, c.Name)
 		return nil
 	})

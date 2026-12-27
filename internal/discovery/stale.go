@@ -1,6 +1,7 @@
 package discovery
 
 import (
+	"context"
 	"maps"
 	"slices"
 	"time"
@@ -79,7 +80,7 @@ type Cleanup struct {
 	// Remove deletes or archives a repo's clone, as the policy says.
 	Remove RemoveFunc
 	// Update runs a change to the state under the state lock and saves it.
-	Update func(change func(*state.State) error) error
+	Update func(ctx context.Context, change func(*state.State) error) error
 	Now    func() time.Time
 }
 
@@ -97,10 +98,10 @@ func (c Cleanup) Preview(st *state.State, discovered map[string]bool, scope Stal
 // Run marks stale and cleans up. Files are deleted outside the state lock,
 // so a slow archive holds up no other command; a repo that changed meanwhile
 // (moved, found again) is left tracked.
-func (c Cleanup) Run(st *state.State, discovered map[string]bool, scope StaleScope) (CleanupResult, error) {
+func (c Cleanup) Run(ctx context.Context, st *state.State, discovered map[string]bool, scope StaleScope) (CleanupResult, error) {
 	var res CleanupResult
 	var due []staleRepo
-	err := c.Update(func(st *state.State) error {
+	err := c.Update(ctx, func(st *state.State) error {
 		res.NewlyStale, due = c.mark(st, discovered, scope)
 		res.Reapable = len(due)
 		// A repo workspace copies are made from stays until they are gone.
@@ -140,7 +141,7 @@ func (c Cleanup) Run(st *state.State, discovered map[string]bool, scope StaleSco
 	if len(removed) == 0 {
 		return res, nil
 	}
-	err = c.Update(func(st *state.State) error {
+	err = c.Update(ctx, func(st *state.State) error {
 		st.Archives = append(st.Archives, archives...)
 		for _, d := range due {
 			repo := st.Repos[d.key]

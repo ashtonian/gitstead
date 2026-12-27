@@ -286,7 +286,7 @@ func offsiteWanted(cfg *config.Config) bool {
 // ensureMachine returns this machine's name in offsite refs, choosing it the
 // first time: the host name, plus a random suffix so two machines that share
 // a host name never share refs.
-func ensureMachine(cfg *config.Config, st *state.State) (string, error) {
+func ensureMachine(ctx context.Context, cfg *config.Config, st *state.State) (string, error) {
 	if st.Machine != "" {
 		return st.Machine, nil
 	}
@@ -297,7 +297,7 @@ func ensureMachine(cfg *config.Config, st *state.State) (string, error) {
 		return "", err
 	}
 	name := machineSlug(host) + "-" + hex.EncodeToString(suffix)
-	err = st.Update(cfg.LockTimeout, func(st *state.State) error {
+	err = st.Update(ctx, cfg.LockTimeout, func(st *state.State) error {
 		if st.Machine == "" {
 			st.Machine = name
 		}
@@ -437,7 +437,7 @@ func (c *RemoteSyncCmd) Run(ctx *Context) error {
 		err = listOffsite(ctx, cfg, st, pass)
 		return err
 	}
-	machine, err := ensureMachine(cfg, st)
+	machine, err := ensureMachine(ctx.GoCtx(), cfg, st)
 	if err != nil {
 		return err
 	}
@@ -483,7 +483,7 @@ func (c *RemoteSyncCmd) Run(ctx *Context) error {
 
 	outcomes := runCopies(ctx.GoCtx(), ctx.Logger(), jobs, cfg.Concurrency)
 	if !c.DryRun {
-		err = st.Update(cfg.LockTimeout, func(st *state.State) error {
+		err = st.Update(ctx.GoCtx(), cfg.LockTimeout, func(st *state.State) error {
 			recordCopies(st, outcomes)
 			return nil
 		})

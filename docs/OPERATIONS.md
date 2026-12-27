@@ -41,8 +41,9 @@ Then:
   passphrase needs an agent the schedule can reach; give the account an
   `ssh_key` without one, or see [Installing a schedule](SCHEDULING.md#installing-a-schedule).
 - **A command exits 75.** Another gitstead command holds the state or a repo
-  (deleting, moving, or making a workspace copy of it) past `lock_timeout`.
-  Run it again; `doctor` names a stuck state-lock holder, and `lsof
+  (deleting, moving, or making a workspace copy of it) past `lock_timeout`, or
+  the shared manifest for 30 seconds. The message names the lock file. Run it
+  again; `doctor` names a stuck state-lock holder, and `lsof
   <repo>/.git/gitstead.lock` a repo lock's.
 - **A repo is kept instead of deleted.** The message says why: git is busy in
   it (a leftover `index.lock` from a crashed command: delete it once no git
@@ -128,7 +129,8 @@ on (the default), and `cleanup.policy: ignore` judges nothing. A stale repo is n
 local work is still backed up.
 An interrupted run is safe to repeat (see
 [Config changes](RECONCILIATION.md#config-changes-plan-and-apply)). SIGINT/SIGTERM cancels
-in-flight git and API operations cleanly.
+in-flight git and API operations cleanly, and within a second ends a wait for a
+file another gitstead run has locked.
 
 ## Security
 

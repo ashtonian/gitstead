@@ -1,6 +1,7 @@
 package cmd
 
 import (
+	"context"
 	"fmt"
 	"maps"
 	"os"
@@ -179,7 +180,7 @@ func keepBinding(ctx *Context, cfg *config.Config, key string, mr config.ManualR
 		return err
 	}
 	if cfg.Manifest != "" {
-		err := config.UpdateManifest(cfg.Manifest, func(m *config.Manifest) error {
+		err := config.UpdateManifest(ctx.GoCtx(), cfg.Manifest, func(m *config.Manifest) error {
 			m.Upsert(mr)
 			return nil
 		})
@@ -204,7 +205,7 @@ func keepBinding(ctx *Context, cfg *config.Config, key string, mr config.ManualR
 
 // recordInManifest adds the repos with keys, tracked by hand, to the shared
 // manifest when config names one.
-func recordInManifest(cfg *config.Config, st *state.State, keys ...string) error {
+func recordInManifest(ctx context.Context, cfg *config.Config, st *state.State, keys ...string) error {
 	if cfg.Manifest == "" {
 		return nil
 	}
@@ -222,7 +223,7 @@ func recordInManifest(cfg *config.Config, st *state.State, keys ...string) error
 	if len(entries) == 0 {
 		return nil
 	}
-	err := config.UpdateManifest(cfg.Manifest, func(m *config.Manifest) error {
+	err := config.UpdateManifest(ctx, cfg.Manifest, func(m *config.Manifest) error {
 		for _, e := range entries {
 			m.Upsert(e)
 		}
@@ -237,11 +238,11 @@ func recordInManifest(cfg *config.Config, st *state.State, keys ...string) error
 
 // dropFromManifest removes the repos with keys from the shared manifest when
 // config names one.
-func dropFromManifest(cfg *config.Config, keys ...string) error {
+func dropFromManifest(ctx context.Context, cfg *config.Config, keys ...string) error {
 	if cfg.Manifest == "" || len(keys) == 0 {
 		return nil
 	}
-	err := config.UpdateManifest(cfg.Manifest, func(m *config.Manifest) error {
+	err := config.UpdateManifest(ctx, cfg.Manifest, func(m *config.Manifest) error {
 		for _, key := range keys {
 			m.Remove(key)
 		}
@@ -305,7 +306,7 @@ func (c *ManifestSaveCmd) Run(ctx *Context) error {
 		_, err = os.Stdout.Write(out)
 		return err
 	}
-	err = recordInManifest(cfg, st, keys...)
+	err = recordInManifest(ctx.GoCtx(), cfg, st, keys...)
 	if err != nil {
 		return err
 	}

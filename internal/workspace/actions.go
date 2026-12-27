@@ -162,7 +162,7 @@ func createCopy(spec *Spec, r Replica, c Copy, replaces string) reconcile.RunFun
 		// Hooks run once the copy is recorded: they are told the agent's
 		// ports, which its replica's record keeps.
 		out.After = func(hookCtx context.Context) (string, error) {
-			vars, hookErr := AgentEnv(env.State, env.Update, spec.Settings, spec.Name, r.Agent)
+			vars, hookErr := AgentEnv(hookCtx, env.State, env.Update, spec.Settings, spec.Name, r.Agent)
 			if hookErr == nil {
 				toRun := PostCreateHook(spec.Name, r.Agent, c, vars)
 				hookErr = env.Hooks.Run(hookCtx, toRun)

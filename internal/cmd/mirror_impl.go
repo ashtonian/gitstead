@@ -48,7 +48,7 @@ func (c *MirrorCmd) Run(ctx *Context) error {
 		return err
 	}
 	outcomes := runMirrors(ctx.GoCtx(), jobs, cfg.Concurrency)
-	err = recordMirrors(cfg, st, outcomes)
+	err = recordMirrors(ctx.GoCtx(), cfg, st, outcomes)
 	if err != nil {
 		return err
 	}
@@ -154,11 +154,11 @@ func runMirror(ctx context.Context, job mirrorJob) mirrorOutcome {
 }
 
 // recordMirrors saves what the mirror runs did.
-func recordMirrors(cfg *config.Config, st *state.State, outcomes []mirrorOutcome) error {
+func recordMirrors(ctx context.Context, cfg *config.Config, st *state.State, outcomes []mirrorOutcome) error {
 	if len(outcomes) == 0 {
 		return nil
 	}
-	err := st.Update(cfg.LockTimeout, func(st *state.State) error {
+	err := st.Update(ctx, cfg.LockTimeout, func(st *state.State) error {
 		for _, o := range outcomes {
 			repo := st.Repos[o.job.key]
 			if repo == nil {

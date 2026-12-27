@@ -100,7 +100,7 @@ func TestSyncMuxyProjects(t *testing.T) {
 
 	// A command creates app.
 	ctx := command()
-	err = ctx.st.Update(time.Second, func(st *state.State) error {
+	err = ctx.st.Update(t.Context(), time.Second, func(st *state.State) error {
 		st.Workspaces = map[string]*state.WorkspaceState{"app": {Name: "app", Dir: appDir}}
 		return nil
 	})
@@ -133,7 +133,7 @@ func TestSyncMuxyProjects(t *testing.T) {
 
 	// A command removes app.
 	ctx = command()
-	err = ctx.st.Update(time.Second, func(st *state.State) error {
+	err = ctx.st.Update(t.Context(), time.Second, func(st *state.State) error {
 		delete(st.Workspaces, "app")
 		return nil
 	})

@@ -381,7 +381,7 @@ func openPlan(ctx *Context, cfg *config.Config, st *state.State, plan launch.Pla
 	}
 	// A tmux attach replaces this process, so record before opening.
 	record := func() error {
-		err := st.Update(cfg.LockTimeout, func(st *state.State) error {
+		err := st.Update(ctx.GoCtx(), cfg.LockTimeout, func(st *state.State) error {
 			fs := &state.FleetState{Name: plan.Fleet, Launcher: l.Name(), Opened: time.Now()}
 			old := st.Fleets[plan.Fleet]
 			switch {
