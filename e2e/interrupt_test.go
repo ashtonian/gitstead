@@ -17,7 +17,8 @@ import (
 const endsWithin = 30 * time.Second
 
 // TestE2E_Interrupt: a command waiting for the state lock another run holds
-// ends soon after a Ctrl-C, saying what it waited for.
+// ends soon after a Ctrl-C, saying what it waited for, and at once on a second
+// one, which kills it whatever it is doing.
 func TestE2E_Interrupt(t *testing.T) {
 	env, src, _ := adoptedApp(t, "10m")
 	lock, err := os.OpenFile(env.stateFile+".lock", os.O_CREATE|os.O_RDWR, 0o600)
@@ -78,6 +79,27 @@ func TestE2E_Interrupt(t *testing.T) {
 		printed := output.String()
 		if !strings.Contains(printed, "interrupted waiting for "+env.stateFile+".lock") {
 			t.Errorf("the error doesn't name the lock it waited for:\n%s", printed)
+		}
+	})
+
+	t.Run("twice", func(t *testing.T) {
+		cmd, output, done := waitingBackup(t, "two")
+		again := time.NewTicker(50 * time.Millisecond)
+		defer again.Stop()
+		late := time.After(endsWithin)
+		for {
+			select {
+			case err := <-done:
+				status, ok := cmd.ProcessState.Sys().(syscall.WaitStatus)
+				if !ok || !status.Signaled() || status.Signal() != syscall.SIGINT {
+					t.Errorf("backup ended with %v, want the second interrupt to kill it:\n%s", err, output)
+				}
+				return
+			case <-again.C:
+				_ = cmd.Process.Signal(syscall.SIGINT)
+			case <-late:
+				t.Fatalf("still running after %s of interrupts", endsWithin)
+			}
 		}
 	})
 }

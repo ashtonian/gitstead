@@ -130,7 +130,7 @@ local work is still backed up.
 An interrupted run is safe to repeat (see
 [Config changes](RECONCILIATION.md#config-changes-plan-and-apply)). SIGINT/SIGTERM cancels
 in-flight git and API operations cleanly, and within a second ends a wait for a
-file another gitstead run has locked.
+file another gitstead run has locked. A second one ends the run at once.
 
 ## Security
 
