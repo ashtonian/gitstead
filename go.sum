@@ -22,8 +22,8 @@ github.com/ashtonian/pkg/config v0.3.0 h1:AivIczgE1H9AbjTbrQySCBMDwZJ5JvAXXjEGU2
 github.com/ashtonian/pkg/config v0.3.0/go.mod h1:ldVrZbCLx1AjfVeYr0p3yNPfKUZ45i3d/qq8iXpJmTg=
 github.com/ashtonian/pkg/config/kongprovider v0.1.0 h1:llraRGqGY54QYTtkcNCv+jakeK1qw/z+iVPjwY5HESc=
 github.com/ashtonian/pkg/config/kongprovider v0.1.0/go.mod h1:kiscTOk0Nqw9Sp57nhnlRFSeHD+cg2lR3qWT6SLARzs=
-github.com/ashtonian/pkg/state v0.4.0 h1:RtrBaJYf0GeoarSnkR7fIsibSEDvTE8bsKg1d+vSRzE=
-github.com/ashtonian/pkg/state v0.4.0/go.mod h1:HwbdlmkqHSabk0UkW42i8Lk18dSVuFWVRNuNV9TAZBQ=
+github.com/ashtonian/pkg/state v0.4.1 h1:ELkvgXZBC9TEqluJrtcP4+Los/9YDm0ZCQT2s7m/uUo=
+github.com/ashtonian/pkg/state v0.4.1/go.mod h1:HwbdlmkqHSabk0UkW42i8Lk18dSVuFWVRNuNV9TAZBQ=
 github.com/atotto/clipboard v0.1.4 h1:EH0zSVneZPSuFR11BlR9YppQTVDbh5+16AmcJi4g1z4=
 github.com/atotto/clipboard v0.1.4/go.mod h1:ZY9tmq7sm5xIbd9bOK4onWV4S6X0u6GY7Vn0Yu86PYI=
 github.com/aymanbagabas/go-udiff v0.4.1 h1:OEIrQ8maEeDBXQDoGCbbTTXYJMYRCRO1fnodZ12Gv5o=

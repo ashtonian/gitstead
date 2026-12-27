@@ -12,7 +12,7 @@ require (
 	github.com/alecthomas/kong v1.16.1
 	github.com/ashtonian/pkg/config v0.3.0
 	github.com/ashtonian/pkg/config/kongprovider v0.1.0
-	github.com/ashtonian/pkg/state v0.4.0
+	github.com/ashtonian/pkg/state v0.4.1
 	github.com/go-playground/validator/v10 v10.30.5
 	github.com/google/go-github/v88 v88.0.0
 	github.com/knadh/koanf/parsers/yaml v1.1.1
