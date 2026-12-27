@@ -29,7 +29,8 @@ func (c *ManifestExportCmd) Run(ctx *Context) error {
 
 	var m config.Manifest
 	for _, key := range keys {
-		if e, ok := manifestEntry(cfg, key, st.Repos[key], st.Repos[key].Tags); ok {
+		e, ok := manifestEntry(cfg, key, st.Repos[key], st.Repos[key].Tags)
+		if ok {
 			m.Repos = append(m.Repos, e)
 		}
 	}
@@ -43,19 +44,22 @@ func (c *ManifestExportCmd) Run(ctx *Context) error {
 	}
 	if c.Out == "" {
 		if ctx.JSON {
-			return ctx.Emit(m)
+			err = ctx.Emit(m)
+			return err
 		}
 		_, err = os.Stdout.Write(out)
 		return err
 	}
-	if err := os.WriteFile(config.ExpandHome(c.Out), out, 0o600); err != nil {
+	err = os.WriteFile(config.ExpandHome(c.Out), out, 0o600)
+	if err != nil {
 		return err
 	}
 	if !ctx.Quiet {
 		fmt.Printf("Exported %d repos to %s\n", len(m.Repos), c.Out)
 	}
 	if ctx.JSON {
-		return ctx.Emit(map[string]any{"path": config.ExpandHome(c.Out), "repos": len(m.Repos)})
+		err = ctx.Emit(map[string]any{"path": config.ExpandHome(c.Out), "repos": len(m.Repos)})
+		return err
 	}
 	return nil
 }
@@ -67,11 +71,14 @@ func (c *ManifestImportCmd) Run(ctx *Context) error {
 	}
 	data, err := os.ReadFile(config.ExpandHome(c.File))
 	if err != nil {
-		return fmt.Errorf("reading manifest: %w", err)
+		err = fmt.Errorf("reading manifest: %w", err)
+		return err
 	}
 	var m config.Manifest
-	if err := yaml.Unmarshal(data, &m); err != nil {
-		return fmt.Errorf("parsing manifest: %w", err)
+	err = yaml.Unmarshal(data, &m)
+	if err != nil {
+		err = fmt.Errorf("parsing manifest: %w", err)
+		return err
 	}
 
 	// Importing locks the state per change, so this reads it unlocked.
@@ -83,7 +90,8 @@ func (c *ManifestImportCmd) Run(ctx *Context) error {
 	added, skipped := 0, 0
 	var errs []error
 	for _, mr := range m.Repos {
-		if err := repourl.CheckNoCredentials(mr.URL); err != nil {
+		err = repourl.CheckNoCredentials(mr.URL)
+		if err != nil {
 			errs = append(errs, err)
 			continue
 		}
@@ -98,14 +106,16 @@ func (c *ManifestImportCmd) Run(ctx *Context) error {
 				id.URL = id.HTTPSURL()
 			}
 		}
-		if _, exists := st.Repos[id.Key()]; exists {
+		_, exists := st.Repos[id.Key()]
+		if exists {
 			skipped++
 			continue
 		}
 		dest := cfg.ManualPath(id.Key(), mr.Path)
 		if mr.Path == "" {
 			var derr error
-			if dest, derr = reconcile.TemplatePath(cfg, id.Key(), id.Host, id.Owner, id.Name, id.FullName); derr != nil {
+			dest, derr = reconcile.TemplatePath(cfg, id.Key(), id.Host, id.Owner, id.Name, id.FullName)
+			if derr != nil {
 				errs = append(errs, derr)
 				continue
 			}
@@ -114,16 +124,19 @@ func (c *ManifestImportCmd) Run(ctx *Context) error {
 		// made, so the clone gets that account's identity and key, and
 		// keeps them on every later run.
 		if (mr.Account != "" || mr.SSHKey != "") && !c.DryRun {
-			if err := keepBinding(ctx, cfg, id.Key(), mr); err != nil {
+			err = keepBinding(ctx, cfg, id.Key(), mr)
+			if err != nil {
 				errs = append(errs, fmt.Errorf("%s: %w", mr.Ref(), err))
 				continue
 			}
-			if cfg, err = ctx.ReloadConfig(); err != nil {
+			cfg, err = ctx.ReloadConfig()
+			if err != nil {
 				return err
 			}
 		}
 		d := reconcile.HandAdded(cfg, id, dest, mr.Tags)
-		if err := addByHand(ctx, cfg, st, d, c.DryRun); err != nil {
+		err = addByHand(ctx, cfg, st, d, c.DryRun)
+		if err != nil {
 			errs = append(errs, err)
 			continue
 		}
@@ -136,7 +149,8 @@ func (c *ManifestImportCmd) Run(ctx *Context) error {
 		fmt.Fprintf(os.Stderr, "  %v\n", err)
 		ctx.noteError(c.File, err)
 	}
-	return ctx.finishChanges(outcome(len(errs), added+len(errs), "manifest entries could not be imported"))
+	err = ctx.finishChanges(outcome(len(errs), added+len(errs), "manifest entries could not be imported"))
+	return err
 }
 
 // manifestEntry is repo key's manifest entry: its URL, tags, its path when
@@ -149,7 +163,8 @@ func manifestEntry(cfg *config.Config, key string, r *state.RepoState, tags []st
 	templated, _ := reconcile.TemplatePath(cfg, key, r.Host, r.Owner, r.Name, r.FullName)
 	base := config.ExpandHome(cfg.ResolveForRepo(key).BaseDir)
 	e := config.ManualRepo{URL: r.CloneURL, Tags: tags, Path: config.PortablePath(r.LocalPath, templated, base)}
-	if listed, ok := cfg.RepoEntry(key); ok {
+	listed, ok := cfg.RepoEntry(key)
+	if ok {
 		e.Account, e.SSHKey = listed.Account, listed.SSHKey
 	}
 	return e, true
@@ -160,23 +175,28 @@ func manifestEntry(cfg *config.Config, key string, r *state.RepoState, tags []st
 // else config's repos:.
 func keepBinding(ctx *Context, cfg *config.Config, key string, mr config.ManualRepo) error {
 	if mr.Account != "" && cfg.FindAccount(mr.Account) == nil {
-		return fmt.Errorf("names unknown account %q", mr.Account)
+		err := fmt.Errorf("names unknown account %q", mr.Account)
+		return err
 	}
 	if cfg.Manifest != "" {
-		return config.UpdateManifest(cfg.Manifest, func(m *config.Manifest) error {
+		err := config.UpdateManifest(cfg.Manifest, func(m *config.Manifest) error {
 			m.Upsert(mr)
 			return nil
 		})
+		return err
 	}
 	doc, err := config.OpenDocument(ctx.ConfigPath())
 	if err != nil {
 		return err
 	}
-	if err := doc.UpsertRepo(mr); err != nil {
+	err = doc.UpsertRepo(mr)
+	if err != nil {
 		return err
 	}
-	if err := doc.Save(ctx.GoCtx()); err != nil {
-		return fmt.Errorf("its account or key must be kept in config, but adding it to %s's repos: failed (%w); add the entry there yourself, or point manifest: at a file to keep it in", ctx.ConfigPath(), err)
+	err = doc.Save(ctx.GoCtx())
+	if err != nil {
+		err = fmt.Errorf("its account or key must be kept in config, but adding it to %s's repos: failed (%w); add the entry there yourself, or point manifest: at a file to keep it in", ctx.ConfigPath(), err)
+		return err
 	}
 	fmt.Printf("  Added %s to %s's repos:, for its account or key\n", key, ctx.ConfigPath())
 	return nil
@@ -194,7 +214,8 @@ func recordInManifest(cfg *config.Config, st *state.State, keys ...string) error
 		if r == nil || !r.ManuallyAdded {
 			continue
 		}
-		if e, ok := manifestEntry(cfg, key, r, r.UserTags); ok {
+		e, ok := manifestEntry(cfg, key, r, r.UserTags)
+		if ok {
 			entries = append(entries, e)
 		}
 	}
@@ -208,7 +229,8 @@ func recordInManifest(cfg *config.Config, st *state.State, keys ...string) error
 		return nil
 	})
 	if err != nil {
-		return fmt.Errorf("tracked, but not saved in the manifest %s: %w", cfg.Manifest, err)
+		err = fmt.Errorf("tracked, but not saved in the manifest %s: %w", cfg.Manifest, err)
+		return err
 	}
 	return nil
 }
@@ -226,7 +248,8 @@ func dropFromManifest(cfg *config.Config, keys ...string) error {
 		return nil
 	})
 	if err != nil {
-		return fmt.Errorf("removed, but still in the manifest %s: %w", cfg.Manifest, err)
+		err = fmt.Errorf("removed, but still in the manifest %s: %w", cfg.Manifest, err)
+		return err
 	}
 	return nil
 }
@@ -251,7 +274,8 @@ func (c *ManifestSaveCmd) Run(ctx *Context) error {
 		if !r.ManuallyAdded || listed.Has(key) {
 			continue
 		}
-		if e, ok := manifestEntry(cfg, key, r, r.UserTags); ok {
+		e, ok := manifestEntry(cfg, key, r, r.UserTags)
+		if ok {
 			keys, entries = append(keys, key), append(entries, e)
 		}
 	}
@@ -263,11 +287,13 @@ func (c *ManifestSaveCmd) Run(ctx *Context) error {
 	if len(entries) == 0 {
 		fmt.Println("Every repo tracked by hand is already in config or the manifest.")
 		doc.Repos = []config.ManualRepo{}
-		return ctx.finish(doc, nil)
+		err = ctx.finish(doc, nil)
+		return err
 	}
 	if cfg.Manifest == "" || c.DryRun {
 		if ctx.JSON {
-			return ctx.Emit(doc)
+			err = ctx.Emit(doc)
+			return err
 		}
 		if cfg.Manifest == "" {
 			fmt.Fprintln(os.Stderr, "No manifest: in config; these repos: entries make other machines track them too:")
@@ -279,10 +305,12 @@ func (c *ManifestSaveCmd) Run(ctx *Context) error {
 		_, err = os.Stdout.Write(out)
 		return err
 	}
-	if err := recordInManifest(cfg, st, keys...); err != nil {
+	err = recordInManifest(cfg, st, keys...)
+	if err != nil {
 		return err
 	}
 	fmt.Printf("Saved %d repos in %s\n", len(entries), tildify(cfg.Manifest))
 	doc.Saved = true
-	return ctx.finish(doc, nil)
+	err = ctx.finish(doc, nil)
+	return err
 }

@@ -48,7 +48,8 @@ type Event struct {
 // meanwhile. Returns an error, but callers generally ignore it so logging
 // can't break a command.
 func Append(path string, ev Event) error {
-	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+	err := os.MkdirAll(filepath.Dir(path), 0o755)
+	if err != nil {
 		return err
 	}
 	unlock, err := lock(path+".lock", lockWait)
@@ -86,7 +87,8 @@ func trim(path string, keep int) {
 	lines := strings.Split(strings.TrimRight(string(data), "\n"), "\n")
 	start, size := max(len(lines)-keep, 0), 0
 	for i := len(lines) - 1; i >= start; i-- {
-		if size += len(lines[i]) + 1; size > maxBytes/2 {
+		size += len(lines[i]) + 1
+		if size > maxBytes/2 {
 			start = i + 1
 			break
 		}
@@ -111,7 +113,8 @@ func lock(path string, wait time.Duration) (unlock func(), err error) {
 		}
 		if !errors.Is(err, syscall.EWOULDBLOCK) || time.Now().After(deadline) {
 			f.Close()
-			return nil, fmt.Errorf("locking %s: %w", path, err)
+			err = fmt.Errorf("locking %s: %w", path, err)
+			return nil, err
 		}
 		time.Sleep(10 * time.Millisecond)
 	}

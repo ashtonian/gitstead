@@ -41,9 +41,17 @@ type StaleScope struct {
 // cannot judge work repos, and a rule that failed or came back incomplete
 // judges nothing.
 func StaleScopeOf(results []DiscoverResult, ruleFilter, tagFilter string) StaleScope {
-	complete := func(r DiscoverResult) bool { return r.Err == nil && len(r.Incomplete) == 0 }
-	if ruleFilter == "" && tagFilter == "" && !slices.ContainsFunc(results, func(r DiscoverResult) bool { return !complete(r) }) {
-		return StaleScope{all: true}
+	complete := func(r DiscoverResult) bool {
+		whole := r.Err == nil && len(r.Incomplete) == 0
+		return whole
+	}
+	partial := slices.ContainsFunc(results, func(r DiscoverResult) bool {
+		missing := !complete(r)
+		return missing
+	})
+	if ruleFilter == "" && tagFilter == "" && !partial {
+		everything := StaleScope{all: true}
+		return everything
 	}
 	rules := make(map[string]bool, len(results))
 	for _, r := range results {
@@ -51,12 +59,14 @@ func StaleScopeOf(results []DiscoverResult, ruleFilter, tagFilter string) StaleS
 			rules[r.Rule] = true
 		}
 	}
-	return StaleScope{rules: rules}
+	scope := StaleScope{rules: rules}
+	return scope
 }
 
 // Covers reports whether the pass may mark repo stale.
 func (s StaleScope) Covers(repo *state.RepoState) bool {
-	return s.all || s.rules[repo.DiscoveredBy]
+	covered := s.all || s.rules[repo.DiscoveredBy]
+	return covered
 }
 
 // Cleanup judges tracked repos against what a discovery pass found: repos in
@@ -95,7 +105,8 @@ func (c Cleanup) Run(st *state.State, discovered map[string]bool, scope StaleSco
 		res.Reapable = len(due)
 		// A repo workspace copies are made from stays until they are gone.
 		due = slices.DeleteFunc(due, func(d staleRepo) bool {
-			if err := st.CheckRemovable(d.key); err != nil {
+			err := st.CheckRemovable(d.key)
+			if err != nil {
 				res.keep(d.key, err)
 				return true
 			}
