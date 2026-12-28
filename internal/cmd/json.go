@@ -9,6 +9,7 @@ import (
 	"io"
 
 	"github.com/ashtonian/gitstead/internal/converge"
+	"github.com/ashtonian/gitstead/internal/copies"
 	"github.com/ashtonian/gitstead/internal/gitops"
 	"github.com/ashtonian/gitstead/internal/human"
 	"github.com/ashtonian/gitstead/internal/plan"
@@ -110,43 +111,62 @@ type copyJSON struct {
 	MaintainError   string   `json:"maintain_error,omitempty"`
 }
 
-func copiesJSON(outcomes []copyOutcome) []copyJSON {
+func copiesJSON(outcomes []copies.Outcome) []copyJSON {
 	out := make([]copyJSON, 0, len(outcomes))
 	for _, o := range outcomes {
 		c := copyJSON{
-			Repo: o.job.repoKey, Workspace: o.job.workspace, Agent: o.job.agent, Path: o.job.path,
-			OK: len(o.failed()) == 0, BackupError: human.ErrText(o.backupErr),
-			Fetched: o.fetched, FetchError: human.ErrText(o.fetchErr), OffsiteError: human.ErrText(o.offsiteErr),
-			Updated: o.updated, UpdateSkipped: o.updateSkipped, UpdateError: human.ErrText(o.updateErr),
-			TempPacks: o.upkeep.Removed, TempPackBytes: o.upkeep.Bytes, Maintained: o.upkeep.Maintained,
-			MaintainSkipped: o.upkeepSkipped, MaintainError: human.ErrText(o.upkeepErr),
+			Repo: o.Repo, Workspace: o.Workspace, Agent: o.Agent, Path: o.Path,
+			OK: len(o.Failures()) == 0, BackupError: human.ErrText(o.BackupErr),
+			Fetched: o.Fetched, FetchError: human.ErrText(o.FetchErr), OffsiteError: human.ErrText(o.OffsiteErr),
+			Updated: o.Updated, UpdateSkipped: o.UpdateSkipped, UpdateError: human.ErrText(o.UpdateErr),
+			TempPacks: o.Upkeep.Removed, TempPackBytes: o.Upkeep.Bytes, Maintained: o.Upkeep.Maintained,
+			MaintainSkipped: o.UpkeepSkipped, MaintainError: human.ErrText(o.UpkeepErr),
 		}
-		if o.backup != nil {
-			c.Backup, c.BackupID = o.backup.Outcome.String(), o.backup.ID
-			for path, sub := range o.backup.Submodules {
+		if o.Backup != nil {
+			c.Backup, c.BackupID = o.Backup.Outcome.String(), o.Backup.ID
+			for path, sub := range o.Backup.Submodules {
 				if c.Submodules == nil {
 					c.Submodules = map[string]string{}
 				}
 				c.Submodules[path] = sub.ID
 			}
-			for _, s := range o.backup.Skipped {
+			for _, s := range o.Backup.Skipped {
 				c.LeftOut = append(c.LeftOut, s.Path)
 			}
 		}
-		if o.offsite != nil || len(o.offsitePlan.Push) > 0 {
-			c.Offsite = append([]string{}, o.offsitePlan.Push...)
+		if o.Offsite != nil || len(o.OffsitePlan.Push) > 0 {
+			c.Offsite = append([]string{}, o.OffsitePlan.Push...)
 		}
-		for path, sub := range o.offsiteSubs {
-			if len(sub.plan.Push) > 0 {
+		for path, sub := range o.OffsiteSubs {
+			if len(sub.Plan.Push) > 0 {
 				if c.OffsiteSubmodules == nil {
 					c.OffsiteSubmodules = map[string][]string{}
 				}
-				c.OffsiteSubmodules[path] = sub.plan.Push
+				c.OffsiteSubmodules[path] = sub.Plan.Push
 			}
 		}
 		out = append(out, c)
 	}
 	return out
+}
+
+// remoteRefsJSON are the offsite refs on a working copy's backup remote, and
+// on each of its submodules'.
+type remoteRefsJSON struct {
+	Remote     string                    `json:"remote"`
+	Refs       []string                  `json:"refs,omitempty"`
+	Submodules map[string]remoteRefsJSON `json:"submodules,omitempty"`
+}
+
+func offsiteRefsJSON(refs copies.OffsiteRefs) remoteRefsJSON {
+	doc := remoteRefsJSON{Remote: refs.Remote, Refs: refs.Refs}
+	for path, sub := range refs.Submodules {
+		if doc.Submodules == nil {
+			doc.Submodules = map[string]remoteRefsJSON{}
+		}
+		doc.Submodules[path] = offsiteRefsJSON(sub)
+	}
+	return doc
 }
 
 // mirrorJSON is what a run did to one repo's mirror.
@@ -201,6 +221,12 @@ type restoreJSON struct {
 	Into    string     `json:"into,omitempty"`
 	Applied bool       `json:"applied,omitempty"`
 	Error   string     `json:"error,omitempty"`
+}
+
+// restoredJSON is the document of a restore that had a backup to restore.
+func restoredJSON(r copies.Restored) restoreJSON {
+	doc := restoreJSON{Target: r.Name, Path: r.Path, Backup: backupInfoJSON(*r.Backup), Into: r.Into, Applied: r.Applied, Error: human.ErrText(r.Err)}
+	return doc
 }
 
 // retiredJSON is what retiring copies did: the copies removed, those kept

@@ -7,6 +7,7 @@ import (
 	"io"
 	"strings"
 
+	"github.com/ashtonian/gitstead/internal/copies"
 	"github.com/ashtonian/gitstead/internal/forge"
 	"github.com/ashtonian/gitstead/internal/gitops"
 	"github.com/ashtonian/gitstead/internal/human"
@@ -208,8 +209,7 @@ func lackedCommits(ctx context.Context, spec *workspace.Spec, l workspace.Locate
 		return found
 	}
 	if !has() {
-		fetch := fetchPushed(spec)
-		err := fetch(ctx, l.Path, l.SSHKey)
+		err := copies.FetchPushedAt(ctx, spec, l.Path, l.SSHKey)
 		if err != nil {
 			err = fmt.Errorf("fetching the commit of %s: %w", r.URL, err)
 			return nil, err

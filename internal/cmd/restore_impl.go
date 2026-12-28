@@ -4,15 +4,10 @@ import (
 	"context"
 	"fmt"
 	"io"
-	"sort"
-	"strings"
 
-	"github.com/ashtonian/gitstead/internal/config"
+	"github.com/ashtonian/gitstead/internal/copies"
 	"github.com/ashtonian/gitstead/internal/gitops"
-	"github.com/ashtonian/gitstead/internal/human"
-	"github.com/ashtonian/gitstead/internal/repourl"
 	"github.com/ashtonian/gitstead/internal/shellutil"
-	"github.com/ashtonian/gitstead/internal/state"
 )
 
 // printRestoreSteps prints the commands that restore backup b by hand onto the
@@ -24,53 +19,23 @@ func printRestoreSteps(out io.Writer, localPath, label string, b gitops.BackupIn
 		fmt.Fprintf(out, "  %s\n", cmd)
 	}
 	if b.Meta != nil && len(b.Meta.Skipped) > 0 {
-		fmt.Fprintf(out, "  (not in this backup: %s)\n", skippedSummary(b.Meta.Skipped))
+		fmt.Fprintf(out, "  (not in this backup: %s)\n", copies.SkippedSummary(b.Meta.Skipped))
 	}
 	fmt.Fprintln(out)
 }
 
-// restoreBackup restores b for the copy at localPath into a scratch directory,
-// onto the copy itself, or prints how to, and says which.
-func restoreBackup(ctx context.Context, out io.Writer, localPath, label string, b gitops.BackupInfo, into string, apply, force bool) (restoreJSON, error) {
-	doc := restoreJSON{Target: label, Path: localPath, Backup: backupInfoJSON(b)}
-	err := func() error {
-		switch {
-		case into != "":
-			into = config.ExpandHome(into)
-			err := gitops.RestoreBackupInto(ctx, localPath, b, into)
-			if err != nil {
-				err = fmt.Errorf("restoring backup %s of %s into %s: %w", b.ID, label, into, err)
-				return err
-			}
-			doc.Into = into
-			fmt.Fprintf(out, "Restored backup %s of %s into %s.\n", b.ID, label, into)
-		case apply:
-			if !force {
-				rs, err := gitops.GetStatus(ctx, localPath)
-				if err != nil {
-					err = fmt.Errorf("reading status of %s: %w", label, err)
-					return err
-				}
-				state := rs.StatusString()
-				if state == "dirty" || state == "conflict" {
-					err = fmt.Errorf("%s has uncommitted changes; commit or stash them, use --into, or pass --force", label)
-					return err
-				}
-			}
-			err := gitops.ApplyBackup(ctx, localPath, b)
-			if err != nil {
-				err = fmt.Errorf("applying backup %s onto %s: %w", b.ID, label, err)
-				return err
-			}
-			doc.Applied = true
-			fmt.Fprintf(out, "Applied backup %s onto %s.\n", b.ID, label)
-		default:
-			printRestoreSteps(out, localPath, label, b)
-		}
-		return nil
-	}()
-	doc.Error = human.ErrText(err)
-	return doc, err
+// printRestored prints what restoring a backup did, or the steps that restore
+// it by hand when that is all it was to do.
+func printRestored(out io.Writer, r copies.Restored) {
+	switch {
+	case r.Err != nil:
+	case r.Into != "":
+		fmt.Fprintf(out, "Restored backup %s of %s into %s.\n", r.Backup.ID, r.Name, r.Into)
+	case r.Applied:
+		fmt.Fprintf(out, "Applied backup %s onto %s.\n", r.Backup.ID, r.Name)
+	default:
+		printRestoreSteps(out, r.Path, r.Name, *r.Backup)
+	}
 }
 
 func (c *RestoreCmd) Run(ctx context.Context, rt *Runtime) error {
@@ -82,44 +47,12 @@ func (c *RestoreCmd) Run(ctx context.Context, rt *Runtime) error {
 	if err != nil {
 		return err
 	}
-
-	key, repo, err := resolveOneRepo(st, c.Repo)
+	opts := copies.RestoreOptions{Into: c.Into, Apply: c.Apply, Force: c.Force}
+	restored, err := rt.copies(ctx, cfg, st).Restore(ctx, c.Repo, c.ID, opts)
 	if err != nil {
 		return err
 	}
-	patchDir := cfg.ResolveForRepo(key).Backup.PatchDir
-	b, err := gitops.FindBackup(ctx, repo.LocalPath, patchDir, c.ID)
-	if err != nil {
-		return err
-	}
-	doc, err := restoreBackup(ctx, rt.Out, repo.LocalPath, key, b, c.Into, c.Apply, c.Force)
-	err = rt.finish(doc, err)
+	printRestored(rt.Out, restored)
+	err = rt.finish(restoredJSON(restored), restored.Err)
 	return err
-}
-
-// resolveOneRepo finds the single tracked repo matching ref (exact key or glob).
-func resolveOneRepo(st *state.State, ref string) (string, *state.RepoState, error) {
-	exact, tracked := st.Repos[ref]
-	if tracked {
-		return ref, exact, nil
-	}
-	var matches []string
-	for key := range st.Repos {
-		if repourl.MatchKey(ref, key) {
-			matches = append(matches, key)
-		}
-	}
-	switch len(matches) {
-	case 0:
-		err := fmt.Errorf("no tracked repo matches %q", ref)
-		return "", nil, err
-	case 1:
-		key := matches[0]
-		return key, st.Repos[key], nil
-	default:
-		sort.Strings(matches)
-		listed := strings.Join(matches, ", ")
-		err := fmt.Errorf("%q matches %d repos; be more specific: %s", ref, len(matches), listed)
-		return "", nil, err
-	}
 }

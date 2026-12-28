@@ -8,9 +8,9 @@ import (
 	"maps"
 	"slices"
 	"strings"
-	"time"
 
 	"github.com/ashtonian/gitstead/internal/config"
+	"github.com/ashtonian/gitstead/internal/copies"
 	"github.com/ashtonian/gitstead/internal/discovery"
 	"github.com/ashtonian/gitstead/internal/filelock"
 	"github.com/ashtonian/gitstead/internal/gitops"
@@ -35,7 +35,8 @@ func (c *SyncCmd) Run(ctx context.Context, rt *Runtime) error {
 	if err != nil {
 		return err
 	}
-	pass, err := reconcile.Selection{Repos: c.Repos, Tag: c.Tag, Set: c.Set}.Predicate(cfg)
+	sel := reconcile.Selection{Repos: c.Repos, Tag: c.Tag, Set: c.Set}
+	pass, err := sel.Predicate(cfg)
 	if err != nil {
 		return err
 	}
@@ -120,22 +121,15 @@ func (c *SyncCmd) Run(ctx context.Context, rt *Runtime) error {
 		}
 	}
 
-	machine := ""
-	if offsiteWanted(cfg) {
-		machine, err = ensureMachine(ctx, cfg, st)
-		if err != nil {
-			err = fmt.Errorf("naming this machine for offsite refs: %w", err)
-			return err
-		}
+	synced, err := rt.copies(ctx, cfg, st).Sync(ctx, copies.SyncOptions{
+		Selection: sel, Force: c.Force, NoBackup: c.NoBackup, NoFetch: c.NoFetch, NoMaintain: c.NoMaintain,
+	})
+	if err != nil {
+		return err
 	}
-	jobs, skippedRecent := c.jobs(cfg, st, pass, machine, rt.Logger(ctx))
-	// Repos first: workspace clones are refreshed from what their repo's
-	// clone just fetched.
-	repoJobs, copyJobs := splitJobs(jobs)
-	outcomes := runCopies(ctx, log, repoJobs, cfg.Concurrency)
-	outcomes = append(outcomes, runCopies(ctx, log, copyJobs, cfg.Concurrency)...)
+	outcomes, skippedRecent := synced.Outcomes, synced.SkippedRecent
 	err = st.Update(ctx, cfg.LockTimeout, func(st *state.State) error {
-		recordCopies(st, outcomes)
+		copies.Record(st, outcomes)
 		forgetFleets(cfg, st)
 		st.LastSync = rt.Now()
 		return nil
@@ -220,36 +214,28 @@ func (c *SyncCmd) Run(ctx context.Context, rt *Runtime) error {
 	fetched, skippedLocked, backedUp, updated, maintained := 0, 0, 0, 0, 0
 	var tempPackBytes int64
 	for _, o := range outcomes {
-		if o.job.backup != nil {
-			tried++
-		}
-		if o.job.maintain != nil {
-			tried++
-		}
-		if o.upkeep.Maintained {
+		tried += o.Attempted()
+		if o.Upkeep.Maintained {
 			maintained++
 		}
-		tempPackBytes += o.upkeep.Bytes
-		if o.fetched {
-			tried++
-		}
+		tempPackBytes += o.Upkeep.Bytes
 		switch {
-		case o.fetched && o.fetchErr == nil:
+		case o.Fetched && o.FetchErr == nil:
 			fetched++
-		case errors.Is(o.fetchErr, gitops.ErrLocked):
+		case errors.Is(o.FetchErr, gitops.ErrLocked):
 			skippedLocked++
 		}
-		if o.backup != nil && o.backup.Outcome == gitops.BackupSaved {
+		if o.Backup != nil && o.Backup.Outcome == gitops.BackupSaved {
 			backedUp++
 		}
-		if o.updated {
+		if o.Updated {
 			updated++
 		}
-		if o.updateSkipped != "" {
-			log.Info("not fast-forwarded", "repo", o.job.label, "reason", o.updateSkipped)
+		if o.UpdateSkipped != "" {
+			log.Info("not fast-forwarded", "repo", o.Name, "reason", o.UpdateSkipped)
 		}
-		for _, err := range o.failed() {
-			failures = append(failures, syncError{repo: o.job.label, err: err, tracked: o.job.repoKey})
+		for _, err := range o.Failures() {
+			failures = append(failures, syncError{repo: o.Name, err: err, tracked: o.Repo})
 		}
 	}
 
@@ -438,113 +424,6 @@ func hookLogNames(st *state.State) []string {
 		}
 	}
 	return names
-}
-
-// jobs lists the copies this run backs up, fetches and, under
-// remote_sync.enabled, takes offsite: selected repos, and the workspace
-// copies of selected repos (all of them when nothing is selected). Repos
-// fetched within min_fetch_interval are not fetched again; stale ones are
-// only backed up. Workspace clones are refreshed from their repo's clone
-// instead of fetched; worktrees share their repo's fetch. Their backups log
-// to log.
-func (c *SyncCmd) jobs(cfg *config.Config, st *state.State, pass func(string, *state.RepoState) bool, machine string, log *slog.Logger) (jobs []copyJob, skippedRecent int) {
-	for _, key := range slices.Sorted(maps.Keys(st.Repos)) {
-		repo := st.Repos[key]
-		if !pass(key, repo) || !repo.Cloned {
-			continue
-		}
-		// A stale repo's upstream is gone, so it isn't fetched or pushed;
-		// its local work is still backed up.
-		stale := repo.Status == "stale"
-		repoCfg := cfg.ResolveForRepo(key)
-		var backup *gitops.BackupConfig
-		if !c.NoBackup && repoCfg.Backup.Enabled {
-			b := backupConfigFor(repoCfg, log)
-			backup = &b
-		}
-		job := repoJob(cfg, key, repo, backup)
-		// sync.enabled: false keeps a repo tracked and backed up, never fetched.
-		if !c.NoFetch && repoCfg.Sync.Enabled && !stale {
-			fetchedRecently := !c.Force && !repo.LastFetch.IsZero() && time.Since(repo.LastFetch) < repoCfg.Sync.MinFetchInterval
-			if fetchedRecently {
-				skippedRecent++
-			} else {
-				job.fetch, job.update = true, repoCfg.Sync.Update == "ff-only-clean"
-			}
-		}
-		policy := cfg.RemoteSyncFor(key, repo.DiscoveredBy)
-		if policy.Enabled && machine != "" && !stale {
-			job.offsite = offsiteFor(cfg, policy, machine, identityOf(repo), job.sshKey, repo.OffsiteStatus)
-		}
-		job.maintain = c.maintenance(cfg)
-		jobs = append(jobs, job)
-	}
-
-	// Agents' copies never show up as tracked repos; without this their
-	// uncommitted work -- what workspaces exist to keep -- would be
-	// unprotected by the scheduled run.
-	jobs = addCopyJobs(jobs, st, reconcile.Selection{Repos: c.Repos, Tag: c.Tag, Set: c.Set}, pass, func(ws *state.WorkspaceState, agent string, cs state.CopyState) *copyJob {
-		job := copyJobFor(cfg, st, ws, agent, cs, !c.NoBackup, log)
-		policy := copyRemoteSync(cfg, st, ws.Name, cs)
-		if policy.Enabled && machine != "" {
-			job.offsite = offsiteFor(cfg, policy, machine, copyIdentity(st, cs), job.sshKey, cs.OffsiteStatus)
-		}
-		if !c.NoFetch {
-			job.refresh = refreshSource(cfg, st, ws, cs)
-		}
-		if ownsObjects(ws) {
-			job.maintain = c.maintenance(cfg)
-		}
-		if job.backup == nil && job.offsite == nil && job.refresh == "" && job.maintain == nil {
-			return nil
-		}
-		p := &job
-		return p
-	})
-	return jobs, skippedRecent
-}
-
-// maintenance is the upkeep this run gives each copy, nil for none.
-func (c *SyncCmd) maintenance(cfg *config.Config) *config.MaintenanceConfig {
-	if c.NoMaintain || !cfg.Maintenance.Enabled {
-		return nil
-	}
-	maintenance := &cfg.Maintenance
-	return maintenance
-}
-
-// ownsObjects reports that ws's copies keep objects of their own, which
-// upkeep looks after; a worktree's are its repo's clone's, looked after
-// with the clone.
-func ownsObjects(ws *state.WorkspaceState) bool {
-	ok := ws.Isolation != config.IsolationWorktree
-	return ok
-}
-
-// refreshSource is the clone a workspace copy is refreshed from: its repo's,
-// for a clone of a repo sync fetches; "" otherwise.
-func refreshSource(cfg *config.Config, st *state.State, ws *state.WorkspaceState, cs state.CopyState) string {
-	if ws.Isolation != config.IsolationClone && ws.Isolation != config.IsolationReferenceClone {
-		return ""
-	}
-	repo := st.Repos[cs.Repo]
-	notSynced := repo == nil || !repo.Cloned || repo.Status == "stale" || !cfg.ResolveForRepo(cs.Repo).Sync.Enabled
-	if notSynced {
-		return ""
-	}
-	return repo.LocalPath
-}
-
-// splitJobs separates tracked repos' jobs from workspace copies'.
-func splitJobs(jobs []copyJob) (repos, copies []copyJob) {
-	for _, j := range jobs {
-		if j.repoKey != "" {
-			repos = append(repos, j)
-		} else {
-			copies = append(copies, j)
-		}
-	}
-	return repos, copies
 }
 
 // notifySync sends the notifications notify asks for of a sync: its

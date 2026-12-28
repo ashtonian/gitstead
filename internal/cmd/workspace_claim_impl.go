@@ -14,6 +14,7 @@ import (
 
 	agents "github.com/ashtonian/gitstead/internal/agent"
 	"github.com/ashtonian/gitstead/internal/config"
+	"github.com/ashtonian/gitstead/internal/copies"
 	"github.com/ashtonian/gitstead/internal/filelock"
 	"github.com/ashtonian/gitstead/internal/gitops"
 	"github.com/ashtonian/gitstead/internal/hook"
@@ -336,7 +337,7 @@ func claimReplica(ctx context.Context, rt *Runtime, cfg *config.Config, st *stat
 		// none, another pass would find what this one did.
 		if refused && len(none.Freeable) > 0 && fetched == nil {
 			fetched = none
-			refetchReplicas(ctx, rt.Err, cfg, st, spec, none.Freeable)
+			refetchReplicas(ctx, rt.Err, rt.copies(ctx, cfg, st), spec, none.Freeable)
 			continue
 		}
 		if refused {
@@ -391,7 +392,7 @@ func failsEveryReplica(ctx context.Context, err error) bool {
 	var carry *gitops.CarryError
 	var hooks *hook.Error
 	everyones := ctx.Err() != nil ||
-		errors.Is(err, errRepoUnfetched) ||
+		errors.Is(err, copies.ErrRepoUnfetched) ||
 		errors.Is(err, filelock.ErrLocked) ||
 		errors.As(err, &submodules) ||
 		errors.As(err, &carry) ||
@@ -413,7 +414,7 @@ func readyReplica(ctx context.Context, rt *Runtime, cfg *config.Config, st *stat
 		}
 	}
 	spec := workspace.FromState(cfg, st, st.Workspaces[name])
-	err := fetchReplica(ctx, cfg, st, spec, picked.Agent)
+	err := fetchReplica(ctx, rt.copies(ctx, cfg, st), spec, picked.Agent)
 	if err != nil {
 		return false, nil, err
 	}
@@ -467,14 +468,14 @@ const refetchLimit = 30 * time.Second
 // couldn't read (NoneFreeError.Freeable) -- saying which it couldn't: those
 // go by what they knew. Fetching one it can't read prunes refs to commits
 // the replica doesn't have.
-func refetchReplicas(ctx context.Context, errOut io.Writer, cfg *config.Config, st *state.State, spec *workspace.Spec, names []string) {
+func refetchReplicas(ctx context.Context, errOut io.Writer, service *copies.Service, spec *workspace.Spec, names []string) {
 	var targets []workspace.Located
 	for _, agent := range names {
 		targets = append(targets, workspace.OfAgent(spec.Targets(), agent)...)
 	}
 	fctx, cancel := context.WithTimeout(ctx, refetchLimit)
 	defer cancel()
-	results := fetchCopies(fctx, cfg, st, spec, targets, fetchPushed(spec))
+	results := service.FetchPushed(fctx, spec, targets)
 	timedOut := errors.Is(fctx.Err(), context.DeadlineExceeded)
 	if timedOut {
 		fmt.Fprintf(errOut, "gitstead: fetching the replicas of %s that hold work took over %s; going by the last fetch ('gitstead ws fetch %s' has longer)\n", spec.Name, refetchLimit, spec.Name)
@@ -490,8 +491,8 @@ func refetchReplicas(ctx context.Context, errOut io.Writer, cfg *config.Config, 
 // vacantOnceFetched fetches agent's replica, then asks whether it is vacant.
 // The fetch drops the remote branches deleted since the last one, and with
 // them what showed their commits were pushed.
-func vacantOnceFetched(ctx context.Context, cfg *config.Config, st *state.State, spec *workspace.Spec, agent string) (bool, error) {
-	err := fetchReplica(ctx, cfg, st, spec, agent)
+func vacantOnceFetched(ctx context.Context, service *copies.Service, spec *workspace.Spec, agent string) (bool, error) {
+	err := fetchReplica(ctx, service, spec, agent)
 	if err != nil {
 		return false, err
 	}
@@ -501,10 +502,10 @@ func vacantOnceFetched(ctx context.Context, cfg *config.Config, st *state.State,
 
 // fetchReplica fetches the copies of agent's replica as a claim does before
 // asking whether it holds work, or starting it afresh.
-func fetchReplica(ctx context.Context, cfg *config.Config, st *state.State, spec *workspace.Spec, agent string) error {
+func fetchReplica(ctx context.Context, service *copies.Service, spec *workspace.Spec, agent string) error {
 	targets := workspace.OfAgent(spec.Targets(), agent)
 	var errs []error
-	for _, r := range fetchCopies(ctx, cfg, st, spec, targets, fetchPushed(spec)) {
+	for _, r := range service.FetchPushed(ctx, spec, targets) {
 		if r.Err != nil {
 			errs = append(errs, fmt.Errorf("fetching %s: %w", r.Path, r.Err))
 		}
@@ -560,7 +561,7 @@ func reapOnDemand(ctx context.Context, rt *Runtime, cfg *config.Config, st *stat
 	if r == nil || !r.OnDemand {
 		return false, nil
 	}
-	vacant, err := vacantOnceFetched(ctx, cfg, st, spec, agent)
+	vacant, err := vacantOnceFetched(ctx, rt.copies(ctx, cfg, st), spec, agent)
 	if err != nil {
 		err = fmt.Errorf("kept: %w", err)
 		return false, err

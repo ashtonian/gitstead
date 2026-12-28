@@ -10,6 +10,7 @@ import (
 
 	"github.com/ashtonian/gitstead/internal/config"
 	"github.com/ashtonian/gitstead/internal/converge"
+	"github.com/ashtonian/gitstead/internal/copies"
 	"github.com/ashtonian/gitstead/internal/hook"
 	"github.com/ashtonian/gitstead/internal/logfile"
 	"github.com/ashtonian/gitstead/internal/oplog"
@@ -204,6 +205,12 @@ func (rt *Runtime) converger(ctx context.Context, cfg *config.Config, st *state.
 	workspaces := workspace.NewPlanner(rt.repoPlanner(cfg, st), st, update, opts)
 	planner := converge.NewPlanner(cfg, st, update, workspaces, rt.journal(ctx))
 	return planner
+}
+
+// copies works on the repos and workspace copies of cfg and st.
+func (rt *Runtime) copies(ctx context.Context, cfg *config.Config, st *state.State) *copies.Service {
+	service := copies.New(cfg, st, rt.journal(ctx), rt.Logger(ctx), rt.Now)
+	return service
 }
 
 // latestState reads the state as it is now, beside any session: top looks

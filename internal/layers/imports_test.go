@@ -30,6 +30,7 @@ var layerOf = map[string]layer{
 	"internal/cmd": commandLine,
 
 	"internal/converge": useCases,
+	"internal/copies":   useCases,
 	"internal/jump":     useCases,
 	"internal/setup":    useCases,
 	"internal/view":     useCases,

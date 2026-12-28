@@ -2,7 +2,6 @@ package cmd
 
 import (
 	"cmp"
-	"errors"
 	"fmt"
 	"maps"
 	"slices"
@@ -10,7 +9,7 @@ import (
 	"time"
 
 	"github.com/ashtonian/gitstead/internal/config"
-	"github.com/ashtonian/gitstead/internal/gitops"
+	"github.com/ashtonian/gitstead/internal/copies"
 	"github.com/ashtonian/gitstead/internal/human"
 	"github.com/ashtonian/gitstead/internal/state"
 	"github.com/ashtonian/gitstead/internal/workspace"
@@ -39,7 +38,7 @@ type failingCopy struct {
 func failingCopies(st *state.State) []failingCopy {
 	var failing []failingCopy
 	for key, repo := range st.Repos {
-		standing := standingFailure(repo.LastFetchError, repo.LastBackupError, repo.LastOffsiteError)
+		standing := copies.StandingFailure(repo.LastFetchError, repo.LastBackupError, repo.LastOffsiteError)
 		if !repo.Failing() && standing == "" {
 			continue
 		}
@@ -49,7 +48,7 @@ func failingCopies(st *state.State) []failingCopy {
 	for name, ws := range st.Workspaces {
 		for _, replica := range ws.Replicas {
 			for _, c := range replica.Copies {
-				standing := standingFailure("", c.LastBackupError, c.LastOffsiteError)
+				standing := copies.StandingFailure("", c.LastBackupError, c.LastOffsiteError)
 				if !c.Failing() && standing == "" {
 					continue
 				}
@@ -79,40 +78,6 @@ func longestFailingFirst(a, b failingCopy) int {
 	}
 	order = cmp.Compare(a.Label, b.Label)
 	return order
-}
-
-// standingFailure is the first of a copy's recorded fetch, backup and
-// offsite errors, on one line and saying which it is; "" when it has none.
-func standingFailure(fetch, backup, offsite string) string {
-	kinds := []struct{ kind, err string }{{"fetch", fetch}, {"backup", backup}, {"offsite push", offsite}}
-	for _, k := range kinds {
-		if k.err != "" {
-			standing := k.kind + ": " + human.FirstLine(k.err)
-			return standing
-		}
-	}
-	return ""
-}
-
-// failureSummary says on one line what failed in a run and why, for state
-// to keep: the first of failures' first line and, when a git command
-// failed, the line of git's output that says why. "" for no failures.
-func failureSummary(failures []error) string {
-	if len(failures) == 0 {
-		return ""
-	}
-	first := failures[0]
-	summary := human.FirstLine(first.Error())
-	var gitErr *gitops.CommandError
-	if !errors.As(first, &gitErr) {
-		return summary
-	}
-	reason := gitErr.Reason()
-	if reason == "" || strings.Contains(summary, reason) {
-		return summary
-	}
-	summary += ": " + reason
-	return summary
 }
 
 // persistent reports whether the copy has been failing for staleAfter or

@@ -14,6 +14,7 @@ import (
 	"golang.org/x/sync/errgroup"
 
 	"github.com/ashtonian/gitstead/internal/config"
+	"github.com/ashtonian/gitstead/internal/copies"
 	"github.com/ashtonian/gitstead/internal/discovery"
 	"github.com/ashtonian/gitstead/internal/forge"
 	"github.com/ashtonian/gitstead/internal/gitops"
@@ -53,22 +54,22 @@ func branchCopies(spec *workspace.Spec, agents []string) ([]workspace.Located, e
 	if len(agents) == 0 {
 		return all, nil
 	}
-	var copies []workspace.Located
+	var chosen []workspace.Located
 	for _, a := range agents {
 		own := workspace.OfAgent(all, a)
 		if len(own) == 0 {
 			err := fmt.Errorf("no agent %q in workspace %q", a, spec.Name)
 			return nil, err
 		}
-		copies = append(copies, own...)
+		chosen = append(chosen, own...)
 	}
-	return copies, nil
+	return chosen, nil
 }
 
 // requestRepo is the repo a copy's requests are opened in: the one its origin
 // is.
 func requestRepo(ctx context.Context, st *state.State, l workspace.Located) (repourl.Identity, error) {
-	id := copyIdentity(st, state.CopyState{Repo: l.Repo, URL: l.URL})
+	id := copies.IdentityOf(st, state.CopyState{Repo: l.Repo, URL: l.URL})
 	if id.Host != "" {
 		return id, nil
 	}

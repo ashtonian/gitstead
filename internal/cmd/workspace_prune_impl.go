@@ -84,7 +84,7 @@ func (c *WSPruneCmd) Run(ctx context.Context, rt *Runtime) error {
 		}
 		// A remote branch deleted since the last fetch no longer keeps the
 		// commits it had, so each is fetched before it is asked about.
-		fetched := fetchCopies(ctx, cfg, st, spec, targets, fetchPushed(spec))
+		fetched := rt.copies(ctx, cfg, st).FetchPushed(ctx, spec, targets)
 		var reap []workspace.Located
 		for i, h := range candidates {
 			if fetched[i].Err != nil {

@@ -8,16 +8,14 @@ import (
 	"fmt"
 	"io"
 	"maps"
-	"os/exec"
 	"slices"
 	"strings"
 	"text/tabwriter"
 	"time"
 
-	"golang.org/x/sync/errgroup"
-
 	agents "github.com/ashtonian/gitstead/internal/agent"
 	"github.com/ashtonian/gitstead/internal/config"
+	"github.com/ashtonian/gitstead/internal/copies"
 	"github.com/ashtonian/gitstead/internal/ctxutil"
 	"github.com/ashtonian/gitstead/internal/gitops"
 	"github.com/ashtonian/gitstead/internal/human"
@@ -75,16 +73,16 @@ func (c *WSStatusCmd) Run(ctx context.Context, rt *Runtime) error {
 			h.Ahead, h.Behind, strings.Join(h.Remarks(), "; "))
 	}
 	tw.Flush()
-	copies := human.Plural(len(hs), "copy", "copies")
+	noun := human.Plural(len(hs), "copy", "copies")
 	flagged := workspace.Flagged(hs)
 	switch {
 	case flagged > 0:
 		fmt.Fprintf(rt.Out, "\n%s: %d of %d copies need attention\n", c.Name, flagged, len(hs))
 	case workspace.OK(hs):
-		fmt.Fprintf(rt.Out, "\n%s: %d %s, all up to date\n", c.Name, len(hs), copies)
+		fmt.Fprintf(rt.Out, "\n%s: %d %s, all up to date\n", c.Name, len(hs), noun)
 	default:
 		// Work in a copy puts it on its own branch, or behind: nothing to act on.
-		fmt.Fprintf(rt.Out, "\n%s: %d %s, none needs attention\n", c.Name, len(hs), copies)
+		fmt.Fprintf(rt.Out, "\n%s: %d %s, none needs attention\n", c.Name, len(hs), noun)
 	}
 	return nil
 }
@@ -211,107 +209,9 @@ func (c *WSFetchCmd) Run(ctx context.Context, rt *Runtime) error {
 	if err != nil {
 		return err
 	}
-	results := fetchCopies(ctx, cfg, st, spec, spec.Targets(), gitops.Fetch)
+	results := rt.copies(ctx, cfg, st).Fetch(ctx, spec, spec.Targets())
 	err = reportOps(rt, spec, "fetched", results)
 	return err
-}
-
-// errRepoUnfetched reports a copy whose repo couldn't be fetched, as none of
-// the repo's copies then can.
-var errRepoUnfetched = errors.New("fetching its repo")
-
-// fetchPushed returns the fetch that says which commits of spec's copies are
-// pushed and where their base is: all that deciding whether a copy can be
-// started afresh or removed needs.
-func fetchPushed(spec *workspace.Spec) fetchFunc {
-	fetch := func(ctx context.Context, repoPath, sshKey string) error {
-		base := spec.BaseRef
-		if base == "" {
-			base = gitops.DefaultBase(ctx, repoPath)
-		}
-		err := gitops.FetchPushed(ctx, repoPath, sshKey, base)
-		return err
-	}
-	return fetch
-}
-
-// fetchCopies runs fetch, gitops.Fetch or fetchPushed's, on the repos targets
-// are copies of, each once -- worktrees share their repo's fetch -- then
-// brings each clone up to date from its repo's clone. A copy of a repo
-// gitstead can't find is fetched on its own. Each repo and each copy has
-// sync.timeout_per_repo. A repo's fetch is retried as sync retries it: one
-// that another command is fetching too can fail on a ref both update.
-func fetchCopies(ctx context.Context, cfg *config.Config, st *state.State, spec *workspace.Spec, targets []workspace.Located, fetch fetchFunc) []workspace.OpResult {
-	sourceOf := make(map[string]string, len(targets)) // by the copy's path
-	var sources []string
-	for _, t := range targets {
-		src := workspace.SourceOf(ctx, t.Copy)
-		sourceOf[t.Path] = src
-		if src != "" && !slices.Contains(sources, src) {
-			sources = append(sources, src)
-		}
-	}
-	errs := make([]error, len(sources))
-	var g errgroup.Group
-	g.SetLimit(max(cfg.Concurrency, 1))
-	for i, src := range sources {
-		g.Go(func() error {
-			key, rule := repoAt(st, src)
-			sync := cfg.ResolveForRepo(key).Sync
-			errs[i] = fetchWithin(ctx, sync.TimeoutPerRepo, func(ctx context.Context) error {
-				err := fetchWithRetry(ctx, fetch, src, cfg.ResolveSSHKey(key, rule), sync)
-				return err
-			})
-			return nil
-		})
-	}
-	_ = g.Wait()
-	fetched := make(map[string]error, len(sources))
-	for i, src := range sources {
-		fetched[src] = errs[i]
-	}
-	results := workspace.ForEach(ctx, targets, cfg.Concurrency, func(ctx context.Context, t workspace.Located) (string, bool, error) {
-		src := sourceOf[t.Path]
-		if src != "" && fetched[src] != nil {
-			err := fmt.Errorf("%w at %s: %w", errRepoUnfetched, src, fetched[src])
-			return "", false, err
-		}
-		// A worktree has what its repo just fetched.
-		worktree := spec.Isolation == config.IsolationWorktree || spec.Shared()
-		if src != "" && worktree {
-			return "", false, nil
-		}
-		err := fetchWithin(ctx, cfg.ResolveForRepo(t.Repo).Sync.TimeoutPerRepo, func(ctx context.Context) error {
-			if src == "" {
-				err := fetch(ctx, t.Path, t.SSHKey)
-				return err
-			}
-			err := gitops.RefreshFromSource(ctx, t.Path, src)
-			return err
-		})
-		return "", false, err
-	})
-	return results
-}
-
-// fetchWithin runs fetch within limit, sync.timeout_per_repo's.
-func fetchWithin(ctx context.Context, limit time.Duration, fetch func(context.Context) error) error {
-	fctx, cancel := ctxutil.WithTimeout(ctx, limit)
-	defer cancel()
-	err := fetch(fctx)
-	err = ctxutil.TimedOut(fctx, err, "fetch", limit, "sync.timeout_per_repo")
-	return err
-}
-
-// repoAt is the key of the tracked repo whose clone is at path, and the rule
-// that discovered it; "" when there is none.
-func repoAt(st *state.State, path string) (key, rule string) {
-	for k, r := range st.Repos {
-		if r.LocalPath == path {
-			return k, r.DiscoveredBy
-		}
-	}
-	return "", ""
 }
 
 // WSCommitCmd commits changes in every copy.
@@ -327,7 +227,7 @@ func (c *WSCommitCmd) Run(ctx context.Context, rt *Runtime) error {
 	if err != nil {
 		return err
 	}
-	spec, _, err := operationalSpec(ctx, rt, c.Name)
+	spec, st, err := operationalSpec(ctx, rt, c.Name)
 	if err != nil {
 		return err
 	}
@@ -335,16 +235,7 @@ func (c *WSCommitCmd) Run(ctx context.Context, rt *Runtime) error {
 	if err != nil {
 		return err
 	}
-	results := workspace.ForEach(ctx, targets, cfg.Concurrency, func(ctx context.Context, t workspace.Located) (string, bool, error) {
-		committed, err := gitops.Commit(ctx, t.Path, c.Message, c.AddAll)
-		if err != nil {
-			return "", false, err
-		}
-		if !committed {
-			return "nothing to commit", true, nil
-		}
-		return "committed", false, nil
-	})
+	results := rt.copies(ctx, cfg, st).Commit(ctx, targets, c.Message, c.AddAll)
 	err = reportOps(rt, spec, "committed", results)
 	return err
 }
@@ -365,79 +256,10 @@ func (c *WSPullCmd) Run(ctx context.Context, rt *Runtime) error {
 	if err != nil {
 		return err
 	}
-	targets := spec.Targets()
-	var unsaved map[string]error
-	if c.BackupFirst {
-		unsaved = backupDirtyCopies(ctx, rt, cfg, spec, targets)
-	}
-
-	// git pull fetches a branch's upstream itself. A branch without one is
-	// brought up to what it started from instead, which is fetched first as
-	// ws fetch fetches it: its repo's clone once, then each clone copy's view
-	// of origin from that.
-	baselines := map[string]workspace.Baseline{}
-	var fromBase []workspace.Located
-	for _, t := range targets {
-		if !gitops.HasGitDir(t.Path) || unsaved[t.Path] != nil {
-			continue
-		}
-		b := spec.Baseline(ctx, t)
-		baselines[t.Path] = b
-		if b.Upstream == "" && b.Ref != "" {
-			fromBase = append(fromBase, t)
-		}
-	}
-	unfetched := map[string]error{}
-	for _, r := range fetchCopies(ctx, cfg, st, spec, fromBase, gitops.Fetch) {
-		if r.Err != nil {
-			unfetched[r.Path] = r.Err
-		}
-	}
-
-	results := workspace.ForEachByRepo(ctx, targets, cfg.Concurrency, func(ctx context.Context, t workspace.Located) (string, bool, error) {
-		b, present := baselines[t.Path]
-		switch {
-		case unsaved[t.Path] != nil:
-			err := fmt.Errorf("not pulled, safety backup failed: %w", unsaved[t.Path])
-			return "", false, err
-		case !present:
-			err := fmt.Errorf("not pulled: it is missing; 'gitstead ws ensure %s' makes missing copies", spec.Name)
-			return "", false, err
-		case unfetched[t.Path] != nil:
-			err := fmt.Errorf("not pulled: %w", unfetched[t.Path])
-			return "", false, err
-		case b.Upstream != "":
-			out, err := gitops.Pull(ctx, t.Path, t.SSHKey, !c.Rebase, c.Rebase)
-			last := human.LastLine(out)
-			return last, false, err
-		}
-		out, skipped, err := workspace.UpdateToBase(ctx, t.Path, b.Ref, c.Rebase)
-		return out, skipped, err
-	})
+	opts := copies.PullOptions{Rebase: c.Rebase, BackupFirst: c.BackupFirst}
+	results := rt.copies(ctx, cfg, st).Pull(ctx, spec, opts, copyReporter{rt: rt, spec: spec})
 	err = reportOps(rt, spec, "pulled", results)
 	return err
-}
-
-// backupDirtyCopies backs up every copy with uncommitted work before an
-// operation that changes it, so a bad pull never loses it. It returns the
-// copies, by path, whose backup failed, which the operation must leave alone.
-func backupDirtyCopies(ctx context.Context, rt *Runtime, cfg *config.Config, spec *workspace.Spec, targets []workspace.Located) map[string]error {
-	failed := map[string]error{}
-	for _, t := range targets {
-		if !gitops.HasGitDir(t.Path) {
-			continue
-		}
-		backup := backupConfigFor(cfg.ResolveForRepo(t.Repo), rt.Logger(ctx))
-		br, err := gitops.Backup(ctx, t.Path, backup)
-		if err != nil {
-			failed[t.Path] = err
-			continue
-		}
-		if br.Dirty() && !rt.Quiet {
-			fmt.Fprintf(rt.Out, "  safety backup: %s (%s)\n", shortLabel(spec, t, rt.home()), describeBackup(br))
-		}
-	}
-	return failed
 }
 
 // WSPushCmd pushes every copy.
@@ -451,15 +273,11 @@ func (c *WSPushCmd) Run(ctx context.Context, rt *Runtime) error {
 	if err != nil {
 		return err
 	}
-	spec, _, err := operationalSpec(ctx, rt, c.Name)
+	spec, st, err := operationalSpec(ctx, rt, c.Name)
 	if err != nil {
 		return err
 	}
-	results := workspace.ForEach(ctx, spec.Targets(), cfg.Concurrency, func(ctx context.Context, t workspace.Located) (string, bool, error) {
-		out, err := gitops.Push(ctx, t.Path, t.SSHKey, c.SetUpstream)
-		last := human.LastLine(out)
-		return last, false, err
-	})
+	results := rt.copies(ctx, cfg, st).Push(ctx, spec.Targets(), c.SetUpstream)
 	err = reportOps(rt, spec, "pushed", results)
 	return err
 }
@@ -488,27 +306,10 @@ func (c *WSExecCmd) Run(ctx context.Context, rt *Runtime) error {
 	if err != nil {
 		return err
 	}
-	// Each agent's environment, made before the commands run at once: giving
-	// an agent its ports writes the state.
-	envs := map[string][]string{}
-	for _, t := range targets {
-		_, made := envs[t.Agent]
-		if made {
-			continue
-		}
-		envs[t.Agent], err = agentEnv(ctx, cfg, st, spec.Name, t.Agent)
-		if err != nil {
-			return err
-		}
+	results, err := rt.copies(ctx, cfg, st).Exec(ctx, targets, c.Command)
+	if err != nil {
+		return err
 	}
-	results := workspace.ForEach(ctx, targets, cfg.Concurrency, func(ctx context.Context, t workspace.Located) (string, bool, error) {
-		cmd := exec.CommandContext(ctx, c.Command[0], c.Command[1:]...)
-		cmd.Dir = t.Path
-		cmd.Env = append(config.Environ(), envs[t.Agent]...)
-		out, err := cmd.CombinedOutput()
-		text := strings.TrimRight(string(out), "\n")
-		return text, false, err
-	})
 	failed := 0
 	for _, r := range results {
 		fmt.Fprintf(rt.Out, "=== %s ===\n", shortLabel(spec, r.Located, rt.home()))
@@ -545,66 +346,34 @@ func (c *WSBackupCmd) Run(ctx context.Context, rt *Runtime) error {
 		err = fmt.Errorf("workspace %q is not created; run 'gitstead ws create %s' first", c.Name, c.Name)
 		return err
 	}
-	machine := ""
-	if c.Offsite {
-		machine, err = ensureMachine(ctx, cfg, st)
-		if err != nil {
-			return err
-		}
-	}
-
-	var jobs []copyJob
-	for _, r := range ws.Replicas {
-		if c.Agent != "" && r.Agent != c.Agent {
-			continue
-		}
-		for _, cs := range r.Copies {
-			if !gitops.HasGitDir(cs.Path) {
-				continue
-			}
-			job := copyJobFor(cfg, st, ws, r.Agent, cs, true, rt.Logger(ctx))
-			if c.Offsite {
-				job.offsite = copyOffsite(cfg, st, machine, c.Name, cs, job.sshKey)
-			}
-			if job.backup != nil || job.offsite != nil {
-				jobs = append(jobs, job)
-			}
-		}
-	}
-	outcomes := runCopies(ctx, rt.Logger(ctx), jobs, cfg.Concurrency)
-	err = st.Update(ctx, cfg.LockTimeout, func(st *state.State) error {
-		recordCopies(st, outcomes)
-		return nil
-	})
+	outcomes, err := rt.copies(ctx, cfg, st).BackupWorkspace(ctx, ws, c.Agent, c.Offsite)
 	if err != nil {
-		err = fmt.Errorf("recording backups: %w", err)
 		return err
 	}
 
 	saved, failed := 0, 0
 	for _, o := range outcomes {
-		errs := o.failed()
+		errs := o.Failures()
 		if len(errs) > 0 {
 			failed++
-			fmt.Fprintf(rt.Err, "  %s: %v\n", o.job.label, errors.Join(errs...))
+			fmt.Fprintf(rt.Err, "  %s: %v\n", o.Name, errors.Join(errs...))
 		}
-		br := o.backup
-		if br != nil {
-			if br.Outcome == gitops.BackupSaved {
+		if o.Backup != nil {
+			if o.Backup.Outcome == gitops.BackupSaved {
 				saved++
 			}
-			if br.Dirty() && (!rt.Quiet || len(br.Skipped) > 0) {
-				fmt.Fprintf(rt.Out, "  %s: %s\n", o.job.label, describeBackup(br))
+			if o.Backup.Dirty() && (!rt.Quiet || len(o.Backup.Skipped) > 0) {
+				fmt.Fprintf(rt.Out, "  %s: %s\n", o.Name, describeBackup(o.Backup))
 			}
 		}
-		if !o.offsitePlan.Empty() && !rt.Quiet {
-			fmt.Fprintf(rt.Out, "  %s: %s\n", o.job.label, describeOffsite(o.offsitePlan, false))
+		if !o.OffsitePlan.Empty() && !rt.Quiet {
+			fmt.Fprintf(rt.Out, "  %s: %s\n", o.Name, describeOffsite(o.OffsitePlan, false))
 		}
 	}
 	if !rt.Quiet {
 		fmt.Fprintf(rt.Out, "Saved %d new backup(s) for %q\n", saved, c.Name)
 	}
-	err = rt.finish(copiesJSON(outcomes), outcome(failed, len(jobs), "copies of %q failed to back up", c.Name))
+	err = rt.finish(copiesJSON(outcomes), outcome(failed, len(outcomes), "copies of %q failed to back up", c.Name))
 	return err
 }
 
@@ -622,7 +391,7 @@ func (c *WSRestoreCmd) Run(ctx context.Context, rt *Runtime) error {
 	if err != nil {
 		return err
 	}
-	spec, _, err := operationalSpec(ctx, rt, c.Name)
+	spec, st, err := operationalSpec(ctx, rt, c.Name)
 	if err != nil {
 		return err
 	}
@@ -634,36 +403,24 @@ func (c *WSRestoreCmd) Run(ctx context.Context, rt *Runtime) error {
 		err = errors.New("--into needs a single copy (use --agent)")
 		return err
 	}
+	opts := copies.RestoreOptions{Into: c.Into, Apply: c.Apply, Force: c.Force}
+	results := rt.copies(ctx, cfg, st).RestoreCopies(ctx, spec, targets, opts, copyReporter{rt: rt, spec: spec})
 
-	found, failed, attempted := 0, 0, 0
+	failed, attempted := 0, 0
 	docs := []restoreJSON{}
-	for _, t := range targets {
-		label := t.Label(spec)
-		if !gitops.HasGitDir(t.Path) {
-			fmt.Fprintf(rt.Out, "  %s: not present (run 'gitstead ws ensure %s' to make it again, then restore)\n", label, c.Name)
-			continue
-		}
-		patchDir := cfg.ResolveForRepo(t.Repo).Backup.PatchDir
-		b, err := gitops.FindBackup(ctx, t.Path, patchDir, "latest")
-		if errors.Is(err, gitops.ErrNoBackup) {
-			fmt.Fprintf(rt.Out, "  %s: no local backup found\n", label)
+	for _, r := range results {
+		if nothingToRestore(r) {
 			continue
 		}
 		attempted++
-		if err != nil {
-			failed++
-			fmt.Fprintf(rt.Err, "  %s: %v\n", label, err)
-			continue
+		if r.Backup != nil {
+			docs = append(docs, restoredJSON(r))
 		}
-		found++
-		doc, err := restoreBackup(ctx, rt.Out, t.Path, label, b, c.Into, c.Apply, c.Force)
-		docs = append(docs, doc)
-		if err != nil {
+		if r.Err != nil {
 			failed++
-			fmt.Fprintf(rt.Err, "  %s: %v\n", label, err)
 		}
 	}
-	if found == 0 {
+	if len(docs) == 0 {
 		fmt.Fprintln(rt.Out, "No local backups found. `gitstead remote-sync --list` shows what went offsite, and how to restore it.")
 	}
 	err = rt.finish(docs, outcome(failed, attempted, "copies could not be restored"))

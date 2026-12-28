@@ -3,7 +3,6 @@ package cmd
 import (
 	"cmp"
 	"context"
-	"errors"
 	"fmt"
 	"io"
 	"maps"
@@ -483,9 +482,10 @@ func (c *WSRemoveCmd) Run(ctx context.Context, rt *Runtime) error {
 		return err
 	}
 
+	service := rt.copies(ctx, cfg, st)
 	machine := ""
 	if c.Offsite && !c.Force {
-		machine, err = ensureMachine(ctx, cfg, st)
+		machine, err = service.Machine(ctx)
 		if err != nil {
 			return err
 		}
@@ -501,13 +501,11 @@ func (c *WSRemoveCmd) Run(ctx context.Context, rt *Runtime) error {
 			if c.Offsite && !c.Force && gitops.HasGitDir(l.Path) {
 				cs := st.CopyAt(c.Name, l.Agent, l.Path)
 				if cs != nil {
-					job := copyJobFor(cfg, st, ws, l.Agent, *cs, true, rt.Logger(ctx))
-					job.offsite = copyOffsite(cfg, st, machine, c.Name, *cs, job.sshKey)
-					errs := runCopies(ctx, rt.Logger(ctx), []copyJob{job}, 1)[0].failed()
-					if len(errs) > 0 {
+					offsiteErr := service.TakeOffsite(ctx, machine, ws, l.Agent, *cs)
+					if offsiteErr != nil {
 						kept++
-						fmt.Fprintf(rt.Err, "  %s: kept, it couldn't be taken offsite: %v\n", l.Label(spec), errors.Join(errs...))
-						doc.Kept = append(doc.Kept, targetError{l.Label(spec), "couldn't be taken offsite: " + errors.Join(errs...).Error()})
+						fmt.Fprintf(rt.Err, "  %s: kept, it couldn't be taken offsite: %v\n", l.Label(spec), offsiteErr)
+						doc.Kept = append(doc.Kept, targetError{l.Label(spec), "couldn't be taken offsite: " + offsiteErr.Error()})
 						continue
 					}
 				}
