@@ -481,8 +481,8 @@ The ones that shape the code most:
 | `internal/launch` | Fleets' terminals: the launch plan, and the tmux, iTerm, Muxy and plugin launchers; Muxy projects kept in step with workspaces (`sync_projects`). |
 | `internal/activity` | Reading agents' terminal activity (tmux panes, Muxy), and watching a pane for an agent waiting. |
 | `internal/view` | `gitstead top` and `gitstead status --live`: collecting every repo and copy's state and terminal activity, and laying it out. |
-| `internal/jump` | Matching a short query to a repo, workspace, agent or copy, for `cd`, `path` and `open`. |
-| `internal/setup` | `gitstead setup`'s logic: detecting what the machine has, proposing answers, rendering them into config, checking it, and the shell's startup-file line. |
+| `internal/jump` | Matching a short query to a repo, workspace, agent or copy, for `cd`, `path` and `open`, and opening it in an editor or its page in a browser. |
+| `internal/setup` | `gitstead setup`'s logic: detecting what the machine has, proposing answers, looking up what an account's tracks find, rendering the answers into config, checking and writing it, and the shell's startup-file line. |
 | `internal/repourl` | Parsing remote URLs into host/owner/name keys. |
 | `internal/human` | Writing values as people read them: ages, sizes, paths, and the one line of a message that matters. |
 | `internal/pathtemplate`, `internal/pathutil`, `internal/shellutil`, `internal/ctxutil`, `internal/procutil` | Path templates; deletion guards, renames that never replace, moves across filesystems and durable writes; shell quoting; optional deadlines; commands that never prompt and die with their context. |

@@ -80,11 +80,6 @@ func (s *session) needConfig(ctx context.Context, rt *Runtime) {
 	if s.cfg != nil || s.cfgErr != nil {
 		return
 	}
-	s.loadConfig(ctx, rt)
-}
-
-// loadConfig loads the config as it is now.
-func (s *session) loadConfig(ctx context.Context, rt *Runtime) {
 	s.cfg, s.cfgErr = rt.configFile().Load(ctx)
 	s.follow(rt)
 }

@@ -12,6 +12,7 @@ import (
 
 	"github.com/ashtonian/gitstead/internal/config"
 	"github.com/ashtonian/gitstead/internal/inventory"
+	"github.com/ashtonian/gitstead/internal/jump"
 	"github.com/ashtonian/gitstead/internal/reconcile"
 	"github.com/ashtonian/gitstead/internal/state"
 )
@@ -120,12 +121,13 @@ func (c *ConfigCmd) Run(ctx context.Context, rt *Runtime) error {
 	if c.Edit {
 		// A config that doesn't load is what you'd be editing to fix.
 		cfg, _ := rt.LoadConfig(ctx)
-		editor := editorFor(rt.Getenv, cfg)
+		editor := rt.editor(cfg)
 		if editor == "" {
 			editor = "vi"
 		}
 		path := rt.ConfigPath()
-		err := runEditor(rt.In, rt.Out, rt.Err, editor, path, filepath.Dir(path))
+		streams := jump.Streams{In: rt.In, Out: rt.Out, Err: rt.Err}
+		err := jump.RunEditor(ctx, streams, editor, path, filepath.Dir(path))
 		return err
 	}
 

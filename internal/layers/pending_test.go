@@ -10,28 +10,9 @@ var pending = map[string][]string{
 	"internal/cmd/helpers.go": {
 		".Update",
 	},
-	"internal/cmd/jump_impl.go": {
-		"os/exec",
-	},
 	"internal/cmd/root.go": {
 		"config.DefaultConfigPath",
 		"config.DefaultStatePath",
-	},
-	"internal/cmd/setup_impl.go": {
-		".Save",
-		"config.CheckNameGlob",
-		"config.Defaults",
-		"config.FilesFor",
-		"config.Load",
-		"config.NameMatches",
-		"config.OpenDocument",
-		"config.WithOptionalFile",
-		"discovery.ListOwners",
-		"discovery.RunDiscovery",
-		"os.MkdirTemp",
-		"os.RemoveAll",
-		"os.WriteFile",
-		"os/exec",
 	},
 	"internal/cmd/sync_impl.go": {
 		".Reload",

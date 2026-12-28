@@ -4,15 +4,11 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"io"
 	"os"
-	"os/exec"
-	"runtime"
 	"strings"
 
 	"github.com/ashtonian/gitstead/internal/config"
 	"github.com/ashtonian/gitstead/internal/jump"
-	"github.com/ashtonian/gitstead/internal/repourl"
 	"github.com/ashtonian/gitstead/internal/shellutil"
 )
 
@@ -125,77 +121,31 @@ func (c *OpenCmd) Run(ctx context.Context, rt *Runtime) error {
 		return err
 	}
 	if c.Web {
-		err = c.openWeb(rt, t)
+		st, stateErr := rt.LoadState()
+		if stateErr != nil {
+			return stateErr
+		}
+		err = jump.OpenWeb(ctx, st, t)
 		return err
 	}
 	cfg, err := rt.LoadConfig(ctx)
 	if err != nil {
 		return err
 	}
-	editor := editorFor(rt.Getenv, cfg)
+	editor := rt.editor(cfg)
 	if editor == "" {
 		err = errors.New("no editor: set editor in config, or $VISUAL or $EDITOR")
 		return err
 	}
-	err = runEditor(rt.In, rt.Out, rt.Err, editor, t.Path, t.Path)
+	streams := jump.Streams{In: rt.In, Out: rt.Out, Err: rt.Err}
+	err = jump.RunEditor(ctx, streams, editor, t.Path, t.Path)
 	return err
 }
 
-// editorFor is the editor to open things in: config's editor, else $VISUAL,
-// else $EDITOR; "" when none is set. cfg may be nil.
-func editorFor(getenv func(string) string, cfg *config.Config) string {
-	editor := ""
-	if cfg != nil {
-		editor = cfg.Editor
-	}
-	for _, v := range []string{"VISUAL", "EDITOR"} {
-		if editor == "" {
-			editor = getenv(v)
-		}
-	}
+// editor is the editor to open things in, "" when none is set. cfg may be nil.
+func (rt *Runtime) editor(cfg *config.Config) string {
+	editor := jump.EditorFor(cfg, rt.Getenv("VISUAL"), rt.Getenv("EDITOR"))
 	return editor
-}
-
-// runEditor runs editor on path, from dir, on this terminal. The editor is a
-// shell command, so "code -n" works; the path goes in as an argument of its
-// own, never read by the shell.
-func runEditor(in io.Reader, out, errOut io.Writer, editor, path, dir string) error {
-	cmd := exec.Command("/bin/sh", "-c", editor+` "$1"`, "gitstead-edit", path)
-	cmd.Dir = dir
-	cmd.Stdin, cmd.Stdout, cmd.Stderr = in, out, errOut
-	err := cmd.Run()
-	if err != nil {
-		err = fmt.Errorf("%s: %w", editor, err)
-		return err
-	}
-	return nil
-}
-
-func (c *OpenCmd) openWeb(rt *Runtime, t jump.Target) error {
-	st, err := rt.LoadState()
-	if err != nil {
-		return err
-	}
-	repo := st.Repos[t.Repo]
-	if repo == nil || repo.Host == "" || repo.FullName == "" {
-		err = fmt.Errorf("%s isn't one tracked repo, so it has no page to open", t.Label)
-		return err
-	}
-	url := "https://" + repo.Host + "/" + repo.FullName
-	if repourl.HasCredentials(url) {
-		err = fmt.Errorf("%s's URL can't be opened", t.Label)
-		return err
-	}
-	opener := "xdg-open"
-	if runtime.GOOS == "darwin" {
-		opener = "open"
-	}
-	err = exec.Command(opener, url).Run()
-	if err != nil {
-		err = fmt.Errorf("%s %s: %w", opener, url, err)
-		return err
-	}
-	return nil
 }
 
 // ShellInitCmd prints the shell integration: a gitstead function whose cd
