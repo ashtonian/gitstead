@@ -46,13 +46,13 @@ func (c *WSStatusCmd) Run(ctx context.Context, rt *Runtime) error {
 		if err != nil {
 			return err
 		}
-		read, requestsErr := refreshRequests(ctx, rt, cfg, st, publishedCopies(cfg, st, st.Workspaces[c.Name]))
+		read, requestsErr := rt.requests(ctx, cfg, st).Refresh(ctx, c.Name)
 		if requestsErr != nil {
 			return requestsErr
 		}
 		for _, r := range read {
-			if r.err != nil {
-				fmt.Fprintf(rt.Err, "  %s: reading %s: %v\n", r.label, r.url, r.err)
+			if r.Err != nil {
+				fmt.Fprintf(rt.Err, "  %s: reading %s: %v\n", r.Label, r.URL, r.Err)
 			}
 		}
 	}

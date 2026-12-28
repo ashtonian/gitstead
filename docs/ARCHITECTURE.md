@@ -462,6 +462,7 @@ The ones that shape the code most:
 | `internal/archives` | What is saved before a clone or a copy is taken away: the catalog, restoring, deleting and pruning archives, and taking a tracked repo's clone away with its unique work archived first. |
 | `internal/copies` | What a run does to one working copy, a tracked repo's clone or a workspace copy: back up, fetch, fast-forward, take offsite, maintain, record; listing and restoring backups; commit, pull, push and exec across a workspace's copies. |
 | `internal/mirror` | Making and updating the full mirrors of repos' upstreams (`mirror:`). |
+| `internal/requests` | The pull and merge requests of workspace copies: publishing branches, opening, reading and merging requests as the account of the provider each repo comes from. |
 | `internal/runs` | An agent's run in its replica: its environment, lease and record, the test signature before it, watching whether it waits for you, its status probe, and ending it. |
 | `internal/schedules` | This machine's background syncs: installing, moving, removing and recording them, telling them from another tool's, and rotating their logs. |
 | `internal/reconcile` | Desired vs recorded vs on-disk for tracked repos, and the actions that close the gap. |

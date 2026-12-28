@@ -36,7 +36,8 @@ func (c *SyncCmd) Run(ctx context.Context, rt *Runtime) error {
 		return err
 	}
 	sel := reconcile.Selection{Repos: c.Repos, Tag: c.Tag, Set: c.Set}
-	pass, err := sel.Predicate(cfg)
+	// A selection that can't be read stops the sync before it does anything.
+	_, err = sel.Predicate(cfg)
 	if err != nil {
 		return err
 	}
@@ -174,17 +175,17 @@ func (c *SyncCmd) Run(ctx context.Context, rt *Runtime) error {
 	// Where the requests ws publish opened stand. One that can't be read
 	// keeps what was last read of it, and is no reason for the sync to fail.
 	if !c.NoFetch {
-		requests, requestsErr := refreshRequests(ctx, rt, cfg, st, c.requestsDue(cfg, st, pass, rt.Now()))
+		read, requestsErr := rt.requests(ctx, cfg, st).RefreshDue(ctx, sel, c.Force)
 		if requestsErr != nil {
 			return requestsErr
 		}
-		for _, r := range requests {
-			entry := requestJSON{Copy: r.label, PR: r.url}
-			if r.err != nil {
-				log.Warn("reading a request", "copy", r.label, "url", r.url, "error", r.err)
-				entry.Error = r.err.Error()
+		for _, r := range read {
+			entry := requestJSON{Copy: r.Label, PR: r.URL}
+			if r.Err != nil {
+				log.Warn("reading a request", "copy", r.Label, "url", r.URL, "error", r.Err)
+				entry.Error = r.Err.Error()
 			} else {
-				status := r.status
+				status := r.Status
 				entry.Request = &status
 			}
 			doc.Requests = append(doc.Requests, entry)
