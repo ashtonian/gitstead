@@ -43,6 +43,9 @@ type Retired struct {
 	Kept       []KeptCopy
 	Tombstones []state.Tombstone
 	Archives   []state.ArchiveEntry
+	// Ignored holds, by path, the ignored files of each removed copy that had
+	// some: deleted with it, but for those its archive keeps.
+	Ignored map[string]gitops.IgnoredFiles
 }
 
 // KeptCopy is a copy a retirement left, and why.
@@ -112,7 +115,16 @@ func Retire(ctx context.Context, spec *Spec, ws *state.WorkspaceState, agent str
 	for _, l := range targets {
 		rctx, cancel := ctxutil.WithTimeout(ctx, opts.Timeout)
 		how := Removal{ArchiveDir: opts.ArchiveDir, Name: ArchiveName(l), Discard: opts.Discard, Guard: opts.Guard}
-		archived, err := RemoveCopy(rctx, spec.Isolation, l.Copy, how)
+		ignored, err := InspectIgnored(rctx, l.Copy)
+		if opts.Discard {
+			// Nothing is kept, so nothing need be known of them to go on.
+			err = nil
+			ignored.Keep, ignored.Over = nil, nil
+		}
+		var archived string
+		if err == nil {
+			archived, err = RemoveCopy(rctx, spec.Isolation, l.Copy, how)
+		}
 		err = ctxutil.TimedOut(rctx, err, "archiving and removing "+l.Path, opts.Timeout, "sync.clone_timeout")
 		cancel()
 		if err != nil {
@@ -120,6 +132,12 @@ func Retire(ctx context.Context, spec *Spec, ws *state.WorkspaceState, agent str
 			continue
 		}
 		out.Removed = append(out.Removed, l)
+		if ignored.Files > 0 {
+			if out.Ignored == nil {
+				out.Ignored = map[string]gitops.IgnoredFiles{}
+			}
+			out.Ignored[l.Path] = ignored
+		}
 		tomb := state.Tombstone{Workspace: spec.Name, Agent: agent, Repo: l.Repo, Path: l.Path, Branch: l.Branch, Retired: now}
 		r := ws.Replica(agent)
 		if r != nil {

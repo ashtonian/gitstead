@@ -108,6 +108,7 @@ func (w *world) applyIn(scope workspace.Scope, p *reconcile.Plan, include func(r
 		StateDir:    w.st.Dir(),
 		KeepDirs:    []string{w.cfg.BaseDir, w.cfg.WorkspaceDefaults.Root},
 		Hooks:       hook.Runner{LogDir: filepath.Join(w.st.Dir(), "hooks")},
+		IgnoredFor:  w.cfg.IgnoredFor,
 	}
 	results := workspace.Apply(context.Background(), w.cfg, env, p, scope, include)
 	for _, r := range results {

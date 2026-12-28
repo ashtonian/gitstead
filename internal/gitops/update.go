@@ -147,6 +147,10 @@ type FreshStart struct {
 	ArchiveDir, ArchiveName string
 	// Base and Repo are RemoveOptions' for that archive.
 	Base, Repo string
+	// Clean deletes the copy's ignored files, those Ignored keeps archived
+	// first, so that nothing of its last agent's is left.
+	Clean   bool
+	Ignored IgnoredRules
 }
 
 // StartAfresh puts the clean copy at repoPath on opts.Branch, started over
@@ -154,9 +158,10 @@ type FreshStart struct {
 // records: a copy handed to a new agent starts where a new copy would.
 // Commits only the branch or HEAD has (Landed ones, when the copy is one
 // nobody needs) are archived first, since nothing but reflogs would hold
-// them; it returns the archive's path, "" when there were none. A copy git is
-// busy in, or whose commits can't be archived, is left as it was, and git
-// refuses, leaving it so too, when a change is in the way.
+// them, with the ignored files opts keeps of those it cleans; it returns the
+// archive's path, "" when there was nothing to save. A copy git is busy in, or
+// that can't be archived, is left as it was, and git refuses, leaving it on
+// its branch, when a change is in the way.
 func StartAfresh(ctx context.Context, repoPath string, opts FreshStart) (archived string, err error) {
 	branch, ref := opts.Branch, opts.Ref
 	err = checkSwitchable(ctx, repoPath, branch)
@@ -170,10 +175,25 @@ func StartAfresh(ctx context.Context, repoPath string, opts FreshStart) (archive
 		scope = scopeWorktree
 	}
 	aopts := archiveOptions{scope: scope, branch: branch, ref: ref, base: opts.Base, repo: opts.Repo}
+	if opts.Clean {
+		aopts.ignored, err = ignoredToKeep(ctx, repoPath, opts.Base, opts.Ignored)
+		if err != nil {
+			err = fmt.Errorf("starting %s afresh: %w", branch, err)
+			return "", err
+		}
+	}
 	archived, err = archive(ctx, repoPath, opts.ArchiveDir, opts.ArchiveName, aopts)
 	if err != nil {
-		err = fmt.Errorf("archiving the commits only %s has: %w", branch, err)
+		err = fmt.Errorf("archiving what starting %s afresh drops: %w", branch, err)
 		return "", err
+	}
+	if opts.Clean {
+		// Before the switch, by the rules that ignored them: one the new
+		// checkout doesn't ignore would show as a change there.
+		err = cleanIgnored(ctx, repoPath)
+		if err != nil {
+			return archived, err
+		}
 	}
 	_, err = Git(ctx, repoPath, "switch", "--quiet", "--no-track", "--force-create", branch, ref)
 	if err != nil {

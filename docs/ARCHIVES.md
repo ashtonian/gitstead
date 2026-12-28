@@ -27,10 +27,13 @@ way, and gets its own bundle; a clone's Git LFS objects are kept beside its
 bundle (hardlinked).
 Every archive is recorded in the catalog, `gitstead archives ls`.
 
-Files git ignores are not work in this sense. A `.env`, build output, a
-dependency folder: none is inspected, archived or backed up, and all are
-deleted with the folder. Move what you need out first, or have a
-`post_clone` or `post_create` hook make it again.
+Files git ignores are not work in this sense: they never hold a folder back, no
+backup has them, and build output and dependency folders are deleted with it.
+The ones worth having are kept: those the repo's `.worktreeinclude` or
+[`ignored_files.keep`](CONFIGURATION.md#ignored-files) names are copied into the
+archive, up to `keep_max_mb`, unless the repo a copy was made from has them
+alike. A command says how many ignored files went and what it kept, and one
+that asks before it deletes says so first.
 
 Some folders are kept whatever they hold, and the command says why:
 
@@ -41,8 +44,7 @@ Some folders are kept whatever they hold, and the command says why:
 - One that is, or holds, a folder gitstead is configured to work in:
   `base_dir`, a workspace root, the archive, backup, mirror, cache and state
   folders. A repo tracked at `base_dir` itself, or one whose ignored files
-  are a workspace's replicas, would otherwise take everything in it along,
-  unarchived.
+  are a workspace's replicas, would otherwise take everything in it along.
 - One that holds another repo or copy on record (`it holds <path>, which
   gitstead keeps too; remove that first`): remove or move the inner one, then
   delete the outer.
@@ -88,10 +90,13 @@ cleanup lists each repo it kept and why: `discover --apply` prints them, and
 
 `gitstead archives restore <id> --to <dir>` rebuilds a clone from a bundle:
 its branches, tags and remotes, HEAD, the stash list, the index, working tree
-and untracked files, its LFS objects, and its submodules' archives in their
-places. The bundle stays in the catalog. Each bundle has a `.json` file beside
-it recording the source path, remotes, branch, what was saved and how to
-restore it by hand:
+and untracked files, its LFS objects, its submodules' archives in their
+places, and the ignored files that were kept. The bundle stays in the catalog.
+Each bundle has a `.json` file beside it recording the source path, remotes,
+branch, what was saved and how to restore it by hand. Ignored files are in the
+folder `<name>-<time>.ignored`, at their paths in the checkout; an archive of
+nothing else has no bundle, and restores into a clone at the commit the copy
+was on:
 
 ```bash
 git init restored && cd restored     # a bundle that leans on a repo: git clone <that repo> restored
@@ -146,9 +151,9 @@ forever, as before there was a retention.
 
 Pruning covers every archive in `backup.archive_dir` -- on record or not --
 and removes the whole archive: its bundle or archived clone, its description,
-its LFS objects and its submodules' archives. Deleted archives leave the
-catalog; a retired copy's tombstone in `ws show` names its archive as
-`(deleted)`. Each deletion is written to the operation log as
+its LFS objects, its ignored files and its submodules' archives. Deleted
+archives leave the catalog; a retired copy's tombstone in `ws show` names its
+archive as `(deleted)`. Each deletion is written to the operation log as
 `archive-prune`. The bundles `remote_sync.unpushed: bundle` keeps in
 `archive_dir/unpushed/` are not archives and are left alone.
 

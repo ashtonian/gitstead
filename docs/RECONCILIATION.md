@@ -24,7 +24,7 @@ Changes:
   ~ config           github.com/acme/api core.sshcommand: (unset) -> ssh -i '~/.ssh/id_work' -o IdentitiesOnly=yes
   ~ rename           github.com/acme/api-v2: github.com/acme/api -> github.com/acme/api-v2 (same repository (provider ID 4242))
   > move             github.com/acme/web: ~/repos/github.com/acme/web -> ~/repos/acme/web   [needs gitstead apply]
-  - remove-copy      app/agent-3: ~/workspaces/app/agent-3 (no longer wanted; unique work archived first)   [needs gitstead apply]
+  - remove-copy      app/agent-3: ~/workspaces/app/agent-3 (no longer wanted; unique work and kept ignored files archived first)   [needs gitstead apply]
   + create-copy      app/agent-4: ~/workspaces/app/agent-4   [gitstead apply or ws ensure]
 Changed by hand, left alone (reconcile.drift: overwrite restores them):
   ! github.com/acme/tools origin URL: gitstead set git@github.com:acme/tools.git, now git@work:acme/tools.git; config wants git@github.com:acme/tools.git

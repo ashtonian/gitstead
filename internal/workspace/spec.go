@@ -105,6 +105,9 @@ type Copy struct {
 	// Clone is the repo's clone config: how much of it a copy checks out,
 	// and how its submodules are cloned.
 	Clone config.CloneConfig
+	// Ignored is what becomes of the repo's ignored files: which of them the
+	// copy is given, an archive of it keeps, and whether a claim cleans it.
+	Ignored config.IgnoredConfig
 	// PostCreate is run in a new copy: the repo's post_create hooks, then the
 	// workspace's.
 	PostCreate []string
@@ -226,6 +229,7 @@ func Resolve(cfg *config.Config, st *state.State, decl config.Workspace, grow []
 			}
 			c.SSHKey, c.Config = reconcile.CopyAccess(cfg, key, repo.DiscoveredBy, repo.CloneURL)
 			c.Clone = cfg.CloneFor(key, repo.DiscoveredBy)
+			c.Ignored = cfg.IgnoredFor(key)
 			c.PostCreate = postCreate(cfg, key, repo.DiscoveredBy, w)
 			if spec.Isolation == config.IsolationWorktree {
 				c.Config = nil // worktrees share their repo's
@@ -271,6 +275,9 @@ func FromState(cfg *config.Config, st *state.State, ws *state.WorkspaceState) *S
 		r := Replica{Agent: rs.Agent, Path: rs.Path, OnDemand: onDemand}
 		for _, cs := range rs.Copies {
 			c := Copy{Repo: cs.Repo, URL: cs.URL, Path: cs.Path, Branch: cs.Branch}
+			if cfg != nil {
+				c.Ignored = cfg.IgnoredFor(cs.Repo)
+			}
 			repo := st.Repos[cs.Repo]
 			if repo != nil {
 				c.Source = repo.LocalPath

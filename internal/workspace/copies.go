@@ -20,9 +20,10 @@ var ErrUnknownSource = errors.New("its repo isn't tracked, so gitstead doesn't k
 
 // CreateCopy makes copy c at its path from its source, by isolation: a
 // linked worktree, or a clone taking its objects from the source. It checks
-// out as much of the repo as the repo's clone config asks for. A copy whose
-// submodules can't all be checked out is made otherwise, and a
-// *gitops.SubmoduleError says so.
+// out as much of the repo as the repo's clone config asks for, and carries in
+// the ignored files c.Ignored names. A copy whose submodules can't all be
+// checked out, or that can't be given those files, is made otherwise, and a
+// *gitops.SubmoduleError or *gitops.CarryError says so.
 func CreateCopy(ctx context.Context, isolation, baseRef string, c Copy) error {
 	if c.Source == "" {
 		return ErrUnknownSource
@@ -52,7 +53,20 @@ func CreateCopy(ctx context.Context, isolation, baseRef string, c Copy) error {
 	if err != nil {
 		return err
 	}
-	return made
+	_, err = gitops.CarryIgnored(ctx, c.Source, c.Path, reconcile.IgnoredRules(c.Ignored))
+	err = errors.Join(made, err)
+	return err
+}
+
+// InspectIgnored lists the ignored files of copy c, which removing it
+// deletes, and which of them an archive keeps. A copy missing from disk has
+// none.
+func InspectIgnored(ctx context.Context, c Copy) (gitops.IgnoredFiles, error) {
+	if !exists(c.Path) {
+		return gitops.IgnoredFiles{}, nil
+	}
+	found, err := gitops.InspectIgnored(ctx, c.Path, KeeperOf(ctx, c), reconcile.IgnoredRules(c.Ignored))
+	return found, err
 }
 
 // SourceOf returns where copy c's repo is: its tracked clone, else what the
@@ -171,7 +185,8 @@ type Removal struct {
 
 // RemoveCopy deletes copy c from disk: a worktree from its repo, where its
 // branch stays, or a whole clone. Unless how.Discard is set, work removal
-// would lose is saved first, and on any failure the copy is left in place.
+// would lose is saved first, with the ignored files c.Ignored keeps, and on
+// any failure the copy is left in place.
 // It returns the archive path, or "" when nothing needed saving.
 func RemoveCopy(ctx context.Context, isolation string, c Copy, how Removal) (string, error) {
 	_, statErr := os.Lstat(c.Path)
@@ -185,7 +200,8 @@ func RemoveCopy(ctx context.Context, isolation string, c Copy, how Removal) (str
 		err := fmt.Errorf("%s is not a git working copy; left in place", c.Path)
 		return "", err
 	}
-	opts := gitops.RemoveOptions{Discard: how.Discard, Repo: c.Repo, Guard: how.Guard}
+	rules := reconcile.IgnoredRules(c.Ignored)
+	opts := gitops.RemoveOptions{Discard: how.Discard, Repo: c.Repo, Guard: how.Guard, Ignored: rules}
 	if isolation == config.IsolationWorktree {
 		source := SourceOf(ctx, c)
 		if source == "" {

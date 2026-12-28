@@ -345,7 +345,7 @@ func (pl *planner) workspace(spec *Spec, ws *state.WorkspaceState) {
 				continue
 			}
 			pl.add(reconcile.Action{Kind: KindRemoveCopy, Target: target, From: rc.Path, Disruptive: true,
-				Note: "no longer wanted; unique work archived first", Run: removeCopy(spec.Name, rr.Agent, rc.Path)})
+				Note: "no longer wanted; unique work and kept ignored files archived first", Run: removeCopy(spec.Name, rr.Agent, rc.Path)})
 		}
 	}
 }

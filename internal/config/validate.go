@@ -132,6 +132,10 @@ func (c *Config) validate() error {
 	if err != nil {
 		return err
 	}
+	err = validateIgnored(c)
+	if err != nil {
+		return err
+	}
 	err = validateFleets(c)
 	return err
 }

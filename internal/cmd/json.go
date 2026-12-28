@@ -214,6 +214,8 @@ type retiredJSON struct {
 type copyRefJSON struct {
 	Copy string `json:"copy"`
 	Path string `json:"path"`
+	// Ignored are the ignored files that go with it, when it has some.
+	Ignored *gitops.IgnoredFiles `json:"ignored,omitempty"`
 }
 
 func (d *retiredJSON) add(spec *workspace.Spec, r workspace.Retired) {
@@ -221,7 +223,11 @@ func (d *retiredJSON) add(spec *workspace.Spec, r workspace.Retired) {
 		d.Removed = []copyRefJSON{}
 	}
 	for _, l := range r.Removed {
-		ref := copyRefJSON{l.Label(spec), l.Path}
+		ref := copyRefJSON{Copy: l.Label(spec), Path: l.Path}
+		found, held := r.Ignored[l.Path]
+		if held {
+			ref.Ignored = &found
+		}
 		d.Removed = append(d.Removed, ref)
 	}
 	for _, k := range r.Kept {

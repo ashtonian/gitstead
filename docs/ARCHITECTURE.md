@@ -237,11 +237,13 @@ check the folder               --> is, or holds, a configured folder, or holds a
 check git is idle              --> index.lock, a ref lock, gc, rebase/merge under way? keep it
 check nothing works in it      --> a process with its working directory there? keep it
 inspect unique work            --> uncommitted, untracked, stash, unpushed refs,
-                                   submodules', LFS objects; never ignored files,
-                                   which are deleted unarchived
-  nothing unique               --> delete
-  something unique             --> bundle it, then verify the bundle; write its .json
-                                   description; sync it all to disk; then delete
+                                   submodules', LFS objects
+choose ignored files to keep   --> those ignored_files names, up to keep_max_mb, that
+                                   its source hasn't alike; the rest go with the folder
+  nothing unique, none to keep --> delete
+  otherwise                    --> bundle the work, then verify the bundle; copy the
+                                   ignored files; write its .json description; sync it
+                                   all to disk; then delete
 record the archive             --> catalog in state; `archives ls` also finds any on disk
                                    that a run interrupted before recording
 ```

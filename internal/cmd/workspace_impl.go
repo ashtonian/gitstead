@@ -405,7 +405,8 @@ type WSRemoveCmd struct {
 	Name    string        `arg:"" help:"Workspace to remove." predictor:"workspace"`
 	Delete  bool          `help:"Also retire each copy: archive its unique work, then remove it."`
 	Yes     bool          `help:"Skip confirmation."`
-	Force   bool          `help:"Discard copies' unique work instead of archiving it."`
+	DryRun  bool          `name:"dry-run" help:"Show what would be removed, the ignored files in each copy included, without removing it."`
+	Force   bool          `help:"Discard copies' unique work instead of archiving it, and every ignored file with it."`
 	Offsite bool          `help:"Push each copy's WIP and unpushed commits offsite (remote_sync) before deleting it; a copy that can't be pushed is kept."`
 	Stop    bool          `help:"Stop running agents first, instead of keeping their copies."`
 	Timeout time.Duration `help:"With --stop, how long to wait for each run to end, and then for what it started to leave the replica." default:"30s"`
@@ -430,6 +431,16 @@ func (c *WSRemoveCmd) Run(ctx *Context) error {
 	spec := workspace.FromState(cfg, st, ws)
 	copies := spec.Copies()
 
+	if c.DryRun {
+		would := []copyRefJSON{}
+		if c.Delete {
+			would = wouldRemove(ctx.GoCtx(), spec, copies, c.Force)
+		} else {
+			fmt.Printf("Would forget workspace %q; its %d copies would stay on disk.\n", c.Name, len(copies))
+		}
+		err = ctx.finish(map[string][]copyRefJSON{"would_remove": would}, nil)
+		return err
+	}
 	if !c.Yes && ctx.JSON {
 		err = errNeedsYes("ws rm")
 		return err
@@ -441,6 +452,7 @@ func (c *WSRemoveCmd) Run(ctx *Context) error {
 			if c.Force {
 				action = "delete, discarding unique work in,"
 			}
+			printIgnored(ctx.GoCtx(), spec, copies, c.Force, false)
 		}
 		question := fmt.Sprintf("Remove workspace %q: %s its %d copies?", c.Name, action, len(copies))
 		if !confirm(question) {
@@ -530,21 +542,26 @@ func (c *WSRemoveCmd) Run(ctx *Context) error {
 	return err
 }
 
-// reportRetired prints what a retirement removed and kept.
+// reportRetired prints what a retirement removed, the ignored files that went
+// with it, and what it kept.
 func reportRetired(spec *workspace.Spec, r workspace.Retired, quiet bool) {
-	archived := map[string]string{}
+	archived := map[string]state.ArchiveEntry{}
 	for _, a := range r.Archives {
-		archived[a.Source] = a.Path
+		archived[a.Source] = a
 	}
 	for _, l := range r.Removed {
 		if quiet {
 			continue
 		}
-		archive := archived[l.Path]
-		if archive != "" {
-			fmt.Printf("  %s: removed, unique work archived to %s\n", l.Label(spec), tildify(archive))
+		archive, saved := archived[l.Path]
+		if saved {
+			fmt.Printf("  %s: removed, %s archived to %s\n", l.Label(spec), orDefault(archive.Work, "unique work"), tildify(archive.Path))
 		} else {
 			fmt.Printf("  %s: removed\n", l.Label(spec))
+		}
+		found, held := r.Ignored[l.Path]
+		if held {
+			fmt.Printf("    deleted %s%s\n", found, found.Fate())
 		}
 	}
 	for _, k := range r.Kept {

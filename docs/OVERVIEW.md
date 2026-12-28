@@ -70,7 +70,8 @@ gitstead **does**:
   schedule, and bring them in line when config changes (`plan`, `apply`);
 - back up uncommitted work without touching your working tree, index or
   branches, locally and optionally offsite, and restore it exactly;
-- delete nothing until what only it holds is archived and verified;
+- delete no folder until the work only it holds is archived and verified, and
+  say which [ignored files](CONFIGURATION.md#ignored-files) go with it;
 - put several coding agents on a repo at once, each in a copy of its own, and
   open them side by side.
 

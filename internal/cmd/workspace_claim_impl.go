@@ -18,6 +18,7 @@ import (
 	"github.com/ashtonian/gitstead/internal/config"
 	"github.com/ashtonian/gitstead/internal/filelock"
 	"github.com/ashtonian/gitstead/internal/gitops"
+	"github.com/ashtonian/gitstead/internal/hook"
 	"github.com/ashtonian/gitstead/internal/pathutil"
 	"github.com/ashtonian/gitstead/internal/reconcile"
 	"github.com/ashtonian/gitstead/internal/state"
@@ -349,12 +350,12 @@ func claimReplica(ctx *Context, cfg *config.Config, st *state.State, name string
 		}
 		ws := st.Workspaces[name]
 		if ws == nil {
-			err := fmt.Errorf("workspace %q is not created; run 'gitstead ws create %s' first", name, name)
+			err = fmt.Errorf("workspace %q is not created; run 'gitstead ws create %s' first", name, name)
 			return nil, err
 		}
 		spec := workspace.FromState(cfg, st, ws)
 		if spec.Shared() {
-			err := fmt.Errorf("every agent of %q works in its one folder, so it has no replica to claim", name)
+			err = fmt.Errorf("every agent of %q works in its one folder, so it has no replica to claim", name)
 			return nil, err
 		}
 		picked, err := workspace.Pick(ctx.GoCtx(), spec, ws, st.Dir(), holder, unready, fetched)
@@ -412,13 +413,18 @@ func claimReplica(ctx *Context, cfg *config.Config, st *state.State, name string
 // failsEveryReplica reports whether err, from readying a replica under ctx,
 // is likely to come back with every other. Submodules that can't be checked
 // out are one such, and leave the replica with changes, which hold it: going on
-// would do that to the next one too.
+// would do that to the next one too. The ignored files each is given come from
+// the same clone, and each cleaned one runs the same hooks.
 func failsEveryReplica(ctx context.Context, err error) bool {
 	var submodules *gitops.SubmoduleError
+	var carry *gitops.CarryError
+	var hooks *hook.Error
 	everyones := ctx.Err() != nil ||
 		errors.Is(err, errRepoUnfetched) ||
 		errors.Is(err, filelock.ErrLocked) ||
-		errors.As(err, &submodules)
+		errors.As(err, &submodules) ||
+		errors.As(err, &carry) ||
+		errors.As(err, &hooks)
 	return everyones
 }
 
@@ -446,7 +452,8 @@ func readyReplica(ctx *Context, cfg *config.Config, st *state.State, name string
 	if err != nil || !vacant {
 		return false, nil, err
 	}
-	archives, err := startAfresh(ctx, cfg, st, spec, picked.Agent)
+	used := !picked.New
+	archives, err := startAfresh(ctx, cfg, st, spec, picked.Agent, used)
 	if err != nil {
 		return false, archives, err
 	}
@@ -454,13 +461,14 @@ func readyReplica(ctx *Context, cfg *config.Config, st *state.State, name string
 }
 
 // reportLanded says where starting agent's replica of workspace name afresh
-// archived its last agent's landed commits.
+// archived its last agent's landed commits, and the ignored files kept of
+// those it cleaned.
 func reportLanded(ctx *Context, name, agent string, archives []state.ArchiveEntry) {
 	if ctx.Quiet {
 		return
 	}
 	for _, a := range archives {
-		fmt.Fprintf(os.Stderr, "gitstead: %s/%s: its last agent's merged commits archived to %s\n", name, agent, tildify(a.Path))
+		fmt.Fprintf(os.Stderr, "gitstead: %s/%s: what its last agent left, merged since or ignored by git, archived to %s (%s)\n", name, agent, tildify(a.Path), a.Work)
 	}
 }
 
@@ -584,10 +592,12 @@ func makeReplica(ctx *Context, cfg *config.Config, st *state.State, name, agent 
 // startAfresh puts each copy of agent's replica, fetched, back on the
 // agent's branch at its base, records the archives of the commits that
 // leaves on no branch -- a vacant replica's are its last agent's landed
-// ones -- and forgets the pull request that agent published from it. It
-// returns those archives, failing or not.
-func startAfresh(ctx *Context, cfg *config.Config, st *state.State, spec *workspace.Spec, agent string) ([]state.ArchiveEntry, error) {
-	archives, startErr := spec.StartAfresh(ctx.GoCtx(), st.Workspaces[spec.Name], agent, cfg.Backup.ArchiveDir)
+// ones -- and forgets the pull request that agent published from it. With
+// used, the replica was another agent's: copies whose ignored files are to be
+// cleaned are, and get their post_create hooks again. It returns those
+// archives, failing or not.
+func startAfresh(ctx *Context, cfg *config.Config, st *state.State, spec *workspace.Spec, agent string, used bool) ([]state.ArchiveEntry, error) {
+	archives, startErr := spec.StartAfresh(ctx.GoCtx(), st.Workspaces[spec.Name], agent, cfg.Backup.ArchiveDir, used)
 	err := st.Update(ctx.GoCtx(), cfg.LockTimeout, func(st *state.State) error {
 		st.Bury(nil, archives)
 		ws := st.Workspaces[spec.Name]
@@ -604,6 +614,10 @@ func startAfresh(ctx *Context, cfg *config.Config, st *state.State, spec *worksp
 		return nil
 	})
 	err = errors.Join(startErr, err)
+	if err != nil || !used {
+		return archives, err
+	}
+	err = rerunPostCreate(ctx, cfg, st, spec, agent)
 	return archives, err
 }
 
@@ -633,6 +647,7 @@ func reapOnDemand(ctx *Context, cfg *config.Config, st *state.State, name, agent
 	guard := deletionGuard(cfg, st)
 	opts := workspace.RetireOptions{StateDir: st.Dir(), ArchiveDir: cfg.Backup.ArchiveDir, Timeout: cfg.Sync.CloneTimeout, Guard: guard}
 	retired := workspace.Retire(ctx.GoCtx(), spec, ws, agent, nil, opts)
+	reportIgnoredDeleted(ctx, spec, retired)
 	byAgent := map[string]workspace.Retired{agent: retired}
 	err = recordRetired(ctx.GoCtx(), cfg, st, name, byAgent, false)
 	if err != nil {

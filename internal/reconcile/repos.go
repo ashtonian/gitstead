@@ -387,6 +387,13 @@ func CloneOptions(sshKey string, c config.CloneConfig) gitops.CloneOptions {
 	}
 }
 
+// IgnoredRules is how a repo's ignored files are carried and kept, as config c
+// has it.
+func IgnoredRules(c config.IgnoredConfig) gitops.IgnoredRules {
+	rules := gitops.IgnoredRules{Carry: c.Carry, Keep: c.Keep, KeepMaxBytes: int64(c.KeepMaxMB) << 20}
+	return rules
+}
+
 // WriteManagedConfig sets each wanted key that isn't set, and returns what it
 // manages. A key already set to the wanted value is managed too; one set to
 // something else was set by hand and is left for the next plan to report.

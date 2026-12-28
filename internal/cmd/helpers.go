@@ -104,7 +104,10 @@ func agentEnv(ctx context.Context, cfg *config.Config, st *state.State, ws, agen
 // moving them into the archive through cloneArchiver.
 func staleCleanup(ctx *Context, cfg *config.Config, st *state.State) discovery.Cleanup {
 	take := repoTaker(cfg, st)
-	remove := archivingRemover(ctx.GoCtx(), ctx.Logger(), cfg.Backup.ArchiveDir, cfg.Sync.CloneTimeout, take)
+	remove := archivingRemover(ctx.GoCtx(), ctx.Logger(), cfg.Backup.ArchiveDir, cfg.Sync.CloneTimeout, take, func(key string) gitops.IgnoredRules {
+		rules := ignoredRules(cfg, key)
+		return rules
+	})
 	if cfg.Cleanup.Policy == "archive" {
 		remove = cloneArchiver(ctx.GoCtx(), ctx.Logger(), cfg.Backup.ArchiveDir, cfg.Sync.CloneTimeout, take)
 	}
@@ -199,8 +202,8 @@ func leansOn(st *state.State, archiveDir, key, path string) bool {
 // archivingRemover deletes stale clones through gitops.RemoveClone: unique work
 // is bundled into archiveDir first, and a clone that can't be inspected or
 // archived is kept. A repo other archives lean on has its whole history
-// bundled.
-func archivingRemover(ctx context.Context, log *slog.Logger, archiveDir string, timeout time.Duration, take func(context.Context, string, string) (takenRepo, error)) discovery.RemoveFunc {
+// bundled. ignored says which of a repo's ignored files its archive keeps.
+func archivingRemover(ctx context.Context, log *slog.Logger, archiveDir string, timeout time.Duration, take func(context.Context, string, string) (takenRepo, error), ignored func(string) gitops.IgnoredRules) discovery.RemoveFunc {
 	remove := func(key string, repo *state.RepoState) (*state.ArchiveEntry, error) {
 		taken, err := take(ctx, key, repo.LocalPath)
 		if err != nil {
@@ -210,12 +213,21 @@ func archivingRemover(ctx context.Context, log *slog.Logger, archiveDir string, 
 		defer taken.release()
 		rctx, cancel := ctxutil.WithTimeout(ctx, timeout)
 		defer cancel()
-		opts := gitops.RemoveOptions{KeepHistory: taken.leansOn, Repo: key, Guard: taken.guard}
+		rules := ignored(key)
+		went, err := ignoredOfRepo(rctx, repo.LocalPath, rules)
+		if err != nil {
+			log.Warn("stale repo kept", "repo", key, "path", repo.LocalPath, "error", err)
+			return nil, err
+		}
+		opts := gitops.RemoveOptions{KeepHistory: taken.leansOn, Repo: key, Guard: taken.guard, Ignored: rules}
 		archived, err := gitops.RemoveClone(rctx, repo.LocalPath, archiveDir, key, opts)
 		err = ctxutil.TimedOut(rctx, err, "archiving and deleting "+repo.LocalPath, timeout, "sync.clone_timeout")
 		if err != nil {
 			log.Warn("stale repo kept", "repo", key, "path", repo.LocalPath, "error", err)
 			return nil, err
+		}
+		if went != "" {
+			log.Info("deleted ignored files with stale repo", "repo", key, "path", repo.LocalPath, "files", went)
 		}
 		if archived == "" {
 			return nil, nil

@@ -190,6 +190,7 @@ func retireHeld(ctx *Context, cfg *config.Config, st *state.State, name, agent s
 	guard := deletionGuard(cfg, st)
 	opts := workspace.RetireOptions{StateDir: st.Dir(), ArchiveDir: cfg.Backup.ArchiveDir, Timeout: cfg.Sync.CloneTimeout, Leased: true, Guard: guard}
 	retired := workspace.Retire(ctx.GoCtx(), spec, ws, agent, nil, opts)
+	reportIgnoredDeleted(ctx, spec, retired)
 	byAgent := map[string]workspace.Retired{agent: retired}
 	err = recordRetired(ctx.GoCtx(), cfg, st, name, byAgent, false)
 	if err != nil {
