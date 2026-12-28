@@ -17,15 +17,11 @@ import (
 )
 
 func (c *SyncCmd) Run(ctx context.Context, rt *Runtime) error {
-	rt.verifyMuxyProjects = true
-	cfg, err := rt.LoadConfig(ctx)
+	s, err := open(ctx, rt)
 	if err != nil {
 		return err
 	}
-	st, err := rt.LoadState()
-	if err != nil {
-		return err
-	}
+	cfg, st := s.cfg, s.st
 	opts := syncrun.Options{
 		Selection:   reconcile.Selection{Repos: c.Repos, Tag: c.Tag, Set: c.Set},
 		Force:       c.Force,
@@ -36,7 +32,7 @@ func (c *SyncCmd) Run(ctx context.Context, rt *Runtime) error {
 		ScheduleLog: rt.Getenv(scheduler.LogEnv),
 	}
 	report := syncReporter{RetireReporter: claimReporter{rt}, rt: rt, auto: cfg.Reconcile.Auto}
-	done, err := rt.syncs(ctx, cfg, st).Run(ctx, opts, report)
+	done, err := rt.syncs(s).Run(ctx, opts, report)
 	if err != nil {
 		return err
 	}

@@ -35,16 +35,12 @@ type ArchivesListCmd struct {
 }
 
 func (c *ArchivesListCmd) Run(ctx context.Context, rt *Runtime) error {
-	cfg, err := rt.LoadConfig(ctx)
-	if err != nil {
-		return err
-	}
-	st, err := rt.LoadState()
+	s, err := open(ctx, rt)
 	if err != nil {
 		return err
 	}
 	var rows []state.ArchiveEntry
-	for _, a := range rt.archives(ctx, cfg, st).Catalog() {
+	for _, a := range rt.archives(s).Catalog() {
 		if c.Workspace != "" && a.Workspace != c.Workspace {
 			continue
 		}
@@ -93,15 +89,11 @@ type ArchivesShowCmd struct {
 }
 
 func (c *ArchivesShowCmd) Run(ctx context.Context, rt *Runtime) error {
-	cfg, err := rt.LoadConfig(ctx)
+	s, err := open(ctx, rt)
 	if err != nil {
 		return err
 	}
-	st, err := rt.LoadState()
-	if err != nil {
-		return err
-	}
-	a, meta, err := rt.archives(ctx, cfg, st).Describe(c.ID)
+	a, meta, err := rt.archives(s).Describe(c.ID)
 	if err != nil {
 		return err
 	}
@@ -165,15 +157,11 @@ type ArchivesRestoreCmd struct {
 }
 
 func (c *ArchivesRestoreCmd) Run(ctx context.Context, rt *Runtime) error {
-	cfg, err := rt.LoadConfig(ctx)
+	s, err := open(ctx, rt)
 	if err != nil {
 		return err
 	}
-	st, err := rt.LoadState()
-	if err != nil {
-		return err
-	}
-	restored, err := rt.archives(ctx, cfg, st).Restore(ctx, c.ID, archives.RestoreOptions{To: c.To, Base: c.Base})
+	restored, err := rt.archives(s).Restore(ctx, c.ID, archives.RestoreOptions{To: c.To, Base: c.Base})
 	if err != nil {
 		tracked := (*archives.TrackedError)(nil)
 		if errors.As(err, &tracked) {
@@ -195,7 +183,7 @@ func (c *ArchivesRestoreCmd) Run(ctx context.Context, rt *Runtime) error {
 	}
 	// Tracked by hand, its repo is never judged stale again: it is gone
 	// upstream, and you asked for it back.
-	added, err := rt.inventory(ctx, cfg, st).Adopt(ctx, dest, inventory.AdoptOptions{}, addReporter{rt})
+	added, err := rt.inventory(s).Adopt(ctx, dest, inventory.AdoptOptions{}, addReporter{rt})
 	err = addedOutcome(added, err)
 	if err != nil {
 		err = rt.finish(doc, fmt.Errorf("restored %s to %s, but tracking it: %w; run gitstead adopt %s", id, dest, err, dest))
@@ -213,15 +201,11 @@ type ArchivesRemoveCmd struct {
 }
 
 func (c *ArchivesRemoveCmd) Run(ctx context.Context, rt *Runtime) error {
-	cfg, err := rt.LoadConfig(ctx)
+	s, err := open(ctx, rt)
 	if err != nil {
 		return err
 	}
-	st, err := rt.LoadState()
-	if err != nil {
-		return err
-	}
-	service := rt.archives(ctx, cfg, st)
+	service := rt.archives(s)
 	var doomed []state.ArchiveEntry
 	for _, id := range c.IDs {
 		a, findErr := service.Find(id)
@@ -276,20 +260,17 @@ type ArchivesPruneCmd struct {
 }
 
 func (c *ArchivesPruneCmd) Run(ctx context.Context, rt *Runtime) error {
-	cfg, err := rt.LoadConfig(ctx)
+	s, err := open(ctx, rt)
 	if err != nil {
 		return err
 	}
-	st, err := rt.LoadState()
-	if err != nil {
-		return err
-	}
+	cfg := s.cfg
 	if cfg.Backup.ArchiveRetention == 0 {
 		fmt.Fprintln(rt.Out, "backup.archive_retention is 0: archives are kept forever.")
 		err = rt.finish(archivePrune{Deleted: []prunedArchive{}}, nil)
 		return err
 	}
-	pruned, err := rt.archives(ctx, cfg, st).Prune(ctx, c.DryRun)
+	pruned, err := rt.archives(s).Prune(ctx, c.DryRun)
 	res := newArchivePrune(pruned)
 	verb := "Deleted"
 	if c.DryRun {

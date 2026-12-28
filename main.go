@@ -12,10 +12,11 @@ import (
 	"time"
 
 	"github.com/alecthomas/kong"
-	"github.com/ashtonian/gitstead/internal/cmd"
-	"github.com/ashtonian/gitstead/internal/gitenv"
 	"github.com/ashtonian/pkg/config/kongprovider"
 	"github.com/willabides/kongplete"
+
+	"github.com/ashtonian/gitstead/internal/cmd"
+	"github.com/ashtonian/gitstead/internal/gitenv"
 )
 
 var (
@@ -107,7 +108,7 @@ func main() {
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "error: %v\n", err)
 	}
-	cmd.SyncMuxyProjects(ctx, rt)
+	cmd.SyncMuxyProjects(ctx, rt, cmd.Syncs(command.Command()))
 	code := cmd.Conclude(rt, err)
 	if code != 0 {
 		os.Exit(code)

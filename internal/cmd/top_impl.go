@@ -27,10 +27,11 @@ type TopCmd struct {
 }
 
 func (c *TopCmd) Run(ctx context.Context, rt *Runtime) error {
-	cfg, err := rt.LoadConfig(ctx)
+	s, err := openConfig(ctx, rt)
 	if err != nil {
 		return err
 	}
+	cfg := s.cfg
 	pass, err := reconcile.Selection{Repos: c.Repos, Tag: c.Tag, Set: c.Set}.Predicate(cfg)
 	if err != nil {
 		return err

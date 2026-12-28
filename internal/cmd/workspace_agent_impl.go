@@ -25,14 +25,11 @@ type WSEnvCmd struct {
 }
 
 func (c *WSEnvCmd) Run(ctx context.Context, rt *Runtime) error {
-	cfg, err := rt.LoadConfig(ctx)
+	s, err := open(ctx, rt)
 	if err != nil {
 		return err
 	}
-	st, err := rt.LoadState()
-	if err != nil {
-		return err
-	}
+	st := s.st
 	name, agent := c.Name, c.Agent
 	if agent == "" {
 		here, wdErr := os.Getwd()
@@ -50,7 +47,7 @@ func (c *WSEnvCmd) Run(ctx context.Context, rt *Runtime) error {
 		}
 		name, agent = ws, a
 	}
-	env, err := rt.runs(cfg, st).Env(ctx, name, agent)
+	env, err := rt.runs(s).Env(ctx, name, agent)
 	if err != nil {
 		return err
 	}
@@ -97,11 +94,7 @@ func (c *WSWaitingCmd) Run(ctx context.Context, rt *Runtime) error {
 }
 
 func (c *WSWaitingCmd) note(ctx context.Context, rt *Runtime, ws, agent string) error {
-	cfg, err := rt.LoadConfig(ctx)
-	if err != nil {
-		return err
-	}
-	st, err := rt.LoadState()
+	s, err := open(ctx, rt)
 	if err != nil {
 		return err
 	}
@@ -111,7 +104,7 @@ func (c *WSWaitingCmd) note(ctx context.Context, rt *Runtime, ws, agent string) 
 	if run != nil {
 		pid = run.PID
 	}
-	service := rt.runs(cfg, st)
+	service := rt.runs(s)
 	if c.Clear {
 		err = service.Working(ctx, ws, agent, pid)
 		return err

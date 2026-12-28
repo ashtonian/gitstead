@@ -10,6 +10,7 @@ import (
 	"github.com/ashtonian/gitstead/internal/config"
 	"github.com/ashtonian/gitstead/internal/jump"
 	"github.com/ashtonian/gitstead/internal/shellutil"
+	"github.com/ashtonian/gitstead/internal/state"
 )
 
 // targetFlags pick a place gitstead knows from a short query.
@@ -20,16 +21,12 @@ type targetFlags struct {
 
 // resolve finds the one target the query means. When several fit equally
 // well it asks which, on a terminal, else lists them.
-func (f targetFlags) resolve(ctx context.Context, rt *Runtime) (jump.Target, error) {
-	st, err := rt.LoadState()
-	if err != nil {
-		return jump.Target{}, err
-	}
+func (f targetFlags) resolve(ctx context.Context, rt *Runtime, st *state.State) (jump.Target, error) {
 	query := strings.Join(f.Query, " ")
 	best := jump.Best(jump.Find(jump.OfKind(jump.Targets(st), f.Kind), query))
 	switch {
 	case len(best) == 0:
-		err = fmt.Errorf("nothing matches %q; `gitstead status` and `gitstead ws ls` list what gitstead knows", query)
+		err := fmt.Errorf("nothing matches %q; `gitstead status` and `gitstead ws ls` list what gitstead knows", query)
 		return jump.Target{}, err
 	case len(best) == 1:
 		target := best[0].Target
@@ -41,7 +38,7 @@ func (f targetFlags) resolve(ctx context.Context, rt *Runtime) (jump.Target, err
 		for _, m := range best {
 			labels = append(labels, m.Label)
 		}
-		err = fmt.Errorf("%q matches %s; give more of the name", query, strings.Join(labels, ", "))
+		err := fmt.Errorf("%q matches %s; give more of the name", query, strings.Join(labels, ", "))
 		return jump.Target{}, err
 	}
 	var options []string
@@ -63,7 +60,11 @@ type PathCmd struct {
 }
 
 func (c *PathCmd) Run(ctx context.Context, rt *Runtime) error {
-	t, err := c.resolve(ctx, rt)
+	s, err := openState(rt)
+	if err != nil {
+		return err
+	}
+	t, err := c.resolve(ctx, rt, s.st)
 	if err != nil {
 		return err
 	}
@@ -89,7 +90,11 @@ type CdCmd struct {
 }
 
 func (c *CdCmd) Run(ctx context.Context, rt *Runtime) error {
-	t, err := c.resolve(ctx, rt)
+	s, err := openState(rt)
+	if err != nil {
+		return err
+	}
+	t, err := c.resolve(ctx, rt, s.st)
 	if err != nil {
 		return err
 	}
@@ -116,23 +121,23 @@ func (c *OpenCmd) Run(ctx context.Context, rt *Runtime) error {
 		err := errNoJSON("open, which hands the folder to your editor or browser,")
 		return err
 	}
-	t, err := c.resolve(ctx, rt)
+	s, err := openState(rt)
+	if err != nil {
+		return err
+	}
+	t, err := c.resolve(ctx, rt, s.st)
 	if err != nil {
 		return err
 	}
 	if c.Web {
-		st, stateErr := rt.LoadState()
-		if stateErr != nil {
-			return stateErr
-		}
-		err = jump.OpenWeb(ctx, st, t)
+		err = jump.OpenWeb(ctx, s.st, t)
 		return err
 	}
-	cfg, err := rt.LoadConfig(ctx)
+	s, err = openConfig(ctx, rt)
 	if err != nil {
 		return err
 	}
-	editor := rt.editor(cfg)
+	editor := rt.editor(s.cfg)
 	if editor == "" {
 		err = errors.New("no editor: set editor in config, or $VISUAL or $EDITOR")
 		return err

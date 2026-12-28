@@ -38,18 +38,15 @@ type InstallAgentCmd struct {
 }
 
 func (c *InstallAgentCmd) Run(ctx context.Context, rt *Runtime) error {
-	cfg, err := rt.LoadConfig(ctx)
+	s, err := open(ctx, rt)
 	if err != nil {
 		return err
 	}
-	st, err := rt.LoadState()
-	if err != nil {
-		return err
-	}
+	cfg, st := s.cfg, s.st
 	if c.Name == "" {
 		c.Name = scheduler.DefaultName
 	}
-	service, err := rt.schedules(st)
+	service, err := rt.schedules(s)
 	if err != nil {
 		return err
 	}

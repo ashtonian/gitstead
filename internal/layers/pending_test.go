@@ -7,13 +7,6 @@ var pending = map[string][]string{
 	"internal/cmd/bootstrap_impl.go": {
 		"config.FilesFor",
 	},
-	"internal/cmd/helpers.go": {
-		".Update",
-	},
-	"internal/cmd/root.go": {
-		"config.DefaultConfigPath",
-		"config.DefaultStatePath",
-	},
 	"internal/cmd/top_impl.go": {
 		"activity.NewTracker",
 	},

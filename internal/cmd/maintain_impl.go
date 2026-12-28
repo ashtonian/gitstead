@@ -18,16 +18,12 @@ type MaintainCmd struct {
 }
 
 func (c *MaintainCmd) Run(ctx context.Context, rt *Runtime) error {
-	cfg, err := rt.LoadConfig(ctx)
-	if err != nil {
-		return err
-	}
-	st, err := rt.LoadState()
+	s, err := open(ctx, rt)
 	if err != nil {
 		return err
 	}
 	sel := reconcile.Selection{Repos: c.Repos, Tag: c.Tag, Set: c.Set}
-	outcomes, err := rt.copies(ctx, cfg, st).Maintain(ctx, sel, c.DryRun)
+	outcomes, err := rt.copies(s).Maintain(ctx, sel, c.DryRun)
 	if err != nil {
 		return err
 	}

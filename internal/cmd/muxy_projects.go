@@ -17,12 +17,13 @@ import (
 // apply, rm, retire, prune) Muxy follows, with no command left to remember
 // it. A command that loaded no config or state changed no workspaces, and
 // one that leaves state agreeing with the projects recorded neither reads
-// state again nor calls muxy. sync always asks Muxy: a project deleted there
-// by hand comes back, and one kept for its terminals goes once they end.
+// state again nor calls muxy. With verify, which main gives after a command
+// that syncs (Syncs), Muxy is asked all the same: a project deleted there by
+// hand comes back, and one kept for its terminals goes once they end.
 //
 // It never fails the command. What goes wrong is logged, noted on stderr
 // unless --quiet, and tried again by the next command.
-func SyncMuxyProjects(ctx context.Context, rt *Runtime) {
+func SyncMuxyProjects(ctx context.Context, rt *Runtime, verify bool) {
 	s := rt.openedSession()
 	if s == nil || !s.cfg.Launchers.Muxy.SyncProjects {
 		return
@@ -31,9 +32,7 @@ func SyncMuxyProjects(ctx context.Context, rt *Runtime) {
 	if interrupted != nil {
 		return
 	}
-	terminal := rt.terminal()
-	terminal.Confirm = nil // the command has ended: no question belongs here
-	synced, err := fleet.NewProjects(s.cfg, s.st, terminal).Sync(ctx, rt.verifyMuxyProjects)
+	synced, err := rt.muxyProjects(s).Sync(ctx, verify)
 	var failed *fleet.ProjectsError
 	if errors.As(err, &failed) {
 		if errors.Is(failed, launch.ErrNoMuxyServer) {
@@ -43,15 +42,20 @@ func SyncMuxyProjects(ctx context.Context, rt *Runtime) {
 			}
 			return
 		}
-		noteMuxyProjects(ctx, rt, failed)
+		noteMuxyProjects(rt, s.log, failed)
 	}
-	reportMuxyProjects(ctx, rt, synced.Changes)
+	reportMuxyProjects(rt, s.log, synced.Changes)
+}
+
+// Syncs reports whether command, as Kong names it, syncs as sync does.
+func Syncs(command string) bool {
+	syncs := command == "sync" || command == "bootstrap"
+	return syncs
 }
 
 // reportMuxyProjects logs each change SyncProjects made and prints those
 // worth a line.
-func reportMuxyProjects(ctx context.Context, rt *Runtime, changes []launch.ProjectChange) {
-	log := rt.Logger(ctx)
+func reportMuxyProjects(rt *Runtime, log *slog.Logger, changes []launch.ProjectChange) {
 	for _, ch := range changes {
 		attrs := []any{
 			slog.String("action", string(ch.Action)),
@@ -104,8 +108,8 @@ func muxyProjectLine(ch launch.ProjectChange, home string) string {
 
 // noteMuxyProjects reports a step of SyncMuxyProjects that failed, which
 // leaves Muxy's projects as they were.
-func noteMuxyProjects(ctx context.Context, rt *Runtime, failed *fleet.ProjectsError) {
-	rt.Logger(ctx).Warn("syncing muxy projects", slog.String("step", failed.Step), slog.Any("error", failed.Err))
+func noteMuxyProjects(rt *Runtime, log *slog.Logger, failed *fleet.ProjectsError) {
+	log.Warn("syncing muxy projects", slog.String("step", failed.Step), slog.Any("error", failed.Err))
 	if !rt.Quiet {
 		fmt.Fprintf(rt.Err, "note: Muxy projects not synced: %v\n", failed)
 	}

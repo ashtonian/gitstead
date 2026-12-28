@@ -131,16 +131,12 @@ func (w *fullWorld) answer(t *testing.T, choose ...func(options []string) (int, 
 // claim claims a replica of app as ws run does, for this process.
 func (w *fullWorld) claim(t *testing.T) (*workspace.Picked, error) {
 	t.Helper()
-	cfg, err := w.rt.LoadConfig(t.Context())
-	if err != nil {
-		t.Fatal(err)
-	}
-	st, err := w.rt.LoadState()
+	s, err := open(t.Context(), w.rt)
 	if err != nil {
 		t.Fatal(err)
 	}
 	holder := agents.Holder{PID: os.Getpid(), Profile: "sh", Started: time.Now()}
-	picked, _, err := claimOrAsk(t.Context(), w.rt, cfg, st, "app", holder)
+	picked, err := claimOrAsk(t.Context(), w.rt, s, "app", holder)
 	if picked != nil {
 		t.Cleanup(picked.Release)
 	}

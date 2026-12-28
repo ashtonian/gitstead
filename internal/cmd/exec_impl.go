@@ -19,17 +19,13 @@ func (c *ExecCmd) Run(ctx context.Context, rt *Runtime) error {
 		err := errors.New("no command given; usage: gitstead exec [--set/--tag/--repos] -- <command> [args]")
 		return err
 	}
-	cfg, err := rt.LoadConfig(ctx)
-	if err != nil {
-		return err
-	}
-	st, err := rt.LoadState()
+	s, err := open(ctx, rt)
 	if err != nil {
 		return err
 	}
 	sel := reconcile.Selection{Repos: c.Repos, Tag: c.Tag, Set: c.Set}
 	opts := inventory.ExecOptions{FailFast: c.FailFast}
-	results, err := rt.inventory(ctx, cfg, st).Exec(ctx, sel, c.Command, opts)
+	results, err := rt.inventory(s).Exec(ctx, sel, c.Command, opts)
 	if err != nil {
 		return err
 	}

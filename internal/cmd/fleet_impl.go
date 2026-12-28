@@ -52,14 +52,11 @@ func (f launchFlags) options() fleet.Options {
 }
 
 func (c *FleetOpenCmd) Run(ctx context.Context, rt *Runtime) error {
-	cfg, err := rt.LoadConfig(ctx)
+	s, err := open(ctx, rt)
 	if err != nil {
 		return err
 	}
-	st, err := rt.LoadState()
-	if err != nil {
-		return err
-	}
+	cfg := s.cfg
 	f := cfg.FindFleet(c.Name)
 	if f == nil {
 		err = fmt.Errorf("no fleet %q in config", c.Name)
@@ -69,7 +66,7 @@ func (c *FleetOpenCmd) Run(ctx context.Context, rt *Runtime) error {
 	if err != nil {
 		return err
 	}
-	service := rt.fleets(ctx, cfg, st)
+	service := rt.fleets(s)
 	if f.Host == "" && !c.NoEnsure && !c.Print {
 		var names []string
 		for _, part := range parts {
@@ -197,14 +194,11 @@ type FleetPlanCmd struct {
 }
 
 func (c *FleetPlanCmd) Run(ctx context.Context, rt *Runtime) error {
-	cfg, err := rt.LoadConfig(ctx)
+	s, err := open(ctx, rt)
 	if err != nil {
 		return err
 	}
-	st, err := rt.LoadState()
-	if err != nil {
-		return err
-	}
+	cfg := s.cfg
 	f := cfg.FindFleet(c.Name)
 	if f == nil {
 		err = fmt.Errorf("no fleet %q in config", c.Name)
@@ -224,7 +218,7 @@ func (c *FleetPlanCmd) Run(ctx context.Context, rt *Runtime) error {
 		fmt.Fprint(tw, "GROUP\t")
 	}
 	fmt.Fprintln(tw, "WORKSPACE\tAGENT\tSTATE\tPROFILE\tDIR")
-	service := rt.fleets(ctx, cfg, st)
+	service := rt.fleets(s)
 	opts := fleet.Options{Agent: c.Agent, Command: c.Cmd, Fresh: c.Fresh}
 	for _, part := range parts {
 		planned, planErr := service.Plan(ctx, f, part, opts)
@@ -252,16 +246,12 @@ func (c *FleetPlanCmd) Run(ctx context.Context, rt *Runtime) error {
 type FleetListCmd struct{}
 
 func (c *FleetListCmd) Run(ctx context.Context, rt *Runtime) error {
-	cfg, err := rt.LoadConfig(ctx)
-	if err != nil {
-		return err
-	}
-	st, err := rt.LoadState()
+	s, err := open(ctx, rt)
 	if err != nil {
 		return err
 	}
 	doc := []fleetListJSON{}
-	for _, listed := range rt.fleets(ctx, cfg, st).List() {
+	for _, listed := range rt.fleets(s).List() {
 		doc = append(doc, newFleetListJSON(listed))
 	}
 	if rt.JSON {
@@ -340,11 +330,11 @@ type FleetStatusCmd struct {
 }
 
 func (c *FleetStatusCmd) Run(ctx context.Context, rt *Runtime) error {
-	cfg, err := rt.LoadConfig(ctx)
+	s, err := openConfig(ctx, rt)
 	if err != nil {
 		return err
 	}
-	f := cfg.FindFleet(c.Name)
+	f := s.cfg.FindFleet(c.Name)
 	if f == nil {
 		err = fmt.Errorf("no fleet %q in config", c.Name)
 		return err
@@ -355,17 +345,18 @@ func (c *FleetStatusCmd) Run(ctx context.Context, rt *Runtime) error {
 	}
 	if rt.JSON {
 		// Each workspace's copies, by workspace.
+		s, _ = open(ctx, rt) // without state, each workspace's error says so
 		doc := map[string][]copyStatusJSON{}
 		var errs []error
 		for _, name := range f.AllWorkspaces() {
-			spec, st, specErr := operationalSpec(ctx, rt, name)
+			spec, specErr := operationalSpec(s, name)
 			if specErr != nil {
 				errs = append(errs, specErr)
 				continue
 			}
-			runs := workspace.AgentRuns(st, name)
-			rt.runs(cfg, st).Probe(ctx, name, runs)
-			doc[name] = statusViews(spec, st, workspace.Health(ctx, spec, spec.Targets()), runs, nil)
+			runs := workspace.AgentRuns(s.st, name)
+			rt.runs(s).Probe(ctx, name, runs)
+			doc[name] = statusViews(spec, s.st, workspace.Health(ctx, spec, spec.Targets()), runs, nil)
 		}
 		err = rt.finish(doc, errors.Join(errs...))
 		return err
@@ -391,11 +382,11 @@ type FleetStopCmd struct {
 }
 
 func (c *FleetStopCmd) Run(ctx context.Context, rt *Runtime) error {
-	cfg, err := rt.LoadConfig(ctx)
+	s, err := openConfig(ctx, rt)
 	if err != nil {
 		return err
 	}
-	f := cfg.FindFleet(c.Name)
+	f := s.cfg.FindFleet(c.Name)
 	if f == nil {
 		err = fmt.Errorf("no fleet %q in config", c.Name)
 		return err
@@ -408,13 +399,13 @@ func (c *FleetStopCmd) Run(ctx context.Context, rt *Runtime) error {
 		err = onHost(ctx, rt, f, args...)
 		return err
 	}
-	st, err := rt.LoadState()
+	s, err = open(ctx, rt)
 	if err != nil {
 		return err
 	}
 	stopped := &fleetStopReporter{runReporter: runReporter{rt}, doc: []stopJSON{}}
 	opts := runs.StopOptions{Timeout: c.Timeout, Kill: c.Kill}
-	rt.fleets(ctx, cfg, st).Stop(ctx, f, opts, stopped)
+	rt.fleets(s).Stop(ctx, f, opts, stopped)
 	err = rt.finish(stopped.doc, errors.Join(stopped.errs...))
 	return err
 }
@@ -438,7 +429,7 @@ func (r *fleetStopReporter) WorkspaceStopped(name string, stopped []runs.Stopped
 // onHost runs gitstead with args on the fleet's host, on this terminal; under
 // --json, without one, its JSON passed through as this command's.
 func onHost(ctx context.Context, rt *Runtime, f *config.Fleet, args ...string) error {
-	host := fleet.NewHost(f, rt.terminal())
+	host := rt.fleetHost(f)
 	if !rt.JSON {
 		err := host.Run(ctx, args...)
 		return err

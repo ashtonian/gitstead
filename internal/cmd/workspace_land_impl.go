@@ -43,15 +43,15 @@ type landJSON struct {
 }
 
 func (c *WSLandCmd) Run(ctx context.Context, rt *Runtime) error {
-	cfg, err := rt.LoadConfig(ctx)
+	s, err := open(ctx, rt)
 	if err != nil {
 		return err
 	}
-	spec, st, err := operationalSpec(ctx, rt, c.Name)
+	spec, err := operationalSpec(s, c.Name)
 	if err != nil {
 		return err
 	}
-	landed, err := rt.requests(ctx, cfg, st).Land(ctx, spec, c.Agents, c.method(), landReporter{rt, spec})
+	landed, err := rt.requests(s).Land(ctx, spec, c.Agents, c.method(), landReporter{rt, spec})
 	if err != nil {
 		return err
 	}

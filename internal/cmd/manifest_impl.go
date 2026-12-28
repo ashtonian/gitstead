@@ -12,15 +12,11 @@ import (
 )
 
 func (c *ManifestExportCmd) Run(ctx context.Context, rt *Runtime) error {
-	cfg, err := rt.LoadConfig(ctx)
+	s, err := open(ctx, rt)
 	if err != nil {
 		return err
 	}
-	st, err := rt.LoadState()
-	if err != nil {
-		return err
-	}
-	service := rt.inventory(ctx, cfg, st)
+	service := rt.inventory(s)
 	sel := reconcile.Selection{Repos: c.Repos, Tag: c.Tag, Set: c.Set}
 	if c.Out == "" {
 		manifest, exportErr := service.Export(sel)
@@ -60,21 +56,17 @@ func (rt *Runtime) printManifest(manifest config.Manifest) error {
 }
 
 func (c *ManifestImportCmd) Run(ctx context.Context, rt *Runtime) error {
-	cfg, err := rt.LoadConfig(ctx)
-	if err != nil {
-		return err
-	}
 	// Importing locks the state per change, so this reads it unlocked.
-	st, err := rt.LoadState()
+	s, err := open(ctx, rt)
 	if err != nil {
 		return err
 	}
 	opts := inventory.ImportOptions{DryRun: c.DryRun}
-	imported, err := rt.inventory(ctx, cfg, st).Import(ctx, config.ExpandHome(c.File), opts, addReporter{rt})
+	imported, err := rt.inventory(s).Import(ctx, config.ExpandHome(c.File), opts, addReporter{rt})
 	if err != nil {
 		return err
 	}
-	rt.useConfig(imported.Config)
+	s.useConfig(rt, imported.Config)
 	var errs []error
 	for _, entry := range imported.Entries {
 		entryErr := addedOutcome(entry.Added, entry.Err)
@@ -98,15 +90,12 @@ func (c *ManifestImportCmd) Run(ctx context.Context, rt *Runtime) error {
 // manifest lists. With no manifest configured it prints them as repos:
 // entries to add to config instead.
 func (c *ManifestSaveCmd) Run(ctx context.Context, rt *Runtime) error {
-	cfg, err := rt.LoadConfig(ctx)
+	s, err := open(ctx, rt)
 	if err != nil {
 		return err
 	}
-	st, err := rt.LoadState()
-	if err != nil {
-		return err
-	}
-	service := rt.inventory(ctx, cfg, st)
+	cfg := s.cfg
+	service := rt.inventory(s)
 	entries := service.Unlisted()
 	doc := struct {
 		Manifest string              `json:"manifest,omitempty"`

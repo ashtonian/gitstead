@@ -24,15 +24,12 @@ type ApplyCmd struct {
 }
 
 func (c *PlanCmd) Run(ctx context.Context, rt *Runtime) error {
-	cfg, err := rt.LoadConfig(ctx)
+	s, err := open(ctx, rt)
 	if err != nil {
 		return err
 	}
-	st, err := rt.LoadState()
-	if err != nil {
-		return err
-	}
-	planned, err := rt.converger(ctx, cfg, st).Everything(ctx)
+	cfg := s.cfg
+	planned, err := rt.converger(s).Everything(ctx)
 	if err != nil {
 		return err
 	}
@@ -49,18 +46,14 @@ func (c *PlanCmd) Run(ctx context.Context, rt *Runtime) error {
 }
 
 func (c *ApplyCmd) Run(ctx context.Context, rt *Runtime) error {
-	cfg, err := rt.LoadConfig(ctx)
-	if err != nil {
-		return err
-	}
 	// Each change takes the state lock for itself, so nothing is held while
 	// you read the plan.
-	st, err := rt.LoadState()
+	s, err := open(ctx, rt)
 	if err != nil {
 		return err
 	}
 
-	planner := rt.converger(ctx, cfg, st)
+	planner := rt.converger(s)
 	planned, err := planner.Everything(ctx)
 	if err != nil {
 		return err

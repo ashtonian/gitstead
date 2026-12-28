@@ -8,7 +8,6 @@ import (
 	"text/tabwriter"
 	"time"
 
-	"github.com/ashtonian/gitstead/internal/config"
 	"github.com/ashtonian/gitstead/internal/health"
 	"github.com/ashtonian/gitstead/internal/human"
 	"github.com/ashtonian/gitstead/internal/reconcile"
@@ -68,21 +67,21 @@ type StatusCmd struct {
 }
 
 func (c *StatusCmd) Run(ctx context.Context, rt *Runtime) error {
-	st, err := rt.LoadState()
+	s, err := openState(rt)
 	if err != nil {
 		return err
 	}
-
-	if len(st.Repos) == 0 && !rt.JSON {
+	if len(s.st.Repos) == 0 && !rt.JSON {
 		fmt.Fprintln(rt.Out, "No repos tracked. Adopt clones you already have ('gitstead adopt <path>'),")
 		fmt.Fprintln(rt.Out, "clone one ('gitstead clone <url>'), or discover from a provider ('gitstead discover --apply').")
 		return nil
 	}
 
-	cfg, err := rt.LoadConfig(ctx)
+	s, err = open(ctx, rt)
 	if err != nil {
 		return err
 	}
+	cfg, st := s.cfg, s.st
 	pass, err := reconcile.Selection{Repos: c.Repos, Tag: c.Tag, Set: c.Set}.Predicate(cfg)
 	if err != nil {
 		return err
@@ -96,7 +95,7 @@ func (c *StatusCmd) Run(ctx context.Context, rt *Runtime) error {
 		err = c.runJSON(rt, st, pass)
 		return err
 	}
-	err = c.runTable(ctx, rt, cfg, st, pass)
+	err = c.runTable(ctx, rt, s, pass)
 	return err
 }
 
@@ -126,7 +125,8 @@ func (c *StatusCmd) runJSON(rt *Runtime, st *state.State, pass func(string, *sta
 	return err
 }
 
-func (c *StatusCmd) runTable(ctx context.Context, rt *Runtime, cfg *config.Config, st *state.State, pass func(string, *state.RepoState) bool) error {
+func (c *StatusCmd) runTable(ctx context.Context, rt *Runtime, s *session, pass func(string, *state.RepoState) bool) error {
+	st := s.st
 	tw := tabwriter.NewWriter(rt.Out, 0, 0, 2, ' ', 0)
 	fmt.Fprintln(tw, "REPO\tSTATUS\tBRANCH\tLAST FETCH\tBACKUP\tTAGS")
 
@@ -207,17 +207,18 @@ func (c *StatusCmd) runTable(ctx context.Context, rt *Runtime, cfg *config.Confi
 	if counts.mirrorFailing > 0 {
 		fmt.Fprintf(rt.Out, "%d mirrors failing to update; `gitstead mirror` retries them and says why\n", counts.mirrorFailing)
 	}
-	printSyncHealth(ctx, rt, cfg, st, rt.Now())
+	printSyncHealth(ctx, rt, s, rt.Now())
 	return nil
 }
 
 // printSyncHealth ends the status table with what the cached status can't
 // show on its own: when the last sync ran, that the background sync has
 // stopped, and what has been failing run after run.
-func printSyncHealth(ctx context.Context, rt *Runtime, cfg *config.Config, st *state.State, now time.Time) {
+func printSyncHealth(ctx context.Context, rt *Runtime, s *session, now time.Time) {
+	st := s.st
 	if !st.LastSync.IsZero() {
 		line := "Last sync " + human.Ago(now.Sub(st.LastSync))
-		checkup := rt.health(ctx, cfg, st)
+		checkup := rt.health(s)
 		if checkup.SyncStopped(ctx) {
 			line += ", though a background sync is installed: it has stopped; `gitstead doctor` says more"
 		}

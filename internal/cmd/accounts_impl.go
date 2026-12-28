@@ -45,10 +45,11 @@ func describeAccount(a inventory.Account) accountJSON {
 type AccountsListCmd struct{}
 
 func (c *AccountsListCmd) Run(ctx context.Context, rt *Runtime) error {
-	cfg, err := rt.LoadConfig(ctx)
+	s, err := openConfig(ctx, rt)
 	if err != nil {
 		return err
 	}
+	cfg := s.cfg
 	accounts := []accountJSON{}
 	for _, a := range inventory.AccountsOf(cfg) {
 		accounts = append(accounts, describeAccount(a))
@@ -94,10 +95,11 @@ type gitconfigJSON struct {
 }
 
 func (c *AccountsGitconfigCmd) Run(ctx context.Context, rt *Runtime) error {
-	cfg, err := rt.LoadConfig(ctx)
+	s, err := openConfig(ctx, rt)
 	if err != nil {
 		return err
 	}
+	cfg := s.cfg
 	configs, err := inventory.AccountConfigsOf(ctx, cfg)
 	if err != nil {
 		return err

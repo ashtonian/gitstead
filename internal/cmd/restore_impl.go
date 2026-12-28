@@ -39,16 +39,12 @@ func printRestored(out io.Writer, r copies.Restored) {
 }
 
 func (c *RestoreCmd) Run(ctx context.Context, rt *Runtime) error {
-	cfg, err := rt.LoadConfig(ctx)
-	if err != nil {
-		return err
-	}
-	st, err := rt.LoadState()
+	s, err := open(ctx, rt)
 	if err != nil {
 		return err
 	}
 	opts := copies.RestoreOptions{Into: c.Into, Apply: c.Apply, Force: c.Force}
-	restored, err := rt.copies(ctx, cfg, st).Restore(ctx, c.Repo, c.ID, opts)
+	restored, err := rt.copies(s).Restore(ctx, c.Repo, c.ID, opts)
 	if err != nil {
 		return err
 	}

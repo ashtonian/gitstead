@@ -39,16 +39,12 @@ func describeBackup(br *gitops.BackupResult) string {
 }
 
 func (c *BackupCmd) Run(ctx context.Context, rt *Runtime) error {
-	cfg, err := rt.LoadConfig(ctx)
-	if err != nil {
-		return err
-	}
-	st, err := rt.LoadState()
+	s, err := open(ctx, rt)
 	if err != nil {
 		return err
 	}
 	sel := reconcile.Selection{Repos: c.Repos, Tag: c.Tag, Set: c.Set}
-	service := rt.copies(ctx, cfg, st)
+	service := rt.copies(s)
 	switch {
 	case c.List:
 		err = listBackups(ctx, rt, service, sel)

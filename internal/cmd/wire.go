@@ -25,6 +25,7 @@ import (
 	"github.com/ashtonian/gitstead/internal/retirement"
 	"github.com/ashtonian/gitstead/internal/runs"
 	"github.com/ashtonian/gitstead/internal/schedules"
+	"github.com/ashtonian/gitstead/internal/setup"
 	"github.com/ashtonian/gitstead/internal/state"
 	"github.com/ashtonian/gitstead/internal/syncrun"
 	"github.com/ashtonian/gitstead/internal/workspace"
@@ -44,15 +45,39 @@ type session struct {
 	journal *oplog.Journal
 }
 
-// open returns rt's session with all of it loaded: the same one each time.
-// The error is the config's, else the state's. The session comes with it, for
-// a command that can carry on without one of the two.
+// open returns rt's session with the config and the state loaded: the same
+// one each time. The error is the config's, else the state's. The session
+// comes with it, for a command that can carry on without one of the two.
 func open(ctx context.Context, rt *Runtime) (*session, error) {
+	s, err := openConfig(ctx, rt)
+	_, stErr := openState(rt)
+	if err != nil {
+		return s, err
+	}
+	return s, stErr
+}
+
+// openConfig is open for a command that works from the config alone, or may
+// end before it needs the state: one that can't be read isn't its concern. The
+// session's logger and journal are set up whether the config loads or not.
+func openConfig(ctx context.Context, rt *Runtime) (*session, error) {
 	s := rt.ownSession()
-	s.needConfig(ctx, rt)
-	s.needState(rt)
-	if s.cfgErr != nil {
-		return s, s.cfgErr
+	opened := s.cfg != nil || s.cfgErr != nil
+	if !opened {
+		s.cfg, s.cfgErr = rt.configFile().Load(ctx)
+		s.follow(rt)
+	}
+	return s, s.cfgErr
+}
+
+// openState is open for a command that works from the state alone, or may end
+// before it needs the config. A state file that doesn't exist yet is an empty
+// state.
+func openState(rt *Runtime) (*session, error) {
+	s := rt.ownSession()
+	opened := s.st != nil || s.stErr != nil
+	if !opened {
+		s.st, s.stErr = state.Load(rt.StatePath())
 	}
 	return s, s.stErr
 }
@@ -75,13 +100,10 @@ func (rt *Runtime) openedSession() *session {
 	return s
 }
 
-// needConfig loads the config, and the logger and journal it sets up, unless
-// that was done.
-func (s *session) needConfig(ctx context.Context, rt *Runtime) {
-	if s.cfg != nil || s.cfgErr != nil {
-		return
-	}
-	s.cfg, s.cfgErr = rt.configFile().Load(ctx)
+// useConfig makes cfg the session's config, after a use case changed the
+// config file.
+func (s *session) useConfig(rt *Runtime, cfg *config.Config) {
+	s.cfg, s.cfgErr = cfg, nil
 	s.follow(rt)
 }
 
@@ -100,28 +122,6 @@ func (s *session) follow(rt *Runtime) {
 	s.journal = oplog.NewJournal(path, settings.Events, s.log, rt.Now)
 }
 
-// configFile is the config file this run works with. Only one that was named
-// has to exist.
-func (rt *Runtime) configFile() config.File {
-	var opts []config.Option
-	if rt.Config == "" {
-		opts = append(opts, config.WithOptionalFile())
-	}
-	if rt.Flags != nil {
-		opts = append(opts, config.WithFlags(rt.Flags))
-	}
-	file := config.NewFile(rt.ConfigPath(), opts...)
-	return file
-}
-
-// useConfig makes cfg the session's config, after a use case changed the
-// config file.
-func (rt *Runtime) useConfig(cfg *config.Config) {
-	s := rt.ownSession()
-	s.cfg, s.cfgErr = cfg, nil
-	s.follow(rt)
-}
-
 // logSettings are the config's. A config that doesn't load is the command's
 // error to report, and the defaults stand in for it meanwhile.
 func (s *session) logSettings() config.LogConfig {
@@ -132,12 +132,39 @@ func (s *session) logSettings() config.LogConfig {
 	return defaults.Log
 }
 
-// needState loads the state, unless that was done.
-func (s *session) needState(rt *Runtime) {
-	if s.st != nil || s.stErr != nil {
-		return
+// ConfigPath is the config file's path: the one given, else the default.
+func (rt *Runtime) ConfigPath() string {
+	if rt.Config == "" {
+		configPath := config.DefaultConfigPath()
+		return configPath
 	}
-	s.st, s.stErr = state.Load(rt.StatePath())
+	configPath := config.ExpandHome(rt.Config)
+	return configPath
+}
+
+// StatePath is the state file's path: the one given, else the default.
+func (rt *Runtime) StatePath() string {
+	if rt.State == "" {
+		statePath := config.DefaultStatePath()
+		return statePath
+	}
+	statePath := config.ExpandHome(rt.State)
+	return statePath
+}
+
+// configFile is the config file this run works with. Only the default one may
+// be missing: one given by --config or $GITSTEAD_CONFIG, whatever its path,
+// must exist.
+func (rt *Runtime) configFile() config.File {
+	var opts []config.Option
+	if rt.Config == "" {
+		opts = append(opts, config.WithOptionalFile())
+	}
+	if rt.Flags != nil {
+		opts = append(opts, config.WithFlags(rt.Flags))
+	}
+	file := config.NewFile(rt.ConfigPath(), opts...)
+	return file
 }
 
 // newLogger returns the logger settings ask for: on rt's stderr, and in
@@ -195,10 +222,10 @@ func openLogFile(errOut io.Writer, path string) (*os.File, error) {
 }
 
 // hookRunner runs hooks within hooks.timeout, logging each checkout's last
-// run of each event under <state dir>/hooks; echo also gets the output.
-func (rt *Runtime) hookRunner(cfg *config.Config, st *state.State) hook.Runner {
-	logDir := filepath.Join(st.Dir(), "hooks")
-	runner := hook.Runner{LogDir: logDir, Timeout: cfg.Hooks.Timeout, Now: rt.Now}
+// run of each event under <state dir>/hooks.
+func (rt *Runtime) hookRunner(s *session) hook.Runner {
+	logDir := filepath.Join(s.st.Dir(), "hooks")
+	runner := hook.Runner{LogDir: logDir, Timeout: s.cfg.Hooks.Timeout, Now: rt.Now}
 	return runner
 }
 
@@ -208,86 +235,99 @@ func planTimeouts(cfg *config.Config) reconcile.Timeouts {
 	return timeouts
 }
 
+// stateUpdater returns a func that applies a change to st under the state
+// lock: it waits up to lock_timeout for the lock, re-reads the file, applies
+// change and saves. Plans that do slow work (clones, fetches, archives) do it
+// unlocked and record the outcome through this, so they never hold up another
+// command for longer than a write.
+func stateUpdater(cfg *config.Config, st *state.State) func(ctx context.Context, change func(*state.State) error) error {
+	update := func(ctx context.Context, change func(*state.State) error) error {
+		err := st.Update(ctx, cfg.LockTimeout, change)
+		return err
+	}
+	return update
+}
+
 // repoPlanner plans the repos cfg tracks.
-func (rt *Runtime) repoPlanner(cfg *config.Config, st *state.State) *reconcile.Planner {
-	planner := reconcile.NewPlanner(rt.hookRunner(cfg, st), planTimeouts(cfg), cfg.KeepDirs(st.Dir()))
+func (rt *Runtime) repoPlanner(s *session) *reconcile.Planner {
+	planner := reconcile.NewPlanner(rt.hookRunner(s), planTimeouts(s.cfg), s.cfg.KeepDirs(s.st.Dir()))
 	return planner
 }
 
-// converger plans across the repos and workspaces of cfg and st, and applies
-// plans. A change is saved to st one at a time under the state lock, so other
-// gitstead runs keep working while a plan applies: the caller must not hold
-// that lock itself.
-func (rt *Runtime) converger(ctx context.Context, cfg *config.Config, st *state.State) *converge.Planner {
+// converger plans across the repos and workspaces of s, and applies plans. A
+// change is saved to the state one at a time under its lock, so other gitstead
+// runs keep working while a plan applies: the caller must not hold that lock
+// itself.
+func (rt *Runtime) converger(s *session) *converge.Planner {
 	opts := workspace.PlannerOptions{
-		Hooks:      rt.hookRunner(cfg, st),
-		Timeouts:   planTimeouts(cfg),
-		KeepDirs:   cfg.KeepDirs(st.Dir()),
-		ArchiveDir: cfg.Backup.ArchiveDir,
-		IgnoredFor: cfg.IgnoredFor,
+		Hooks:      rt.hookRunner(s),
+		Timeouts:   planTimeouts(s.cfg),
+		KeepDirs:   s.cfg.KeepDirs(s.st.Dir()),
+		ArchiveDir: s.cfg.Backup.ArchiveDir,
+		IgnoredFor: s.cfg.IgnoredFor,
 		Now:        rt.Now,
 	}
-	update := stateUpdater(cfg, st)
-	workspaces := workspace.NewPlanner(rt.repoPlanner(cfg, st), st, update, opts)
-	planner := converge.NewPlanner(cfg, st, update, workspaces, rt.journal(ctx))
+	update := stateUpdater(s.cfg, s.st)
+	workspaces := workspace.NewPlanner(rt.repoPlanner(s), s.st, update, opts)
+	planner := converge.NewPlanner(s.cfg, s.st, update, workspaces, s.journal)
 	return planner
 }
 
-// workspaces creates the workspaces of cfg and st.
-func (rt *Runtime) workspaces(ctx context.Context, cfg *config.Config, st *state.State) *converge.Workspaces {
+// workspaces creates the workspaces of s.
+func (rt *Runtime) workspaces(s *session) *converge.Workspaces {
 	workspaces := converge.NewWorkspaces(
-		cfg, rt.configFile(), st,
-		rt.converger(ctx, cfg, st), rt.hookRunner(cfg, st),
-		rt.journal(ctx), rt.Now,
+		s.cfg, rt.configFile(), s.st,
+		rt.converger(s), rt.hookRunner(s),
+		s.journal, rt.Now,
 	)
 	return workspaces
 }
 
-// copies works on the repos and workspace copies of cfg and st.
-func (rt *Runtime) copies(ctx context.Context, cfg *config.Config, st *state.State) *copies.Service {
-	service := copies.New(cfg, st, rt.journal(ctx), rt.Logger(ctx), rt.Now)
+// copies works on the repos and workspace copies of s.
+func (rt *Runtime) copies(s *session) *copies.Service {
+	service := copies.New(s.cfg, s.st, s.journal, s.log, rt.Now)
 	return service
 }
 
-// archives keeps the archives cfg and st catalog.
-func (rt *Runtime) archives(ctx context.Context, cfg *config.Config, st *state.State) *archives.Service {
-	service := archives.New(cfg, st, rt.journal(ctx), rt.Logger(ctx), rt.Now)
+// archives keeps the archives s catalogs.
+func (rt *Runtime) archives(s *session) *archives.Service {
+	service := archives.New(s.cfg, s.st, s.journal, s.log, rt.Now)
 	return service
 }
 
-// inventory keeps the repos of cfg and st.
-func (rt *Runtime) inventory(ctx context.Context, cfg *config.Config, st *state.State) *inventory.Service {
+// inventory keeps the repos of s.
+func (rt *Runtime) inventory(s *session) *inventory.Service {
 	service := inventory.New(
-		cfg, rt.configFile(), st,
-		rt.repoPlanner(cfg, st), rt.converger(ctx, cfg, st),
-		rt.archives(ctx, cfg, st), rt.hookRunner(cfg, st),
-		rt.journal(ctx), rt.Now,
+		s.cfg, rt.configFile(), s.st,
+		rt.repoPlanner(s), rt.converger(s),
+		rt.archives(s), rt.hookRunner(s),
+		s.journal, rt.Now,
 	)
 	return service
 }
 
-// mirrors keeps the mirrors of the repos of cfg and st.
-func (rt *Runtime) mirrors(ctx context.Context, cfg *config.Config, st *state.State) *mirror.Service {
-	service := mirror.New(cfg, st, rt.journal(ctx), rt.Now)
+// mirrors keeps the mirrors of the repos of s.
+func (rt *Runtime) mirrors(s *session) *mirror.Service {
+	service := mirror.New(s.cfg, s.st, s.journal, rt.Now)
 	return service
 }
 
 // schedules manages this machine's background schedules, those gitstead
-// installed recorded in st.
-func (rt *Runtime) schedules(st *state.State) (*schedules.Service, error) {
+// installed recorded in s.
+func (rt *Runtime) schedules(s *session) (*schedules.Service, error) {
 	backupDir := filepath.Join(filepath.Dir(rt.StatePath()), "backups")
 	host, err := schedules.ThisMachine(backupDir, rt.Now)
 	if err != nil {
 		return nil, err
 	}
-	service := schedules.New(host, st, rt.Now)
+	service := schedules.New(host, s.st, rt.Now)
 	return service, nil
 }
 
-// health checks what cfg and st describe on this machine.
-func (rt *Runtime) health(ctx context.Context, cfg *config.Config, st *state.State) *health.Service {
+// health checks what s describes on this machine.
+func (rt *Runtime) health(s *session) *health.Service {
 	machine := func() (*schedules.Service, error) {
-		service, err := rt.schedules(st)
+		service, err := rt.schedules(s)
 		return service, err
 	}
 	login := health.Login{
@@ -296,58 +336,90 @@ func (rt *Runtime) health(ctx context.Context, cfg *config.Config, st *state.Sta
 		Logname:     rt.Getenv("LOGNAME"),
 		SSHAuthSock: rt.Getenv("SSH_AUTH_SOCK"),
 	}
-	service := health.New(cfg, rt.configFile(), st, machine, rt.archives(ctx, cfg, st), login, rt.Now)
+	service := health.New(s.cfg, rt.configFile(), s.st, machine, rt.archives(s), login, rt.Now)
 	return service
 }
 
-// requests works with the requests of the workspaces of cfg and st.
-func (rt *Runtime) requests(ctx context.Context, cfg *config.Config, st *state.State) *requests.Service {
-	service := requests.New(cfg, st, rt.journal(ctx), rt.Now)
+// requests works with the requests of the workspaces of s.
+func (rt *Runtime) requests(s *session) *requests.Service {
+	service := requests.New(s.cfg, s.st, s.journal, rt.Now)
 	return service
 }
 
-// retirement takes away copies of the workspaces of cfg and st.
-func (rt *Runtime) retirement(ctx context.Context, cfg *config.Config, st *state.State) *retirement.Service {
-	service := retirement.New(cfg, st, rt.copies(ctx, cfg, st), rt.journal(ctx), rt.Logger(ctx), rt.Now)
+// retirement takes away copies of the workspaces of s.
+func (rt *Runtime) retirement(s *session) *retirement.Service {
+	service := retirement.New(s.cfg, s.st, rt.copies(s), s.journal, s.log, rt.Now)
 	return service
 }
 
-// claims gives out replicas of the workspaces of cfg and st.
-func (rt *Runtime) claims(ctx context.Context, cfg *config.Config, st *state.State) *claims.Service {
+// claims gives out replicas of the workspaces of s.
+func (rt *Runtime) claims(s *session) *claims.Service {
 	service := claims.New(
-		cfg, rt.configFile(), st,
-		rt.copies(ctx, cfg, st), rt.converger(ctx, cfg, st), rt.workspaces(ctx, cfg, st), rt.retirement(ctx, cfg, st),
-		rt.journal(ctx), rt.home(), rt.Now,
+		s.cfg, rt.configFile(), s.st,
+		rt.copies(s), rt.converger(s), rt.workspaces(s), rt.retirement(s),
+		s.journal, rt.home(), rt.Now,
 	)
 	return service
 }
 
-// syncs syncs the repos and workspaces of cfg and st.
-func (rt *Runtime) syncs(ctx context.Context, cfg *config.Config, st *state.State) *syncrun.Service {
+// syncs syncs the repos and workspaces of s.
+func (rt *Runtime) syncs(s *session) *syncrun.Service {
 	service := syncrun.New(
-		cfg, st,
-		rt.inventory(ctx, cfg, st), rt.copies(ctx, cfg, st), rt.archives(ctx, cfg, st),
-		rt.claims(ctx, cfg, st), rt.requests(ctx, cfg, st), rt.mirrors(ctx, cfg, st),
-		rt.hookRunner(cfg, st), rt.journal(ctx), rt.Logger(ctx), rt.Now,
+		s.cfg, s.st,
+		rt.inventory(s), rt.copies(s), rt.archives(s),
+		rt.claims(s), rt.requests(s), rt.mirrors(s),
+		rt.hookRunner(s), s.journal, s.log, rt.Now,
 	)
 	return service
 }
 
-// runs runs the agents of the workspaces of cfg and st.
-func (rt *Runtime) runs(cfg *config.Config, st *state.State) *runs.Service {
-	service := runs.New(cfg, st, rt.Now)
+// runs runs the agents of the workspaces of s.
+func (rt *Runtime) runs(s *session) *runs.Service {
+	service := runs.New(s.cfg, s.st, rt.Now)
 	return service
 }
 
-// fleets opens the fleets and workspaces of cfg and st.
-func (rt *Runtime) fleets(ctx context.Context, cfg *config.Config, st *state.State) *fleet.Service {
+// fleets opens the fleets and workspaces of s.
+func (rt *Runtime) fleets(s *session) *fleet.Service {
 	files := fleet.Files{Config: rt.Config, State: rt.State}
 	service := fleet.New(
-		cfg, st, files,
-		rt.converger(ctx, cfg, st), rt.runs(cfg, st), rt.journal(ctx),
+		s.cfg, s.st, files,
+		rt.converger(s), rt.runs(s), s.journal,
 		rt.terminal(), rt.Now,
 	)
 	return service
+}
+
+// muxyProjects keeps Muxy's projects in step with the workspaces of s. It
+// works once the command has ended, so it asks nothing.
+func (rt *Runtime) muxyProjects(s *session) *fleet.Projects {
+	terminal := rt.terminal()
+	terminal.Confirm = nil
+	projects := fleet.NewProjects(s.cfg, s.st, terminal)
+	return projects
+}
+
+// fleetHost runs gitstead on the host f is on.
+func (rt *Runtime) fleetHost(f *config.Fleet) *fleet.Host {
+	host := fleet.NewHost(f, rt.terminal())
+	return host
+}
+
+// setupDetector looks at this machine for setup; with probe, on the network
+// too.
+func setupDetector(home string, probe bool) *setup.Detector {
+	detector := &setup.Detector{
+		Home: home, Run: setup.ExecRunner, RunCombined: setup.ExecCombinedRunner, Probe: probe,
+		AccountsInclude: inventory.AccountsIncludeFile(),
+	}
+	return detector
+}
+
+// setupChecker checks the config setup is about to write; with probe, on the
+// network too.
+func setupChecker(probe bool) setup.Checker {
+	checker := setup.Checker{Probe: probe, RunCombined: setup.ExecCombinedRunner}
+	return checker
 }
 
 // terminal is the terminal this run has, for what takes it over.

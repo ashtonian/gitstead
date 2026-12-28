@@ -59,13 +59,12 @@ func (c *SetupCmd) Run(ctx context.Context, rt *Runtime) error {
 	}
 
 	fmt.Fprintln(rt.Out, "Looking at this machine: gh accounts, SSH keys and config, git identities, existing clones...")
-	det := (&setup.Detector{Home: home, Run: setup.ExecRunner, RunCombined: setup.ExecCombinedRunner, Probe: !c.Offline,
-		AccountsInclude: inventory.AccountsIncludeFile()}).Detect(ctx)
+	det := setupDetector(home, !c.Offline).Detect(ctx)
 	installed := st.Schedules[scheduler.DefaultName]
 	if installed != nil {
 		det.Schedule = &setup.InstalledSchedule{Interval: installed.Interval}
 	}
-	service, err := rt.schedules(st)
+	service, err := rt.schedules(s)
 	if err != nil {
 		err = fmt.Errorf("looking for a background sync another tool installed: %w", err)
 		return err
@@ -122,7 +121,7 @@ func (c *SetupCmd) Run(ctx context.Context, rt *Runtime) error {
 	candidate := draft.Config
 
 	printSetupReview(rt.Out, rt.home(), configPath, draft, answers, det)
-	checks := (setup.Checker{Probe: !c.Offline, RunCombined: setup.ExecCombinedRunner}).Check(ctx, candidate)
+	checks := setupChecker(!c.Offline).Check(ctx, candidate)
 	if answers.Schedule {
 		checks = append(checks, setup.ScheduleChecks(candidate, rt.Getenv)...)
 	}
@@ -168,7 +167,7 @@ func (c *SetupCmd) Run(ctx context.Context, rt *Runtime) error {
 	fmt.Fprintf(rt.Out, "Wrote %s\n", rt.tildify(configPath))
 	// What follows runs on the config just written, not the one this
 	// command started with.
-	rt.useConfig(written)
+	s.useConfig(rt, written)
 	if c.SaveAnswers != "" {
 		err = setup.WriteAnswers(config.ExpandHome(c.SaveAnswers), answers)
 		if err != nil {
@@ -217,11 +216,11 @@ func afterSetup(ctx context.Context, rt *Runtime, cfg *config.Config, a setup.An
 
 	if len(a.Adopt) > 0 {
 		step("adopt", fmt.Sprintf("Tracking %d existing clone(s) where they are", len(a.Adopt)), func(ctx context.Context, rt *Runtime) error {
-			st, err := rt.LoadState()
+			s, err := open(ctx, rt)
 			if err != nil {
 				return err
 			}
-			service := rt.inventory(ctx, cfg, st)
+			service := rt.inventory(s)
 			failed := 0
 			for _, path := range a.Adopt {
 				added, adoptErr := service.Adopt(ctx, path, inventory.AdoptOptions{}, addReporter{rt})
