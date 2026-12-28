@@ -2,15 +2,9 @@ package cmd
 
 import (
 	"context"
-	"errors"
-	"log/slog"
-	"path/filepath"
-	"time"
 
 	"github.com/ashtonian/gitstead/internal/config"
-	"github.com/ashtonian/gitstead/internal/ctxutil"
 	"github.com/ashtonian/gitstead/internal/discovery"
-	"github.com/ashtonian/gitstead/internal/gitops"
 	"github.com/ashtonian/gitstead/internal/pathutil"
 	"github.com/ashtonian/gitstead/internal/state"
 	"github.com/ashtonian/gitstead/internal/workspace"
@@ -48,16 +42,13 @@ func agentEnv(ctx context.Context, cfg *config.Config, st *state.State, ws, agen
 }
 
 // staleCleanup judges tracked repos against a discovery pass under the
-// configured cleanup policy, deleting clones through archivingRemover or
-// moving them into the archive through cloneArchiver.
+// configured cleanup policy, deleting clones, their unique work archived
+// first, or moving them whole into the archive.
 func staleCleanup(ctx context.Context, rt *Runtime, cfg *config.Config, st *state.State) discovery.Cleanup {
-	take := repoTaker(cfg, st)
-	remove := archivingRemover(ctx, rt.Logger(ctx), cfg.Backup.ArchiveDir, cfg.Sync.CloneTimeout, take, func(key string) gitops.IgnoredRules {
-		rules := ignoredRules(cfg, key)
-		return rules
-	}, rt.Now)
+	service := rt.archives(ctx, cfg, st)
+	remove := service.DeleteStale(ctx)
 	if cfg.Cleanup.Policy == "archive" {
-		remove = cloneArchiver(ctx, rt.Logger(ctx), cfg.Backup.ArchiveDir, cfg.Sync.CloneTimeout, take, rt.Now)
+		remove = service.ArchiveStale(ctx)
 	}
 	cleanup := discovery.Cleanup{
 		Config: cfg.Cleanup,
@@ -75,155 +66,4 @@ func discoveredKeys[V any](discovered map[string]V) map[string]bool {
 		keys[k] = true
 	}
 	return keys
-}
-
-// takenRepo is a tracked repo's clone, locked for deleting or archiving it,
-// with whether archives lean on it and what guards its deletion, as state
-// was once the lock was held.
-type takenRepo struct {
-	release func()
-	leansOn bool
-	guard   pathutil.Guard
-}
-
-// repoTaker returns what takes repo key's clone at path for deleting or
-// archiving it: its lock (see gitops.LockRepo), waiting up to lock_timeout,
-// then a check against state as it is now that the repo is still tracked
-// at path and no workspace copy was made from it meanwhile, whether
-// archives in the archive folder lean on it, and the guard against deleting
-// what that state keeps. A clone not on disk needs no lock.
-func repoTaker(cfg *config.Config, st *state.State) func(ctx context.Context, key, path string) (takenRepo, error) {
-	statePath := st.Path()
-	take := func(ctx context.Context, key, path string) (takenRepo, error) {
-		taken := takenRepo{release: func() {}}
-		if gitops.HasGitDir(path) {
-			release, lockErr := gitops.LockRepo(ctx, path, true, cfg.LockTimeout)
-			if lockErr != nil {
-				return taken, lockErr
-			}
-			taken.release = release
-		}
-		fresh, err := state.Load(statePath)
-		if err == nil {
-			err = fresh.CheckRemovable(key)
-		}
-		if err == nil {
-			r := fresh.Repos[key]
-			if r == nil || r.LocalPath != path {
-				err = errors.New("it was moved or untracked meanwhile")
-			}
-		}
-		if err != nil {
-			taken.release()
-			return taken, err
-		}
-		taken.leansOn = leansOn(fresh, cfg.Backup.ArchiveDir, key, path)
-		taken.guard = deletionGuard(cfg, fresh)
-		return taken, nil
-	}
-	return take
-}
-
-// leansOn reports whether an archive may need repo key's history, its clone
-// at path, to be restored: a thin bundle -- of a copy made from the repo, or
-// of one of its submodules -- that holds only what the repo lacked. Archives
-// on record count, and so does any in archiveDir that a run interrupted
-// before recording it left there. An archive whose description can't be
-// read might lean on it, so it counts too.
-func leansOn(st *state.State, archiveDir, key, path string) bool {
-	if st.LeansOn(key) {
-		return true
-	}
-	pattern := filepath.Join(archiveDir, "*.json")
-	descriptions, _ := filepath.Glob(pattern)
-	for _, d := range descriptions {
-		meta, _, err := gitops.ReadArchive(d)
-		if err != nil {
-			return true
-		}
-		if meta.LeansOn(key, path) {
-			return true
-		}
-	}
-	return false
-}
-
-// archivingRemover deletes stale clones through gitops.RemoveClone: unique work
-// is bundled into archiveDir first, and a clone that can't be inspected or
-// archived is kept. A repo other archives lean on has its whole history
-// bundled. ignored says which of a repo's ignored files its archive keeps.
-func archivingRemover(ctx context.Context, log *slog.Logger, archiveDir string, timeout time.Duration, take func(context.Context, string, string) (takenRepo, error), ignored func(string) gitops.IgnoredRules, now func() time.Time) discovery.RemoveFunc {
-	remove := func(key string, repo *state.RepoState) (*state.ArchiveEntry, error) {
-		taken, err := take(ctx, key, repo.LocalPath)
-		if err != nil {
-			log.Warn("stale repo kept", "repo", key, "path", repo.LocalPath, "error", err)
-			return nil, err
-		}
-		defer taken.release()
-		rctx, cancel := ctxutil.WithTimeout(ctx, timeout)
-		defer cancel()
-		rules := ignored(key)
-		went, err := ignoredOfRepo(rctx, repo.LocalPath, rules)
-		if err != nil {
-			log.Warn("stale repo kept", "repo", key, "path", repo.LocalPath, "error", err)
-			return nil, err
-		}
-		opts := gitops.RemoveOptions{KeepHistory: taken.leansOn, Repo: key, Guard: taken.guard, Ignored: rules, Now: now}
-		archived, err := gitops.RemoveClone(rctx, repo.LocalPath, archiveDir, key, opts)
-		err = ctxutil.TimedOut(rctx, err, "archiving and deleting "+repo.LocalPath, timeout, "sync.clone_timeout")
-		if err != nil {
-			log.Warn("stale repo kept", "repo", key, "path", repo.LocalPath, "error", err)
-			return nil, err
-		}
-		if went != "" {
-			log.Info("deleted ignored files with stale repo", "repo", key, "path", repo.LocalPath, "files", went)
-		}
-		if archived == "" {
-			return nil, nil
-		}
-		log.Info("archived stale repo's unique work before deleting it", "repo", key, "archive", archived)
-		entry := archiveEntry(archived, key, repo.LocalPath)
-		return &entry, nil
-	}
-	return remove
-}
-
-// cloneArchiver moves stale clones, whole, into archiveDir.
-func cloneArchiver(ctx context.Context, log *slog.Logger, archiveDir string, timeout time.Duration, take func(context.Context, string, string) (takenRepo, error), now func() time.Time) discovery.RemoveFunc {
-	archive := func(key string, repo *state.RepoState) (*state.ArchiveEntry, error) {
-		taken, err := take(ctx, key, repo.LocalPath)
-		if err != nil {
-			log.Warn("stale repo kept", "repo", key, "path", repo.LocalPath, "error", err)
-			return nil, err
-		}
-		defer taken.release()
-		rctx, cancel := ctxutil.WithTimeout(ctx, timeout)
-		defer cancel()
-		entry, err := archiveClone(rctx, log, archiveDir, key, repo.LocalPath, now())
-		err = ctxutil.TimedOut(rctx, err, "archiving "+repo.LocalPath, timeout, "sync.clone_timeout")
-		switch {
-		case err != nil:
-			log.Warn("stale repo kept", "repo", key, "path", repo.LocalPath, "error", err)
-		case entry != nil:
-			log.Info("moved stale repo into the archive", "repo", key, "archive", entry.Path)
-		}
-		return entry, err
-	}
-	return archive
-}
-
-// archiveClone moves repo key's clone at path, whole, into archiveDir and
-// returns its catalog entry, nil when the clone was already gone. A clone
-// moved into the archive counts as archived even when what came after the
-// move failed (see pathutil.MovedError); that is logged.
-func archiveClone(ctx context.Context, log *slog.Logger, archiveDir, key, path string, at time.Time) (*state.ArchiveEntry, error) {
-	archived, err := gitops.ArchiveClone(ctx, path, archiveDir, key, at)
-	if archived == "" {
-		return nil, err
-	}
-	if err != nil {
-		log.Warn("repo archived, but not cleanly", "repo", key, "path", path, "archive", archived, "error", err)
-	}
-	entry := archiveEntry(archived, key, path)
-	return &entry, nil
 }

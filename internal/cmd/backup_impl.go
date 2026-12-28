@@ -3,31 +3,14 @@ package cmd
 import (
 	"context"
 	"fmt"
-	"log/slog"
 	"maps"
 	"slices"
 	"strings"
 
-	"github.com/ashtonian/gitstead/internal/config"
+	"github.com/ashtonian/gitstead/internal/copies"
 	"github.com/ashtonian/gitstead/internal/gitops"
 	"github.com/ashtonian/gitstead/internal/reconcile"
-	"github.com/ashtonian/gitstead/internal/state"
 )
-
-// backupConfigFor is the backup configuration a repo resolves to, logging to
-// log.
-func backupConfigFor(repoCfg *config.Config, log *slog.Logger) gitops.BackupConfig {
-	b := repoCfg.Backup
-	backup := gitops.NewBackupConfig(
-		gitops.WithStrategy(b.Strategy),
-		gitops.WithIncludeUntracked(b.IncludeUntracked),
-		gitops.WithUntrackedLimits(int64(b.MaxUntrackedFileMB)<<20, int64(b.MaxUntrackedTotalMB)<<20),
-		gitops.WithRetention(gitops.Retention{KeepAll: b.KeepAll, KeepDaily: b.KeepDaily, Max: b.MaxPerCopy}),
-		gitops.WithPatchDir(b.PatchDir),
-		gitops.WithLogger(log),
-	)
-	return backup
-}
 
 // describeBackup summarises a backup run for one line of output.
 func describeBackup(br *gitops.BackupResult) string {
@@ -49,23 +32,9 @@ func describeBackup(br *gitops.BackupResult) string {
 	}
 	n = len(br.Skipped)
 	if n > 0 {
-		parts = append(parts, fmt.Sprintf("%d untracked path(s) left out: %s", n, skippedSummary(br.Skipped)))
+		parts = append(parts, fmt.Sprintf("%d untracked path(s) left out: %s", n, copies.SkippedSummary(br.Skipped)))
 	}
 	joined := strings.Join(parts, "; ")
-	return joined
-}
-
-func skippedSummary(skipped []gitops.SkippedFile) string {
-	const show = 3
-	var names []string
-	for i, s := range skipped {
-		if i == show {
-			names = append(names, fmt.Sprintf("and %d more", len(skipped)-show))
-			break
-		}
-		names = append(names, s.Path+" ("+s.Reason+")")
-	}
-	joined := strings.Join(names, ", ")
 	return joined
 }
 
@@ -74,101 +43,68 @@ func (c *BackupCmd) Run(ctx context.Context, rt *Runtime) error {
 	if err != nil {
 		return err
 	}
-
-	// --list and --restore are read-only; load without the lock so they don't
-	// fail while a sync is running.
-	if c.List || c.Restore != "" {
-		st, err := rt.LoadState()
-		if err != nil {
-			return err
-		}
-		if c.List {
-			err = c.runList(ctx, rt, cfg, st)
-			return err
-		}
-		err = c.runRestore(ctx, rt, cfg, st)
-		return err
-	}
-
 	st, err := rt.LoadState()
 	if err != nil {
 		return err
 	}
-	pass, err := reconcile.Selection{Repos: c.Repos, Tag: c.Tag, Set: c.Set}.Predicate(cfg)
-	if err != nil {
+	sel := reconcile.Selection{Repos: c.Repos, Tag: c.Tag, Set: c.Set}
+	service := rt.copies(ctx, cfg, st)
+	switch {
+	case c.List:
+		err = listBackups(ctx, rt, service, sel)
+		return err
+	case c.Restore != "":
+		err = findBackups(ctx, rt, service, sel, c.Restore)
 		return err
 	}
-
-	// Back up without the state lock, then record every outcome in one write.
-	var jobs []copyJob
-	for _, key := range slices.Sorted(maps.Keys(st.Repos)) {
-		repo := st.Repos[key]
-		if !pass(key, repo) || !repo.Cloned {
-			continue
-		}
-		b := backupConfigFor(cfg.ResolveForRepo(key), rt.Logger(ctx))
-		jobs = append(jobs, repoJob(cfg, key, repo, &b))
-	}
-	outcomes := runCopies(ctx, rt.Logger(ctx), jobs, cfg.Concurrency)
-	err = st.Update(ctx, cfg.LockTimeout, func(st *state.State) error {
-		recordCopies(st, outcomes)
-		return nil
-	})
+	outcomes, err := service.Backup(ctx, sel)
 	if err != nil {
-		err = fmt.Errorf("recording backups: %w", err)
 		return err
 	}
 
 	saved, failed := 0, 0
 	for _, o := range outcomes {
-		if o.backupErr != nil {
+		if o.BackupErr != nil {
 			failed++
-			fmt.Fprintf(rt.Err, "  %s: %v\n", o.job.label, o.backupErr)
+			fmt.Fprintf(rt.Err, "  %s: %v\n", o.Name, o.BackupErr)
 		}
-		br := o.backup
-		if br == nil || !br.Dirty() {
+		if o.Backup == nil || !o.Backup.Dirty() {
 			continue
 		}
-		if br.Outcome == gitops.BackupSaved {
+		if o.Backup.Outcome == gitops.BackupSaved {
 			saved++
-			rt.journal(ctx).Record(ctx, "backup", o.job.label, br.ID)
 		}
-		if !rt.Quiet || len(br.Skipped) > 0 {
-			fmt.Fprintf(rt.Out, "  %s: %s\n", o.job.label, describeBackup(br))
+		if !rt.Quiet || len(o.Backup.Skipped) > 0 {
+			fmt.Fprintf(rt.Out, "  %s: %s\n", o.Name, describeBackup(o.Backup))
 		}
 	}
 	if !rt.Quiet {
 		fmt.Fprintf(rt.Out, "Saved %d new backup(s)\n", saved)
 	}
-	err = rt.finish(copiesJSON(outcomes), outcome(failed, len(jobs), "repos failed to back up"))
+	err = rt.finish(copiesJSON(outcomes), outcome(failed, len(outcomes), "repos failed to back up"))
 	return err
 }
 
-func (c *BackupCmd) runList(ctx context.Context, rt *Runtime, cfg *config.Config, st *state.State) error {
-	pass, err := reconcile.Selection{Repos: c.Repos, Tag: c.Tag, Set: c.Set}.Predicate(cfg)
+func listBackups(ctx context.Context, rt *Runtime, service *copies.Service, sel reconcile.Selection) error {
+	repos, err := service.Backups(ctx, sel)
 	if err != nil {
 		return err
 	}
 	doc := map[string][]backupJSON{}
 	failed := 0
-	for _, key := range slices.Sorted(maps.Keys(st.Repos)) {
-		repo := st.Repos[key]
-		if !pass(key, repo) || !repo.Cloned {
-			continue
-		}
-		backups, err := gitops.ListBackups(ctx, repo.LocalPath, cfg.ResolveForRepo(key).Backup.PatchDir)
-		if err != nil {
+	for _, repo := range repos {
+		if repo.Err != nil {
 			failed++
-			fmt.Fprintf(rt.Err, "  %s: %v\n", key, err)
+			fmt.Fprintf(rt.Err, "  %s: %v\n", repo.Repo, repo.Err)
 			continue
 		}
-		if len(backups) == 0 {
+		if len(repo.Backups) == 0 {
 			continue
 		}
-		fmt.Fprintf(rt.Out, "%s:\n", key)
-		for _, b := range backups {
+		fmt.Fprintf(rt.Out, "%s:\n", repo.Repo)
+		for _, b := range repo.Backups {
 			fmt.Fprintf(rt.Out, "  %s  %s\n", b.ID, backupKinds(b))
-			doc[key] = append(doc[key], backupInfoJSON(b))
+			doc[repo.Repo] = append(doc[repo.Repo], backupInfoJSON(b))
 		}
 	}
 	err = rt.finish(doc, outcome(failed, failed+len(doc), "repos' backups could not be read"))
@@ -191,26 +127,20 @@ func backupKinds(b gitops.BackupInfo) string {
 	return joined
 }
 
-func (c *BackupCmd) runRestore(ctx context.Context, rt *Runtime, cfg *config.Config, st *state.State) error {
-	pass, err := reconcile.Selection{Repos: c.Repos, Tag: c.Tag, Set: c.Set}.Predicate(cfg)
+// findBackups prints how to restore backup id of each selected repo that has
+// it.
+func findBackups(ctx context.Context, rt *Runtime, service *copies.Service, sel reconcile.Selection, id string) error {
+	found, err := service.FindBackups(ctx, sel, id)
 	if err != nil {
 		return err
 	}
 	docs := []restoreJSON{}
-	for _, key := range slices.Sorted(maps.Keys(st.Repos)) {
-		repo := st.Repos[key]
-		if !pass(key, repo) || !repo.Cloned {
-			continue
-		}
-		b, err := gitops.FindBackup(ctx, repo.LocalPath, cfg.ResolveForRepo(key).Backup.PatchDir, c.Restore)
-		if err != nil {
-			continue
-		}
-		docs = append(docs, restoreJSON{Target: key, Path: repo.LocalPath, Backup: backupInfoJSON(b)})
-		printRestoreSteps(rt.Out, repo.LocalPath, key, b)
+	for _, f := range found {
+		docs = append(docs, restoreJSON{Target: f.Repo, Path: f.Path, Backup: backupInfoJSON(f.Backup)})
+		printRestoreSteps(rt.Out, f.Path, f.Repo, f.Backup)
 	}
 	if len(docs) == 0 {
-		fmt.Fprintf(rt.Out, "No backup %q found for the selected repos.\n", c.Restore)
+		fmt.Fprintf(rt.Out, "No backup %q found for the selected repos.\n", id)
 	} else {
 		fmt.Fprintln(rt.Out, "Tip: `gitstead restore <repo> [id]` can apply a backup, or --into a scratch dir.")
 	}

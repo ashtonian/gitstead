@@ -26,15 +26,18 @@ func sched(mods ...func(*scheduler.Schedule)) scheduler.Schedule {
 }
 
 func named(name string) func(*scheduler.Schedule) {
-	return func(s *scheduler.Schedule) { s.Name = name }
+	mod := func(s *scheduler.Schedule) { s.Name = name }
+	return mod
 }
 
 func kind(k scheduler.Kind) func(*scheduler.Schedule) {
-	return func(s *scheduler.Schedule) { s.Kind = k }
+	mod := func(s *scheduler.Schedule) { s.Kind = k }
+	return mod
 }
 
 func every(d time.Duration) func(*scheduler.Schedule) {
-	return func(s *scheduler.Schedule) { s.Interval = d }
+	mod := func(s *scheduler.Schedule) { s.Interval = d }
+	return mod
 }
 
 func mustContain(t *testing.T, what, got string, wants ...string) {
@@ -89,7 +92,8 @@ func TestSystemd(t *testing.T) {
 		time.Hour:      "*-*-* 00/1:00:00",
 		24 * time.Hour: "*-*-* 00:00:00",
 	} {
-		if got := sched(kind(scheduler.Systemd), every(d)).Timer(); !strings.Contains(got, "OnCalendar="+want+"\n") {
+		got := sched(kind(scheduler.Systemd), every(d)).Timer()
+		if !strings.Contains(got, "OnCalendar="+want+"\n") {
 			t.Errorf("%s: timer\n%s\nwant OnCalendar=%s", d, got, want)
 		}
 	}
@@ -109,7 +113,8 @@ func TestCronLine(t *testing.T) {
 		6 * time.Hour:    "0 */6 * * * ",
 		24 * time.Hour:   "0 0 * * * ",
 	} {
-		if got := sched(kind(scheduler.Cron), every(d)).CronLine(); !strings.HasPrefix(got, when) {
+		got := sched(kind(scheduler.Cron), every(d)).CronLine()
+		if !strings.HasPrefix(got, when) {
 			t.Errorf("%s: cron line %q, want it to start %q", d, got, when)
 		}
 	}
@@ -164,14 +169,16 @@ func TestLabels_NamedSchedulesDontCollide(t *testing.T) {
 		t.Errorf("labels = %s, %s", def.Label(), work.Label())
 	}
 	h := scheduler.Host{Home: "/home/me"}
-	if a, b := h.Files(sched(kind(scheduler.Systemd))), h.Files(sched(kind(scheduler.Systemd), named("work"))); a[1] == b[1] {
+	a, b := h.Files(sched(kind(scheduler.Systemd))), h.Files(sched(kind(scheduler.Systemd), named("work")))
+	if a[1] == b[1] {
 		t.Errorf("both schedules use %s", a[1])
 	}
 }
 
 func TestCaptureEnv(t *testing.T) {
 	env := func(vars map[string]string) func(string) string {
-		return func(k string) string { return vars[k] }
+		getenv := func(k string) string { return vars[k] }
+		return getenv
 	}
 	got, notes := scheduler.CaptureEnv(env(map[string]string{
 		"PATH": "/opt/homebrew/bin:/usr/bin", "SSH_AUTH_SOCK": "/private/tmp/com.apple.launchd.x/Listeners", "GITHUB_TOKEN": "secret",
@@ -179,7 +186,8 @@ func TestCaptureEnv(t *testing.T) {
 	if got["PATH"] != "/opt/homebrew/bin:/usr/bin" || got["SSH_AUTH_SOCK"] != "" || got["GITHUB_TOKEN"] != "" || len(notes) != 1 {
 		t.Errorf("env = %v, notes = %v; want PATH only, and a note that the login's agent socket wasn't kept", got, notes)
 	}
-	if got, _ := scheduler.CaptureEnv(env(map[string]string{"SSH_AUTH_SOCK": "/var/run/com.apple.launchd.9tEq/Listeners"})); got["SSH_AUTH_SOCK"] != "" {
+	got, _ = scheduler.CaptureEnv(env(map[string]string{"SSH_AUTH_SOCK": "/var/run/com.apple.launchd.9tEq/Listeners"}))
+	if got["SSH_AUTH_SOCK"] != "" {
 		t.Error("macOS's per-session agent socket changes every boot; it shouldn't be kept")
 	}
 	got, notes = scheduler.CaptureEnv(env(map[string]string{"PATH": "/usr/bin", "SSH_AUTH_SOCK": "/home/me/.1password/agent.sock"}))
@@ -195,11 +203,18 @@ func TestStableBinary(t *testing.T) {
 		plain  = "/usr/local/bin/gitstead"
 	)
 	// The Homebrew link and the Cellar binary are one file.
-	same := func(a, b string) bool { return a == b || a == link && b == cellar }
-	found := func(path string) func(string) (string, error) {
-		return func(string) (string, error) { return path, nil }
+	same := func(a, b string) bool {
+		linked := a == b || a == link && b == cellar
+		return linked
 	}
-	notFound := func(string) (string, error) { return "", errors.New("not found") }
+	found := func(path string) func(string) (string, error) {
+		lookPath := func(string) (string, error) { return path, nil }
+		return lookPath
+	}
+	notFound := func(string) (string, error) {
+		err := errors.New("not found")
+		return "", err
+	}
 
 	tests := []struct {
 		name     string

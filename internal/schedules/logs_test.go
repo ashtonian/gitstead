@@ -1,4 +1,4 @@
-package cmd
+package schedules
 
 import (
 	"log/slog"
@@ -14,7 +14,7 @@ import (
 // A sync bounds the background sync's output: the file its schedule names,
 // the default file, which a schedule another tool installed writes without a
 // record, and each recorded schedule's own.
-func TestRotateScheduleLogs(t *testing.T) {
+func TestRotateLogs(t *testing.T) {
 	t.Setenv("XDG_DATA_HOME", t.TempDir())
 	dir := t.TempDir()
 	defaultLog := config.DefaultScheduleLogPath()
@@ -32,7 +32,7 @@ func TestRotateScheduleLogs(t *testing.T) {
 		"small":   {Name: "small", LogPath: smallLog},
 		"systemd": {Name: "systemd"}, // logs to the journal
 	}}
-	rotateScheduleLogs(st, namedLog, slog.New(slog.DiscardHandler))
+	RotateLogs(st, namedLog, slog.New(slog.DiscardHandler))
 
 	for _, p := range []string{defaultLog, customLog, namedLog} {
 		_, err := os.Stat(p)

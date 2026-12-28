@@ -23,6 +23,7 @@ import (
 	"github.com/ashtonian/gitstead/internal/discovery"
 	"github.com/ashtonian/gitstead/internal/human"
 	"github.com/ashtonian/gitstead/internal/scheduler"
+	"github.com/ashtonian/gitstead/internal/schedules"
 	"github.com/ashtonian/gitstead/internal/setup"
 )
 
@@ -69,13 +70,18 @@ func (c *SetupCmd) Run(ctx context.Context, rt *Runtime) error {
 	if installed != nil {
 		det.Schedule = &setup.InstalledSchedule{Interval: installed.Interval}
 	}
-	others, err := unmanagedHere(rt, st, scheduler.DefaultName)
+	service, err := rt.schedules(st)
+	if err != nil {
+		err = fmt.Errorf("looking for a background sync another tool installed: %w", err)
+		return err
+	}
+	others, err := service.Unmanaged(ctx, scheduler.DefaultName)
 	if err != nil {
 		err = fmt.Errorf("looking for a background sync another tool installed: %w", err)
 		return err
 	}
 	if len(others) > 0 {
-		det.OtherSchedule = fmt.Sprintf("%s (%s)", others[0].Job(), definitionsWhere(others, rt.home()))
+		det.OtherSchedule = fmt.Sprintf("%s (%s)", others[0].Job(), schedules.DefinitionsWhere(others, rt.home()))
 	}
 
 	var answers setup.Answers
@@ -682,9 +688,9 @@ func askAccount(ctx context.Context, rt *Runtime, det setup.Detected, acct *setu
 		if !online || len(acct.Track) == 0 {
 			break
 		}
-		n, keep, err := previewTrack(ctx, rt, acct)
-		if err != nil {
-			return err
+		n, keep, previewErr := previewTrack(ctx, rt, acct)
+		if previewErr != nil {
+			return previewErr
 		}
 		if keep {
 			if n >= 0 {
@@ -949,9 +955,9 @@ func previewTrack(ctx context.Context, rt *Runtime, acct *setup.Account) (int, b
 	case "pick":
 		n = 0
 		for _, l := range lists {
-			kept, err := pickRepos(rt, l.label, l.names)
-			if err != nil {
-				return n, false, err
+			kept, pickErr := pickRepos(rt, l.label, l.names)
+			if pickErr != nil {
+				return n, false, pickErr
 			}
 			t := &acct.Track[l.track]
 			for _, name := range l.names {

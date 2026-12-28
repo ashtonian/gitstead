@@ -9,8 +9,8 @@ import (
 	"time"
 
 	agents "github.com/ashtonian/gitstead/internal/agent"
-	"github.com/ashtonian/gitstead/internal/forge"
-	"github.com/ashtonian/gitstead/internal/gitops"
+	"github.com/ashtonian/gitstead/internal/human"
+	"github.com/ashtonian/gitstead/internal/requests"
 	"github.com/ashtonian/gitstead/internal/state"
 	"github.com/ashtonian/gitstead/internal/workspace"
 )
@@ -214,138 +214,62 @@ func (c *WSPublishCmd) Run(ctx context.Context, rt *Runtime) error {
 	if err != nil {
 		return err
 	}
-	targets, err := branchCopies(spec, c.Agents)
+	opts := requests.PublishOptions{Request: c.PR, Draft: c.Draft, Base: c.Base, Title: c.Title, Body: c.Body}
+	published, err := rt.requests(ctx, cfg, st).Publish(ctx, spec, c.Agents, opts, publishReporter{rt, spec})
 	if err != nil {
 		return err
 	}
-
-	type published struct {
-		l  workspace.Located
-		pr string
-	}
-	var done []published
-	hosts := newForges(cfg, st)
-	// What publishing did to one copy, as --json prints it.
-	type publishJSON struct {
-		Copy   string `json:"copy"`
-		Path   string `json:"path"`
-		Branch string `json:"branch,omitempty"`
-		Pushed bool   `json:"pushed"`
-		PR     string `json:"pr,omitempty"`
-		Error  string `json:"error,omitempty"`
-	}
-	doc := []publishJSON{}
+	doc := make([]publishJSON, 0, len(published))
 	failed := 0
-	for _, l := range targets {
-		label := l.Label(spec)
-		branch, branchErr := gitops.Git(ctx, l.Path, "symbolic-ref", "--short", "HEAD")
-		if branchErr != nil {
+	for _, p := range published {
+		one := publishJSON{Copy: p.Copy.Label(spec), Path: p.Copy.Path, Branch: p.Branch, Pushed: p.Pushed, PR: p.URL, Error: human.ErrText(p.Err)}
+		if p.Err != nil {
 			failed++
-			fmt.Fprintf(rt.Err, "  %s: not on a branch; nothing to publish\n", label)
-			doc = append(doc, publishJSON{Copy: label, Path: l.Path, Error: "not on a branch"})
-			continue
-		}
-		rs, statusErr := gitops.GetStatus(ctx, l.Path)
-		if statusErr == nil && (rs.HasStaged || rs.HasUnstaged || rs.HasUntracked) {
-			fmt.Fprintf(rt.Err, "  %s: has uncommitted changes, which aren't published\n", label)
-		}
-		_, pushErr := gitops.Push(ctx, l.Path, l.SSHKey, true)
-		if pushErr != nil {
-			failed++
-			fmt.Fprintf(rt.Err, "  %s: push failed: %v\n", label, pushErr)
-			doc = append(doc, publishJSON{Copy: label, Path: l.Path, Branch: branch, Error: "push failed: " + pushErr.Error()})
-			continue
-		}
-		p := published{l: l}
-		if !c.PR {
-			fmt.Fprintf(rt.Out, "  %s: pushed %s\n", label, branch)
-			done = append(done, p)
-			doc = append(doc, publishJSON{Copy: label, Path: l.Path, Branch: branch, Pushed: true})
-			continue
-		}
-		url, requestErr := c.openPR(ctx, hosts, l, branch)
-		if requestErr != nil {
-			failed++
-			fmt.Fprintf(rt.Err, "  %s: pushed %s, but %v\n", label, branch, requestErr)
-			done = append(done, p)
-			doc = append(doc, publishJSON{Copy: label, Path: l.Path, Branch: branch, Pushed: true, Error: requestErr.Error()})
-			continue
-		}
-		p.pr = url
-		fmt.Fprintf(rt.Out, "  %s: pushed %s; %s\n", label, branch, url)
-		done = append(done, p)
-		doc = append(doc, publishJSON{Copy: label, Path: l.Path, Branch: branch, Pushed: true, PR: url})
-	}
-
-	record := func(locked *state.State) error {
-		for _, p := range done {
-			cs := locked.CopyAt(c.Name, p.l.Agent, p.l.Path)
-			if cs == nil {
-				continue
-			}
-			cs.Published = rt.Now()
-			// What was read of its request was of the commits before.
-			cs.Request = nil
-			if p.pr != "" {
-				cs.PR = p.pr
+			if p.Branch != "" && !p.Pushed {
+				one.Error = "push failed: " + one.Error
 			}
 		}
-		return nil
+		doc = append(doc, one)
 	}
-	err = st.Update(ctx, cfg.LockTimeout, record)
-	if err != nil {
-		return err
-	}
-	summary := fmt.Sprintf("published=%d failed=%d", len(done), failed)
-	rt.journal(ctx).Record(ctx, "ws_publish", c.Name, summary)
-	failure := outcome(failed, len(targets), "copies could not be published")
-	err = rt.finish(doc, failure)
+	err = outcome(failed, len(published), "copies could not be published")
+	err = rt.finish(doc, err)
 	return err
 }
 
-// openPR opens the request for a copy's branch as the account of the provider
-// the repo comes from, or returns the open one. For a host gitstead can't open
-// requests on it returns the URL of the page that does.
-func (c *WSPublishCmd) openPR(ctx context.Context, hosts *forges, l workspace.Located, branch string) (string, error) {
-	id, err := requestRepo(ctx, hosts.st, l)
-	if err != nil {
-		return "", err
+// publishJSON is what publishing did to one copy, as --json prints it.
+type publishJSON struct {
+	Copy   string `json:"copy"`
+	Path   string `json:"path"`
+	Branch string `json:"branch,omitempty"`
+	Pushed bool   `json:"pushed"`
+	PR     string `json:"pr,omitempty"`
+	Error  string `json:"error,omitempty"`
+}
+
+// publishReporter prints what became of each copy of spec as it is published.
+type publishReporter struct {
+	rt   *Runtime
+	spec *workspace.Spec
+}
+
+func (r publishReporter) Uncommitted(target workspace.Located) {
+	fmt.Fprintf(r.rt.Err, "  %s: has uncommitted changes, which aren't published\n", target.Label(r.spec))
+}
+
+func (r publishReporter) Published(p requests.Published) {
+	label := p.Copy.Label(r.spec)
+	switch {
+	case p.Branch == "":
+		fmt.Fprintf(r.rt.Err, "  %s: %v; nothing to publish\n", label, p.Err)
+	case !p.Pushed:
+		fmt.Fprintf(r.rt.Err, "  %s: push failed: %v\n", label, p.Err)
+	case p.Err != nil:
+		fmt.Fprintf(r.rt.Err, "  %s: pushed %s, but %v\n", label, p.Branch, p.Err)
+	case p.URL != "":
+		fmt.Fprintf(r.rt.Out, "  %s: pushed %s; %s\n", label, p.Branch, p.URL)
+	default:
+		fmt.Fprintf(r.rt.Out, "  %s: pushed %s\n", label, p.Branch)
 	}
-	base := c.Base
-	if base == "" {
-		base, err = defaultBranch(ctx, l.Path)
-		if err != nil {
-			err = fmt.Errorf("%w; give --base", err)
-			return "", err
-		}
-	}
-	title := c.Title
-	body := c.Body
-	if title == "" {
-		title, _ = gitops.Git(ctx, l.Path, "log", "-1", "--format=%s")
-	}
-	if body == "" {
-		body, _ = gitops.Git(ctx, l.Path, "log", "--format=- %s", "origin/"+base+".."+branch)
-	}
-	host, err := hosts.of(ctx, l, id)
-	if errors.Is(err, errNoForge) {
-		compare := fmt.Sprintf("https://%s/%s/compare/%s...%s", id.Host, id.FullName, base, branch)
-		return compare, nil
-	}
-	if err != nil {
-		return "", err
-	}
-	// Some forges open a request with nothing in it. A base the copy hasn't
-	// fetched is left to the forge to judge.
-	commits, logErr := commitsPast(ctx, l.Path, "refs/remotes/origin/"+base)
-	if logErr == nil && len(commits) == 0 {
-		err = fmt.Errorf("it has no commits %s lacks to open a request for", base)
-		return "", err
-	}
-	ctx, cancel := context.WithTimeout(ctx, requestTimeout)
-	defer cancel()
-	url, err := host.Open(ctx, forge.New{Branch: branch, Base: base, Title: title, Body: body, Draft: c.Draft})
-	return url, err
 }
 
 // agentsStop ends the agent's runs, if it is running.

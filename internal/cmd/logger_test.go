@@ -64,3 +64,21 @@ func TestLogger_RotatesLogFile(t *testing.T) {
 		t.Errorf("new log: %d bytes, %v; want only this run's line", len(data), err)
 	}
 }
+
+// sized makes path a file of size bytes, sparse so the test writes nothing.
+func sized(t *testing.T, path string, size int64) {
+	t.Helper()
+	err := os.MkdirAll(filepath.Dir(path), 0o700)
+	if err != nil {
+		t.Fatal(err)
+	}
+	f, err := os.Create(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer f.Close()
+	err = f.Truncate(size)
+	if err != nil {
+		t.Fatal(err)
+	}
+}

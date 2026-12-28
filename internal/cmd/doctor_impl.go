@@ -17,11 +17,13 @@ import (
 	"strings"
 	"time"
 
+	"github.com/ashtonian/gitstead/internal/archives"
 	"github.com/ashtonian/gitstead/internal/config"
 	"github.com/ashtonian/gitstead/internal/gitops"
 	"github.com/ashtonian/gitstead/internal/human"
 	"github.com/ashtonian/gitstead/internal/launch"
 	"github.com/ashtonian/gitstead/internal/scheduler"
+	"github.com/ashtonian/gitstead/internal/schedules"
 	"github.com/ashtonian/gitstead/internal/setup"
 	"github.com/ashtonian/gitstead/internal/state"
 )
@@ -190,11 +192,11 @@ func (c *DoctorCmd) Run(ctx context.Context, rt *Runtime) error {
 		// With no way to read the machine's schedules, gitstead's own
 		// still say whether a sync is due.
 		scheduled := len(st.Schedules) > 0
-		host, newHostErr := newHost(rt)
-		if newHostErr != nil {
-			d.warn(fmt.Sprintf("schedules: %v", newHostErr))
+		service, serviceErr := rt.schedules(st)
+		if serviceErr != nil {
+			d.warn(fmt.Sprintf("schedules: %v", serviceErr))
 		} else {
-			scheduled = checkSchedules(ctx, st, host, d)
+			scheduled = checkSchedules(ctx, st, service, d)
 		}
 		checkLastSync(cfg, st, scheduled, rt.Now(), d)
 	}
@@ -227,7 +229,7 @@ func (c *DoctorCmd) Run(ctx context.Context, rt *Runtime) error {
 	checkLaunchers(cfg, d)
 	checkManifest(cfg, st, d)
 	checkMirrors(cfg, st, d)
-	checkArchives(cfg, st, d)
+	checkArchives(rt.archives(ctx, cfg, st), cfg, d)
 
 	fmt.Fprintf(rt.Out, "\n%d problem(s), %d warning(s)\n", d.fails, d.warns)
 	err = rt.finish(doctorJSON{Checks: d.checks, Problems: d.fails, Warnings: d.warns},
@@ -252,9 +254,9 @@ func checkMachine(cfg *config.Config, d *doctorReport) {
 
 // checkArchives reports what the archive directory holds and how long it is
 // kept, and the archives there not on record.
-func checkArchives(cfg *config.Config, st *state.State, d *doctorReport) {
-	all := catalog(cfg, st)
-	n := uncatalogued(all)
+func checkArchives(service *archives.Service, cfg *config.Config, d *doctorReport) {
+	all := service.Catalog()
+	n := archives.Uncatalogued(all)
 	if n > 0 {
 		d.warn(fmt.Sprintf("%d archives in %s aren't on record, made by a run interrupted before recording them; `gitstead archives ls` lists them", n, cfg.Backup.ArchiveDir))
 	}
@@ -364,14 +366,14 @@ func dirWritable(dir string) bool {
 // installed under gitstead's naming is reported, not checked: what it runs,
 // and in what environment, is that tool's. It returns whether any schedule
 // is installed, gitstead's or another tool's.
-func checkSchedules(ctx context.Context, st *state.State, host scheduler.Host, d *doctorReport) bool {
-	others, err := unmanagedSchedules(host, st, "")
+func checkSchedules(ctx context.Context, st *state.State, service *schedules.Service, d *doctorReport) bool {
+	others, err := service.Unmanaged(ctx, "")
 	if err != nil {
 		d.warn(fmt.Sprintf("looking for schedules other tools installed: %v", err))
 	}
 	for _, other := range others {
 		d.info(fmt.Sprintf("background sync %s is installed by another tool (%s); doctor does not check its environment",
-			other.Job(), definitionsWhere([]scheduler.Definition{other}, d.home)))
+			other.Job(), schedules.DefinitionsWhere([]scheduler.Definition{other}, d.home)))
 	}
 	if len(st.Schedules) == 0 {
 		if len(others) == 0 {
@@ -381,19 +383,19 @@ func checkSchedules(ctx context.Context, st *state.State, host scheduler.Host, d
 		return scheduled
 	}
 	for _, name := range slices.Sorted(maps.Keys(st.Schedules)) {
-		s := scheduleOf(st.Schedules[name])
+		s := schedules.Recorded(st.Schedules[name])
 		where := fmt.Sprintf("schedule %q (%s, every %s)", s.Name, s.Kind, s.Every())
-		installed, err := host.Installed(s)
+		installed, installedErr := service.Installed(ctx, s)
 		switch {
-		case err != nil:
-			d.warn(fmt.Sprintf("%s: %v", where, err))
+		case installedErr != nil:
+			d.warn(fmt.Sprintf("%s: %v", where, installedErr))
 			continue
 		case !installed:
 			d.fail(fmt.Sprintf("%s is recorded but no longer installed; `gitstead install-agent --name %s` puts it back", where, s.Name))
 			continue
 		}
-		info, err := os.Stat(s.Bin)
-		failed := err != nil || info.Mode()&0o111 == 0
+		info, statErr := os.Stat(s.Bin)
+		failed := statErr != nil || info.Mode()&0o111 == 0
 		if failed {
 			d.fail(fmt.Sprintf("%s runs %s, which is missing; `gitstead install-agent --name %s` again from the gitstead you use", where, s.Bin, s.Name))
 			continue
@@ -401,16 +403,16 @@ func checkSchedules(ctx context.Context, st *state.State, host scheduler.Host, d
 		if s.Kind == scheduler.Systemd {
 			u, currentErr := user.Current()
 			if currentErr == nil {
-				lingering, lingeringErr := host.Lingering(u.Username)
+				lingering, lingeringErr := service.Lingering(ctx, u.Username)
 				if lingeringErr == nil && !lingering {
 					d.warn(fmt.Sprintf("%s stops when you log out; `loginctl enable-linger %s` keeps it running", where, u.Username))
 				}
 			}
 		}
-		fails, warns, err := doctorAsScheduled(ctx, s)
+		fails, warns, runErr := doctorAsScheduled(ctx, s)
 		switch {
-		case err != nil:
-			d.fail(fmt.Sprintf("%s: running doctor in its environment: %v", where, err))
+		case runErr != nil:
+			d.fail(fmt.Sprintf("%s: running doctor in its environment: %v", where, runErr))
 		case len(fails) > 0:
 			d.fail(fmt.Sprintf("%s would fail; in its environment: %s", where, strings.Join(fails, "; ")))
 		case len(warns) > 0:

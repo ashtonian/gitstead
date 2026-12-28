@@ -9,12 +9,12 @@ import (
 	"path/filepath"
 	"strings"
 
+	"gopkg.in/yaml.v3"
+
 	"github.com/ashtonian/gitstead/internal/config"
 	"github.com/ashtonian/gitstead/internal/ctxutil"
-	"github.com/ashtonian/gitstead/internal/gitops"
 	"github.com/ashtonian/gitstead/internal/reconcile"
 	"github.com/ashtonian/gitstead/internal/state"
-	"gopkg.in/yaml.v3"
 )
 
 func (c *RemoveCmd) Run(ctx context.Context, rt *Runtime) error {
@@ -44,6 +44,7 @@ func (c *RemoveCmd) Run(ctx context.Context, rt *Runtime) error {
 		return err
 	}
 
+	service := rt.archives(ctx, cfg, st)
 	if !c.Yes && rt.JSON {
 		err = errNeedsYes("remove")
 		return err
@@ -56,7 +57,7 @@ func (c *RemoveCmd) Run(ctx context.Context, rt *Runtime) error {
 		switch {
 		case c.Delete:
 			fmt.Fprintf(rt.Out, "  (will also delete from disk; unique work is archived to %s first)\n", cfg.Backup.ArchiveDir)
-			printReposIgnored(ctx, rt.Out, cfg, st, toRemove)
+			printReposIgnored(ctx, rt.Out, service, st, toRemove)
 		case c.Archive:
 			fmt.Fprintf(rt.Out, "  (will also move each clone into %s)\n", cfg.Backup.ArchiveDir)
 		}
@@ -74,66 +75,39 @@ func (c *RemoveCmd) Run(ctx context.Context, rt *Runtime) error {
 		kept = append(kept, targetError{key, cause.Error()})
 		keptErrs = append(keptErrs, cause)
 	}
-	var archives []state.ArchiveEntry
+	var archived []state.ArchiveEntry
 	untrack := map[string]string{} // key -> the path it was removed at
-	take := repoTaker(cfg, st)
-	// Each clone is taken -- locked, and checked against state as it is
-	// then -- for as long as deleting or archiving it takes, so no workspace
-	// copy is made from it meanwhile.
 	removeOne := func(key string, repo *state.RepoState) error {
 		removeErr := st.CheckRemovable(key)
 		if removeErr != nil {
 			return removeErr
 		}
-		if !c.Delete && !c.Archive || repo.LocalPath == "" {
-			untrack[key] = repo.LocalPath
-			return nil
-		}
-		taken, removeErr := take(ctx, key, repo.LocalPath)
-		if removeErr != nil {
-			return removeErr
-		}
-		defer taken.release()
-		rctx, cancel := ctxutil.WithTimeout(ctx, cfg.Sync.CloneTimeout)
-		defer cancel()
-		timedOut := func(cause error) error {
-			bounded := ctxutil.TimedOut(rctx, cause, "archiving "+repo.LocalPath, cfg.Sync.CloneTimeout, "sync.clone_timeout")
-			return bounded
-		}
-		if !c.Delete {
-			entry, archiveErr := archiveClone(rctx, rt.Logger(ctx), cfg.Backup.ArchiveDir, key, repo.LocalPath, rt.Now())
+		switch {
+		case repo.LocalPath == "":
+		case c.Delete:
+			deleted, deleteErr := service.DeleteClone(ctx, key, repo.LocalPath)
+			if deleteErr != nil {
+				return deleteErr
+			}
+			if deleted.Archive != nil {
+				fmt.Fprintf(rt.Out, "  Archived unique work of %s to %s\n", key, deleted.Archive.Path)
+				archived = append(archived, *deleted.Archive)
+			}
+			went := ""
+			if deleted.Ignored != "" {
+				went = ", with " + deleted.Ignored
+			}
+			fmt.Fprintf(rt.Out, "  Deleted %s%s\n", repo.LocalPath, went)
+		case c.Archive:
+			entry, archiveErr := service.ArchiveClone(ctx, key, repo.LocalPath)
 			if archiveErr != nil {
-				archiveErr = timedOut(archiveErr)
 				return archiveErr
 			}
 			if entry != nil {
 				fmt.Fprintf(rt.Out, "  Moved %s to %s (gitstead archives restore %s)\n", repo.LocalPath, entry.Path, entry.ID)
-				archives = append(archives, *entry)
+				archived = append(archived, *entry)
 			}
-			untrack[key] = repo.LocalPath
-			return nil
 		}
-		rules := ignoredRules(cfg, key)
-		went, removeErr := ignoredOfRepo(rctx, repo.LocalPath, rules)
-		if removeErr != nil {
-			removeErr = timedOut(removeErr)
-			return removeErr
-		}
-		opts := gitops.RemoveOptions{KeepHistory: taken.leansOn, Repo: key, Guard: taken.guard, Ignored: rules, Now: rt.Now}
-		archived, removeErr := gitops.RemoveClone(rctx, repo.LocalPath, cfg.Backup.ArchiveDir, key, opts)
-		if removeErr != nil {
-			removeErr = timedOut(removeErr)
-			return removeErr
-		}
-		if archived != "" {
-			fmt.Fprintf(rt.Out, "  Archived unique work of %s to %s\n", key, archived)
-			entry := archiveEntry(archived, key, repo.LocalPath)
-			archives = append(archives, entry)
-		}
-		if went != "" {
-			went = ", with " + went
-		}
-		fmt.Fprintf(rt.Out, "  Deleted %s%s\n", repo.LocalPath, went)
 		untrack[key] = repo.LocalPath
 		return nil
 	}
@@ -147,7 +121,7 @@ func (c *RemoveCmd) Run(ctx context.Context, rt *Runtime) error {
 	tookClones := c.Delete || c.Archive
 	var stillTracked []string
 	untrackAll := func(fresh *state.State) error {
-		fresh.Archives = append(fresh.Archives, archives...)
+		fresh.Archives = append(fresh.Archives, archived...)
 		stillTracked = nil
 		for key, path := range untrack {
 			repo := fresh.Repos[key]
@@ -196,7 +170,7 @@ func (c *RemoveCmd) Run(ctx context.Context, rt *Runtime) error {
 		Removed  []string             `json:"removed"`
 		Kept     []targetError        `json:"kept,omitempty"`
 		Archives []state.ArchiveEntry `json:"archives,omitempty"`
-	}{removed, kept, archives}
+	}{removed, kept, archived}
 	err = rt.finish(doc, err)
 	return err
 }

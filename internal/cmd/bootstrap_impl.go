@@ -8,6 +8,7 @@ import (
 
 	"github.com/ashtonian/gitstead/internal/config"
 	"github.com/ashtonian/gitstead/internal/scheduler"
+	"github.com/ashtonian/gitstead/internal/schedules"
 )
 
 // Run sets up a fresh machine end to end by orchestrating the existing commands
@@ -31,17 +32,21 @@ func (c *BootstrapCmd) Run(ctx context.Context, rt *Runtime) error {
 		}
 		steps = append(steps, "doctor", "discover --apply"+tagSuffix(c.Profile), "sync"+tagSuffix(c.Profile))
 		if !c.NoAgent {
-			st, err := rt.LoadState()
-			if err != nil {
-				return err
+			st, stErr := rt.LoadState()
+			if stErr != nil {
+				return stErr
 			}
-			others, err := unmanagedHere(rt, st, c.scheduleName())
+			service, othersErr := rt.schedules(st)
+			var others []scheduler.Definition
+			if othersErr == nil {
+				others, othersErr = service.Unmanaged(ctx, c.scheduleName())
+			}
 			switch {
-			case err != nil:
-				err = fmt.Errorf("looking for a background sync another tool installed: %w", err)
-				return err
+			case othersErr != nil:
+				othersErr = fmt.Errorf("looking for a background sync another tool installed: %w", othersErr)
+				return othersErr
 			case len(others) > 0:
-				steps = append(steps, fmt.Sprintf("leave the background sync %s alone: another tool installed it (%s)", others[0].Job(), definitionsWhere(others, rt.home())))
+				steps = append(steps, fmt.Sprintf("leave the background sync %s alone: another tool installed it (%s)", others[0].Job(), schedules.DefinitionsWhere(others, rt.home())))
 			default:
 				steps = append(steps, fmt.Sprintf("install-agent --interval %s%s", c.Interval, c.scheduleFlags()))
 			}
@@ -57,11 +62,11 @@ func (c *BootstrapCmd) Run(ctx context.Context, rt *Runtime) error {
 	steps := map[string]json.RawMessage{}
 	step := func(name string, run func(context.Context, *Runtime) error) error {
 		fmt.Fprintf(rt.Out, "\n==> %s\n", name)
-		doc, err := rt.captured(ctx, run)
+		doc, stepErr := rt.captured(ctx, run)
 		if len(doc) > 0 {
 			steps[name] = doc
 		}
-		return err
+		return stepErr
 	}
 	finish := func(err error) error {
 		err = rt.finish(steps, err)
@@ -103,7 +108,7 @@ func (c *BootstrapCmd) Run(ctx context.Context, rt *Runtime) error {
 		// bootstrapping a second profile doesn't replace the first.
 		// One another tool installed is that tool's to manage: left alone.
 		agent := &InstallAgentCmd{Name: c.scheduleName(), Tag: c.Profile, Interval: c.Interval}
-		var theirs *unmanagedError
+		var theirs *schedules.UnmanagedError
 		err = step("install-agent", agent.Run)
 		switch {
 		case errors.As(err, &theirs):

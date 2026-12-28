@@ -1,18 +1,13 @@
 package cmd
 
 import (
-	"context"
-	"errors"
 	"fmt"
 	"io"
-	"os"
-	"path/filepath"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/ashtonian/gitstead/internal/config"
-	"github.com/ashtonian/gitstead/internal/gitops"
 	"github.com/ashtonian/gitstead/internal/state"
 )
 
@@ -23,81 +18,6 @@ func levels(d *doctorReport) []string {
 		got = append(got, c.Level)
 	}
 	return got
-}
-
-// A repo's failures add up run after run, a run that works ends them, and
-// a run that only backs up doesn't hide a fetch that last failed.
-func TestRecordCopies_CountsFailingRuns(t *testing.T) {
-	first := time.Date(2026, 10, 1, 12, 0, 0, 0, time.UTC)
-	second := first.Add(time.Hour)
-	third := second.Add(time.Hour)
-	st := &state.State{Repos: map[string]*state.RepoState{"h/o/r": {LocalPath: "/r"}}}
-	repo := st.Repos["h/o/r"]
-	job := copyJob{repoKey: "h/o/r", path: "/r"}
-	gone := errors.New("fatal: repository not found")
-
-	recordCopies(st, []copyOutcome{{job: job, fetched: true, fetchErr: gone, at: first}})
-	recordCopies(st, []copyOutcome{{job: job, fetched: true, fetchErr: gone, at: second}})
-
-	want := state.FailureStreak{FailedRuns: 2, FailingSince: first, LastFailure: "fatal: repository not found"}
-	if repo.FailureStreak != want {
-		t.Fatalf("after two failing runs: %+v, want %+v", repo.FailureStreak, want)
-	}
-
-	recordCopies(st, []copyOutcome{{job: job, at: third}})
-
-	if repo.FailureStreak != want {
-		t.Errorf("after a run that didn't fetch: %+v, want it kept: %+v", repo.FailureStreak, want)
-	}
-
-	recordCopies(st, []copyOutcome{{job: job, fetched: true, at: third}})
-
-	if repo.Failing() {
-		t.Errorf("after a fetch that worked: %+v, want no streak", repo.FailureStreak)
-	}
-}
-
-// A fetch passed over for git's lock isn't a failure; one passed over for a
-// lock no git command holds any more is, and counts toward the streak.
-func TestAbandonedLockFailsTheCopy(t *testing.T) {
-	repo := t.TempDir()
-	runGit(t, repo, "init", "-q")
-	lock := filepath.Join(repo, ".git", "index.lock")
-	err := os.WriteFile(lock, nil, 0o644)
-	if err != nil {
-		t.Fatal(err)
-	}
-	locked := fmt.Errorf("%w: index.lock", gitops.ErrLocked)
-	job := copyJob{repoKey: "h/o/r", path: repo}
-	job.sync.AbandonedLockAfter = time.Hour
-
-	fresh := abandonedLock(context.Background(), job, locked)
-
-	outcome := copyOutcome{job: job, fetched: true, fetchErr: fresh}
-	if len(outcome.failed()) != 0 {
-		t.Errorf("a lock written just now failed the copy: %v", outcome.failed())
-	}
-
-	old := time.Now().Add(-2 * time.Hour)
-	err = os.Chtimes(lock, old, old)
-	if err != nil {
-		t.Fatal(err)
-	}
-
-	abandoned := abandonedLock(context.Background(), job, locked)
-
-	if !errors.Is(abandoned, gitops.ErrLockAbandoned) {
-		t.Fatalf("an old lock nothing holds: %v, want ErrLockAbandoned", abandoned)
-	}
-	outcome = copyOutcome{job: job, fetched: true, fetchErr: abandoned}
-	if len(outcome.failed()) != 1 {
-		t.Errorf("an abandoned lock didn't fail the copy: %v", outcome.failed())
-	}
-	other := errors.New("fatal: unable to access")
-	kept := abandonedLock(context.Background(), job, other)
-	if kept != other {
-		t.Errorf("another fetch error was replaced: %v", kept)
-	}
 }
 
 func TestCheckLastSync(t *testing.T) {
@@ -238,32 +158,6 @@ func TestFailureNote(t *testing.T) {
 			got := failureNote(tt.labels, tt.failing)
 			if got != tt.want {
 				t.Errorf("note = %q\nwant   %q", got, tt.want)
-			}
-		})
-	}
-}
-
-func TestFailureSummary(t *testing.T) {
-	gitErr := &gitops.CommandError{
-		Command: "git fetch --all",
-		Err:     errors.New("exit status 128"),
-		Stderr:  "Fetching origin\nfatal: repository 'https://example.com/o/r.git/' not found",
-	}
-	tests := []struct {
-		name     string
-		failures []error
-		want     string
-	}{
-		{"nothing failed", nil, ""},
-		{"a plain error's first line", []error{errors.New("offsite push: no route\nmore")}, "offsite push: no route"},
-		{"a git command, with git's reason", []error{gitErr}, "git fetch --all: exit status 128: fatal: repository 'https://example.com/o/r.git/' not found"},
-		{"a git command wrapped with what was tried", []error{fmt.Errorf("fetch (3 attempts): %w", gitErr), errors.New("second")}, "fetch (3 attempts): git fetch --all: exit status 128: fatal: repository 'https://example.com/o/r.git/' not found"},
-	}
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			got := failureSummary(tt.failures)
-			if got != tt.want {
-				t.Errorf("summary = %q\nwant      %q", got, tt.want)
 			}
 		})
 	}

@@ -3,7 +3,6 @@ package cmd
 import (
 	"cmp"
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -13,13 +12,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/ashtonian/gitstead/internal/activity"
-	agents "github.com/ashtonian/gitstead/internal/agent"
-	"github.com/ashtonian/gitstead/internal/config"
-	"github.com/ashtonian/gitstead/internal/human"
-	"github.com/ashtonian/gitstead/internal/notify"
 	"github.com/ashtonian/gitstead/internal/shellutil"
-	"github.com/ashtonian/gitstead/internal/state"
 	"github.com/ashtonian/gitstead/internal/workspace"
 )
 
@@ -57,7 +50,7 @@ func (c *WSEnvCmd) Run(ctx context.Context, rt *Runtime) error {
 		}
 		name, agent = ws, a
 	}
-	env, err := agentEnv(ctx, cfg, st, name, agent)
+	env, err := rt.runs(cfg, st).Env(ctx, name, agent)
 	if err != nil {
 		return err
 	}
@@ -118,20 +111,16 @@ func (c *WSWaitingCmd) note(ctx context.Context, rt *Runtime, ws, agent string) 
 	if run != nil {
 		pid = run.PID
 	}
+	service := rt.runs(cfg, st)
 	if c.Clear {
-		err = clearWaiting(ctx, cfg, st, ws, agent, pid)
+		err = service.Working(ctx, ws, agent, pid)
 		return err
 	}
-	what := c.Message
-	if what == "" {
-		payload := []byte(c.Payload)
-		if len(payload) == 0 && !isTerminal(rt.In) {
-			payload = readStdin(rt.In, 1<<20, 2*time.Second)
-		}
-		what = waitingMessage(payload)
+	payload := []byte(c.Payload)
+	if c.Message == "" && len(payload) == 0 && !isTerminal(rt.In) {
+		payload = readStdin(rt.In, 1<<20, 2*time.Second)
 	}
-	what = cmp.Or(what, "waiting for you")
-	err = noteWaiting(ctx, cfg, st, ws, agent, pid, what, false)
+	err = service.Waiting(ctx, ws, agent, pid, c.Message, payload)
 	return err
 }
 
@@ -150,153 +139,4 @@ func readStdin(r io.Reader, limit int64, wait time.Duration) []byte {
 	case <-time.After(wait):
 		return nil
 	}
-}
-
-// waitingMessage is what an agent's notification says it waits for: Claude
-// Code's hook input ({"message": ...} from a Notification hook;
-// {"hook_event_name": "Stop", "last_assistant_message": ...} when it has
-// finished) or Codex's notify payload ({"type": "agent-turn-complete",
-// "last-assistant-message": ...}).
-func waitingMessage(payload []byte) string {
-	var n struct {
-		Message    string `json:"message"`
-		Event      string `json:"hook_event_name"`
-		Type       string `json:"type"`
-		ClaudeLast string `json:"last_assistant_message"`
-		CodexLast  string `json:"last-assistant-message"`
-	}
-	if len(payload) == 0 {
-		return ""
-	}
-	err := json.Unmarshal(payload, &n)
-	if err != nil {
-		return ""
-	}
-	switch {
-	case n.Message != "":
-		return n.Message
-	case n.Event == "Stop" || n.Type == "agent-turn-complete":
-		last := strings.TrimSpace(n.ClaudeLast + n.CodexLast)
-		line, _, _ := strings.Cut(last, "\n")
-		r := []rune(line)
-		if len(r) > 100 {
-			line = string(r[:99]) + "…"
-		}
-		if line == "" {
-			return "finished"
-		}
-		finished := "finished: " + line
-		return finished
-	}
-	return ""
-}
-
-// waitingBurst is how soon an agent's second report of a wait is taken as
-// the same wait: Claude Code can report one through two hooks.
-const waitingBurst = 10 * time.Second
-
-// noteWaiting records that agent's running run in workspace ws -- the one
-// process pid runs, or with 0 its latest -- is waiting for you, for what,
-// and notifies under notify.on_waiting. A watched pane's report is dropped
-// while an earlier one stands; an agent's own replaces it, unless it
-// repeats one within waitingBurst.
-func noteWaiting(ctx context.Context, cfg *config.Config, st *state.State, ws, agent string, pid int, what string, watched bool) error {
-	notifyNow := false
-	record := func(locked *state.State) error {
-		run := runningRun(locked, ws, agent, pid)
-		if run == nil {
-			return nil
-		}
-		if !run.Waiting.IsZero() && run.Waiting.After(run.Started) && (watched || time.Since(run.Waiting) < waitingBurst) {
-			return nil
-		}
-		run.Waiting, run.WaitingFor = time.Now(), what
-		notifyNow = true
-		return nil
-	}
-	timeout := hookLockTimeout(cfg)
-	err := st.Update(ctx, timeout, record)
-	if err == nil && notifyNow && cfg.Notify.Enabled && cfg.Notify.OnWaiting {
-		message := fmt.Sprintf("%s/%s is waiting: %s", ws, agent, what)
-		notify.Send(context.Background(), cfg.Notify.Timeout, "gitstead", message)
-	}
-	return err
-}
-
-// clearWaiting records that agent's run, as noteWaiting finds it, is
-// working again.
-func clearWaiting(ctx context.Context, cfg *config.Config, st *state.State, ws, agent string, pid int) error {
-	markWorking := func(locked *state.State) error {
-		run := runningRun(locked, ws, agent, pid)
-		if run != nil {
-			run.Waiting, run.WaitingFor = time.Time{}, ""
-		}
-		return nil
-	}
-	timeout := hookLockTimeout(cfg)
-	err := st.Update(ctx, timeout, markWorking)
-	return err
-}
-
-// runningRun is the record of agent's run in workspace ws that process pid
-// runs, or with pid 0 its latest run, if it hasn't ended.
-func runningRun(st *state.State, ws, agent string, pid int) *state.RunState {
-	w := st.Workspaces[ws]
-	if w == nil {
-		return nil
-	}
-	r := w.Replica(agent)
-	if r == nil {
-		return nil
-	}
-	if pid != 0 {
-		// The run holding the replica with that pid; its start time tells
-		// its record from an ended one whose pid was reused.
-		for _, running := range workspace.RunningRuns(st.Dir(), ws, r) {
-			if running.Holder.PID == pid {
-				return running.Run
-			}
-		}
-		return nil
-	}
-	run := r.LastRun()
-	if run == nil || !run.Ended.IsZero() {
-		return nil
-	}
-	return run
-}
-
-// hookLockTimeout bounds how long recording a wait waits for the state lock:
-// an agent's hook must not stall it.
-func hookLockTimeout(cfg *config.Config) time.Duration {
-	timeout := min(cfg.LockTimeout, 5*time.Second)
-	return timeout
-}
-
-// watchPane watches the tmux pane an agent runs in, until ctx ends, and
-// records when it goes quiet after working -- it is likely waiting for you
-// -- and when it works again. It keeps a state handle of its own, so its
-// writes never race the run's.
-func watchPane(ctx context.Context, cfg *config.Config, statePath, ws, agent string, h agents.Holder) {
-	if h.Launcher != "tmux" || h.Session == "" || cfg.Notify.WaitingAfter <= 0 {
-		return
-	}
-	st, err := state.Load(statePath)
-	if err != nil {
-		return
-	}
-	waiting := func(quiet time.Duration) {
-		ago := human.Ago(quiet)
-		what := "its pane has been quiet for " + strings.TrimSuffix(ago, " ago")
-		_ = noteWaiting(ctx, cfg, st, ws, agent, h.PID, what, true)
-	}
-	working := func() { _ = clearWaiting(ctx, cfg, st, ws, agent, h.PID) }
-	tracker := activity.NewTracker()
-	w := &activity.Watch{
-		Tracker: tracker, Holder: h,
-		Every: 2 * time.Second, Quiet: cfg.Notify.WaitingAfter, Busy: 5 * time.Second,
-		Waiting: waiting,
-		Working: working,
-	}
-	w.Run(ctx)
 }

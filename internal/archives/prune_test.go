@@ -1,7 +1,8 @@
-package cmd
+package archives
 
 import (
 	"encoding/json"
+	"log/slog"
 	"os"
 	"path/filepath"
 	"slices"
@@ -10,6 +11,7 @@ import (
 
 	"github.com/ashtonian/gitstead/internal/config"
 	"github.com/ashtonian/gitstead/internal/gitops"
+	"github.com/ashtonian/gitstead/internal/oplog"
 	"github.com/ashtonian/gitstead/internal/state"
 )
 
@@ -66,12 +68,12 @@ func (d archiveDir) exists(path string) bool {
 	return found
 }
 
-func TestPruneArchives(t *testing.T) {
+func TestPrune(t *testing.T) {
 	const day = 24 * time.Hour
 	now := time.Date(2026, 11, 20, 12, 0, 0, 0, time.UTC)
 	const app, lib, tool = "github.com/acme/app", "github.com/acme/lib", "github.com/acme/tool"
 
-	setup := func(t *testing.T) (*Runtime, *config.Config, *state.State, archiveDir, map[string]string) {
+	setup := func(t *testing.T) (*Service, archiveDir, map[string]string) {
 		d := archiveDir{t: t, dir: t.TempDir(), now: now}
 		paths := map[string]string{
 			// A copy's thin archive past retention, and a young one.
@@ -86,14 +88,17 @@ func TestPruneArchives(t *testing.T) {
 			// Left by a run interrupted before recording it.
 			"stray": d.add("stray", 250*day, gitops.ArchiveMeta{Source: "/ws/c/app", Bundle: "x", Complete: true}),
 		}
-		rt := testRuntime(t)
-		rt.Config = filepath.Join(t.TempDir(), "config.yaml")
-		st, err := rt.LoadState()
+		st, err := state.Load(filepath.Join(t.TempDir(), "state.yaml"))
 		if err != nil {
 			t.Fatal(err)
 		}
+		cfg := &config.Config{Backup: config.BackupCfg{ArchiveDir: d.dir, ArchiveRetention: 180 * day}, LockTimeout: time.Second}
+		clock := func() time.Time { return now }
+		logger := slog.New(slog.DiscardHandler)
+		journal := oplog.NewJournal(filepath.Join(t.TempDir(), "events.jsonl"), true, logger, clock)
+		service := New(cfg, st, journal, logger, clock)
 		for _, id := range []string{"copy-old", "copy-young", "app-whole", "lib-whole", "tool-clone"} {
-			st.Archives = append(st.Archives, archiveEntry(paths[id], "", ""))
+			st.Archives = append(st.Archives, service.entry(paths[id], "", ""))
 		}
 		// On record, its files deleted by hand.
 		st.Archives = append(st.Archives, state.ArchiveEntry{ID: "gone", Path: filepath.Join(d.dir, "gone.bundle"), Created: now.Add(-500 * day)})
@@ -101,10 +106,9 @@ func TestPruneArchives(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		cfg := &config.Config{Backup: config.BackupCfg{ArchiveDir: d.dir, ArchiveRetention: 180 * day}, LockTimeout: time.Second}
-		return rt, cfg, st, d, paths
+		return service, d, paths
 	}
-	ids := func(res archivePrune) []string {
+	ids := func(res Pruned) []string {
 		var out []string
 		for _, a := range res.Deleted {
 			out = append(out, a.ID)
@@ -115,8 +119,8 @@ func TestPruneArchives(t *testing.T) {
 	wantGone := []string{"copy-old", "gone", "lib-whole", "stray", "tool-clone"}
 
 	t.Run("deletes what retention passed, keeping what a kept archive needs", func(t *testing.T) {
-		rt, cfg, st, d, paths := setup(t)
-		res, err := pruneArchives(t.Context(), rt, cfg, st, now, false)
+		service, d, paths := setup(t)
+		res, err := service.Prune(t.Context(), false)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -142,7 +146,7 @@ func TestPruneArchives(t *testing.T) {
 				t.Errorf("%s was deleted", id)
 			}
 		}
-		fresh, err := state.Load(rt.StatePath())
+		fresh, err := state.Load(service.st.Path())
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -157,8 +161,8 @@ func TestPruneArchives(t *testing.T) {
 	})
 
 	t.Run("a dry run deletes nothing", func(t *testing.T) {
-		rt, cfg, st, d, paths := setup(t)
-		res, err := pruneArchives(t.Context(), rt, cfg, st, now, true)
+		service, d, paths := setup(t)
+		res, err := service.Prune(t.Context(), true)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -171,16 +175,16 @@ func TestPruneArchives(t *testing.T) {
 				t.Errorf("a dry run deleted %s", id)
 			}
 		}
-		fresh, _ := state.Load(rt.StatePath())
+		fresh, _ := state.Load(service.st.Path())
 		if len(fresh.Archives) != 6 {
 			t.Errorf("a dry run changed the catalog: %d entries", len(fresh.Archives))
 		}
 	})
 
 	t.Run("an unreadable description keeps every whole-history archive", func(t *testing.T) {
-		rt, cfg, st, d, _ := setup(t)
+		service, d, _ := setup(t)
 		d.write(filepath.Join(d.dir, "broken.json"), 0)
-		res, err := pruneArchives(t.Context(), rt, cfg, st, now, false)
+		res, err := service.Prune(t.Context(), false)
 		if err != nil {
 			t.Fatal(err)
 		}

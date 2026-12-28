@@ -8,12 +8,18 @@ import (
 	"os"
 	"path/filepath"
 
+	"github.com/ashtonian/gitstead/internal/archives"
 	"github.com/ashtonian/gitstead/internal/config"
 	"github.com/ashtonian/gitstead/internal/converge"
+	"github.com/ashtonian/gitstead/internal/copies"
 	"github.com/ashtonian/gitstead/internal/hook"
 	"github.com/ashtonian/gitstead/internal/logfile"
+	"github.com/ashtonian/gitstead/internal/mirror"
 	"github.com/ashtonian/gitstead/internal/oplog"
 	"github.com/ashtonian/gitstead/internal/reconcile"
+	"github.com/ashtonian/gitstead/internal/requests"
+	"github.com/ashtonian/gitstead/internal/runs"
+	"github.com/ashtonian/gitstead/internal/schedules"
 	"github.com/ashtonian/gitstead/internal/state"
 	"github.com/ashtonian/gitstead/internal/workspace"
 )
@@ -204,6 +210,48 @@ func (rt *Runtime) converger(ctx context.Context, cfg *config.Config, st *state.
 	workspaces := workspace.NewPlanner(rt.repoPlanner(cfg, st), st, update, opts)
 	planner := converge.NewPlanner(cfg, st, update, workspaces, rt.journal(ctx))
 	return planner
+}
+
+// copies works on the repos and workspace copies of cfg and st.
+func (rt *Runtime) copies(ctx context.Context, cfg *config.Config, st *state.State) *copies.Service {
+	service := copies.New(cfg, st, rt.journal(ctx), rt.Logger(ctx), rt.Now)
+	return service
+}
+
+// archives keeps the archives cfg and st catalog.
+func (rt *Runtime) archives(ctx context.Context, cfg *config.Config, st *state.State) *archives.Service {
+	service := archives.New(cfg, st, rt.journal(ctx), rt.Logger(ctx), rt.Now)
+	return service
+}
+
+// mirrors keeps the mirrors of the repos of cfg and st.
+func (rt *Runtime) mirrors(ctx context.Context, cfg *config.Config, st *state.State) *mirror.Service {
+	service := mirror.New(cfg, st, rt.journal(ctx), rt.Now)
+	return service
+}
+
+// schedules manages this machine's background schedules, those gitstead
+// installed recorded in st.
+func (rt *Runtime) schedules(st *state.State) (*schedules.Service, error) {
+	backupDir := filepath.Join(filepath.Dir(rt.StatePath()), "backups")
+	host, err := schedules.ThisMachine(backupDir, rt.Now)
+	if err != nil {
+		return nil, err
+	}
+	service := schedules.New(host, st, rt.Now)
+	return service, nil
+}
+
+// requests works with the requests of the workspaces of cfg and st.
+func (rt *Runtime) requests(ctx context.Context, cfg *config.Config, st *state.State) *requests.Service {
+	service := requests.New(cfg, st, rt.journal(ctx), rt.Now)
+	return service
+}
+
+// runs runs the agents of the workspaces of cfg and st.
+func (rt *Runtime) runs(cfg *config.Config, st *state.State) *runs.Service {
+	service := runs.New(cfg, st, rt.Now)
+	return service
 }
 
 // latestState reads the state as it is now, beside any session: top looks
