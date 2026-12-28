@@ -221,8 +221,10 @@ func Load(path string) (*State, error) {
 	}
 	// Replicas are recorded as they were made; every reader wants them by
 	// name, so a file from before that, or one edited by hand, is put right
-	// as it is read.
-	for _, ws := range s.Workspaces {
+	// as it is read. So is a workspace whose name isn't the one it is
+	// recorded under, which is how everything looks it up.
+	for name, ws := range s.Workspaces {
+		ws.Name = name
 		ws.SortReplicas()
 	}
 	return s, nil
