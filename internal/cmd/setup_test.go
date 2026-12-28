@@ -1,10 +1,16 @@
 package cmd
 
 import (
+	"fmt"
+	"os"
+	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/alecthomas/kong"
+	"github.com/ashtonian/pkg/config/kongprovider"
 
+	"github.com/ashtonian/gitstead/internal/gitops"
 	"github.com/ashtonian/gitstead/internal/setup"
 )
 
@@ -92,5 +98,54 @@ func TestMatchCounts(t *testing.T) {
 	got := matchCounts([]string{"billing", "payments", "*bill*"}, names)
 	if got != "billing 2, payments 1, *bill* 3" {
 		t.Errorf("matchCounts = %q", got)
+	}
+}
+
+// The steps after the config is written go by the machine --machine names, as
+// every command does, not by the one setup runs on.
+func TestAfterSetup_ForTheMachineNamed(t *testing.T) {
+	keepDefaultLogger(t)
+	dir := t.TempDir()
+	clone := filepath.Join(dir, "app")
+	for _, args := range [][]string{
+		{"init", "-q", clone},
+		{"-C", clone, "remote", "add", "origin", "git@github.com:acme/app.git"},
+	} {
+		_, err := gitops.Git(t.Context(), dir, args...)
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	path := filepath.Join(dir, "config.yaml")
+	const config = `overrides: [{repos: ["**"], ssh_key: %[1]s/here}]
+machines: {other: {overrides: [{repos: ["**"], ssh_key: %[1]s/other}]}}
+`
+	err := os.WriteFile(path, fmt.Appendf(nil, config, dir), 0o600)
+	if err != nil {
+		t.Fatal(err)
+	}
+	parser, err := kong.New(&CLI{}, kong.Vars{"version": "test"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	kctx, err := parser.Parse([]string{"--machine", "other", "setup"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	rt := testRuntime(t)
+	rt.Config, rt.Flags = path, kongprovider.New(kctx, ConfigFlags)
+	s, err := open(t.Context(), rt)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	done, err := afterSetup(t.Context(), rt, s, setup.Answers{Adopt: []string{clone}}, setup.Detected{})
+
+	if err != nil || len(done.ran) != 1 {
+		t.Fatalf("ran %q, %v; want app adopted", done.ran, err)
+	}
+	command, err := gitops.Git(t.Context(), clone, "config", "core.sshCommand")
+	if err != nil || !strings.Contains(command, filepath.Join(dir, "other")) {
+		t.Errorf("app's ssh command is %q, %v; want the other machine's key", command, err)
 	}
 }
