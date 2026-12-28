@@ -4,18 +4,6 @@ package layers
 // shrinks: a change that clears one removes its entry, and a read that stays
 // in the CLI moves to allowedCalls with its reason.
 var pending = map[string][]string{
-	"internal/cmd/accounts_impl.go": {
-		"config.ConfigDir",
-		"gitops.Git",
-		"gitops.GitOutput",
-		"os.CreateTemp",
-		"os.MkdirAll",
-		"os.Remove",
-		"pathutil.FileName",
-		"pathutil.WriteFileAtomic",
-		"reconcile.AccountFolders",
-		"reconcile.AccountGitConfig",
-	},
 	"internal/cmd/bootstrap_impl.go": {
 		"config.FilesFor",
 	},

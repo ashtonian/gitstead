@@ -66,7 +66,7 @@ func (c *SetupCmd) Run(ctx context.Context, rt *Runtime) error {
 
 	fmt.Fprintln(rt.Out, "Looking at this machine: gh accounts, SSH keys and config, git identities, existing clones...")
 	det := (&setup.Detector{Home: home, Run: setup.ExecRunner, RunCombined: setup.ExecCombinedRunner, Probe: !c.Offline,
-		AccountsInclude: accountsIncludeFile()}).Detect(ctx)
+		AccountsInclude: inventory.AccountsIncludeFile()}).Detect(ctx)
 	installed := st.Schedules[scheduler.DefaultName]
 	if installed != nil {
 		det.Schedule = &setup.InstalledSchedule{Interval: installed.Interval}
@@ -393,7 +393,7 @@ func printSetupReview(out io.Writer, home, path string, before, after []byte, a 
 	}
 	var then []string
 	if a.GitIncludes {
-		then = append(then, fmt.Sprintf("give each account's identity to repos you clone yourself under its folders: write %s and include it from your global git config", human.Tildify(accountsIncludeFile(), home)))
+		then = append(then, fmt.Sprintf("give each account's identity to repos you clone yourself under its folders: write %s and include it from your global git config", human.Tildify(inventory.AccountsIncludeFile(), home)))
 	}
 	if a.Shell && det.ShellRC != nil {
 		then = append(then, fmt.Sprintf("add `gitstead cd` and tab completion to %s", human.Tildify(det.ShellRC.Path, home)))

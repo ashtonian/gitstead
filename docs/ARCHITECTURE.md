@@ -461,7 +461,7 @@ The ones that shape the code most:
 | `internal/converge` | Reconciling everything: discovering, planning repos and workspaces together, applying a plan and recording each change in the operation log. |
 | `internal/archives` | What is saved before a clone or a copy is taken away: the catalog, restoring, deleting and pruning archives, and taking a tracked repo's clone away with its unique work archived first. |
 | `internal/copies` | What a run does to one working copy, a tracked repo's clone or a workspace copy: back up, fetch, fast-forward, take offsite, maintain, record; listing and restoring backups; commit, pull, push and exec across a workspace's copies. |
-| `internal/inventory` | The repos tracked: cloning, adopting, importing and selecting them, bringing them in line with config and cleaning up what discovery no longer finds, untracking them, and running a command or their hooks in each. |
+| `internal/inventory` | The repos tracked: cloning, adopting, importing and selecting them, bringing them in line with config and cleaning up what discovery no longer finds, untracking them, running a command or their hooks in each, and git config files for the accounts they belong to. |
 | `internal/mirror` | Making and updating the full mirrors of repos' upstreams (`mirror:`). |
 | `internal/requests` | The pull and merge requests of workspace copies: publishing branches, opening, reading and merging requests as the account of the provider each repo comes from. |
 | `internal/runs` | An agent's run in its replica: its environment, lease and record, the test signature before it, watching whether it waits for you, its status probe, and ending it. |
