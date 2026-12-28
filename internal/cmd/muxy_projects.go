@@ -66,7 +66,7 @@ func SyncMuxyProjects(ctx context.Context, rt *Runtime) {
 		// Another command synced them meanwhile.
 		return
 	}
-	m := &launch.Muxy{Opts: cfg.Launchers.Muxy, Env: launch.ProcessEnv(rt.In, rt.Out, rt.Err, nil)}
+	m := &launch.Muxy{Opts: cfg.Launchers.Muxy, Env: launch.ProcessEnv(rt.Getenv, rt.In, rt.Out, rt.Err, nil)}
 	kept, changes, err := m.SyncProjects(ctx, want, active)
 	if errors.Is(err, launch.ErrNoMuxyServer) {
 		log.Info("muxy projects not synced", slog.String("reason", "no muxy server runs here"), slog.Any("error", err))

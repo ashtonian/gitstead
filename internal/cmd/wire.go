@@ -169,9 +169,9 @@ func openLogFile(errOut io.Writer, path string) (*os.File, error) {
 
 // hookRunner runs hooks within hooks.timeout, logging each checkout's last
 // run of each event under <state dir>/hooks; echo also gets the output.
-func hookRunner(cfg *config.Config, st *state.State, echo io.Writer) hook.Runner {
+func (rt *Runtime) hookRunner(cfg *config.Config, st *state.State, echo io.Writer) hook.Runner {
 	logDir := filepath.Join(st.Dir(), "hooks")
-	runner := hook.Runner{LogDir: logDir, Timeout: cfg.Hooks.Timeout, Echo: echo}
+	runner := hook.Runner{LogDir: logDir, Timeout: cfg.Hooks.Timeout, Echo: echo, Now: rt.Now}
 	return runner
 }
 
@@ -182,8 +182,8 @@ func planTimeouts(cfg *config.Config) reconcile.Timeouts {
 }
 
 // repoPlanner plans the repos cfg tracks.
-func repoPlanner(cfg *config.Config, st *state.State) *reconcile.Planner {
-	planner := reconcile.NewPlanner(hookRunner(cfg, st, nil), planTimeouts(cfg), cfg.KeepDirs(st.Dir()))
+func (rt *Runtime) repoPlanner(cfg *config.Config, st *state.State) *reconcile.Planner {
+	planner := reconcile.NewPlanner(rt.hookRunner(cfg, st, nil), planTimeouts(cfg), cfg.KeepDirs(st.Dir()))
 	return planner
 }
 
@@ -193,7 +193,7 @@ func repoPlanner(cfg *config.Config, st *state.State) *reconcile.Planner {
 // that lock itself.
 func (rt *Runtime) converger(ctx context.Context, cfg *config.Config, st *state.State) *converge.Planner {
 	opts := workspace.PlannerOptions{
-		Hooks:      hookRunner(cfg, st, nil),
+		Hooks:      rt.hookRunner(cfg, st, nil),
 		Timeouts:   planTimeouts(cfg),
 		KeepDirs:   cfg.KeepDirs(st.Dir()),
 		ArchiveDir: cfg.Backup.ArchiveDir,
@@ -201,7 +201,7 @@ func (rt *Runtime) converger(ctx context.Context, cfg *config.Config, st *state.
 		Now:        rt.Now,
 	}
 	update := stateUpdater(cfg, st)
-	workspaces := workspace.NewPlanner(repoPlanner(cfg, st), st, update, opts)
+	workspaces := workspace.NewPlanner(rt.repoPlanner(cfg, st), st, update, opts)
 	planner := converge.NewPlanner(cfg, st, update, workspaces, rt.journal(ctx))
 	return planner
 }

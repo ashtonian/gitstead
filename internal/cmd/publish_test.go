@@ -63,7 +63,7 @@ func TestForges_Login(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			login, err := newForges(cfg, st).login(tt.key, repourl.Identity{Host: tt.host})
+			login, err := newForges(cfg, st).login(t.Context(), tt.key, repourl.Identity{Host: tt.host})
 			if tt.err != "" {
 				if err == nil || !strings.Contains(err.Error(), tt.err) {
 					t.Fatalf("login = %v, want an error containing %q", err, tt.err)
@@ -91,12 +91,12 @@ func TestForges_Login(t *testing.T) {
 func TestForges_LoginWithoutProvider(t *testing.T) {
 	st := &state.State{Repos: map[string]*state.RepoState{}}
 	one := &config.Config{Accounts: []config.Account{{Name: "me", Hosts: []string{"github.com"}}}}
-	login, err := newForges(one, st).login("github.com/me/x", repourl.Identity{Host: "github.com"})
+	login, err := newForges(one, st).login(t.Context(), "github.com/me/x", repourl.Identity{Host: "github.com"})
 	if err != nil || login.kind != "github" {
 		t.Errorf("one account: %q, %v", login.kind, err)
 	}
 	two := &config.Config{Accounts: []config.Account{{Name: "me", Hosts: []string{"github.com"}}, {Name: "work", Hosts: []string{"github.com"}}}}
-	_, err = newForges(two, st).login("github.com/me/x", repourl.Identity{Host: "github.com"})
+	_, err = newForges(two, st).login(t.Context(), "github.com/me/x", repourl.Identity{Host: "github.com"})
 	if err == nil {
 		t.Error("two accounts on the host and no provider must not fall back to gh's login")
 	}
@@ -113,7 +113,7 @@ func TestForges_TokenOnce(t *testing.T) {
 	var wg sync.WaitGroup
 	for range 4 {
 		wg.Go(func() {
-			login, err := hosts.login("gitlab.acme.com/acme/lib", repourl.Identity{Host: "gitlab.acme.com"})
+			login, err := hosts.login(t.Context(), "gitlab.acme.com/acme/lib", repourl.Identity{Host: "gitlab.acme.com"})
 			if err != nil || login.token != "token" {
 				t.Errorf("login = %q, %v", login.token, err)
 			}

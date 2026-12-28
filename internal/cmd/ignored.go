@@ -153,8 +153,8 @@ func inspectRepo(ctx context.Context, path string, rules gitops.IgnoredRules) (g
 // rerunPostCreate runs the post_create hooks again in the copies of agent's
 // replica that starting it afresh cleaned: what they set up went with the
 // ignored files.
-func rerunPostCreate(ctx context.Context, cfg *config.Config, st *state.State, spec *workspace.Spec, agent string) error {
-	runner := hookRunner(cfg, st, nil)
+func rerunPostCreate(ctx context.Context, rt *Runtime, cfg *config.Config, st *state.State, spec *workspace.Spec, agent string) error {
+	runner := rt.hookRunner(cfg, st, nil)
 	var errs []error
 	for _, l := range workspace.OfAgent(spec.Copies(), agent) {
 		if !l.Ignored.Clean || len(l.PostCreate) == 0 {

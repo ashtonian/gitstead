@@ -232,12 +232,12 @@ func TestTmux_ControlModeAndRemote(t *testing.T) {
 	if !slices.Equal(attached, want) {
 		t.Errorf("attach = %q", attached)
 	}
-	out, err := tm.Print(p)
+	out, err := tm.Print(t.Context(), p)
 	if err != nil || !strings.Contains(out, "ssh me@buildbox 'tmux new-session") {
 		t.Errorf("Print = %s, %v", out, err)
 	}
 	tm.Opts.Socket = "agents"
-	out, err = tm.Print(testPlan())
+	out, err = tm.Print(t.Context(), testPlan())
 	if err != nil || !strings.Contains(out, "tmux -L agents split-window") {
 		t.Errorf("Print on a socket = %s, %v", out, err)
 	}

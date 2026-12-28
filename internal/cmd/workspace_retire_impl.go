@@ -327,7 +327,7 @@ func (c *WSPublishCmd) openPR(ctx context.Context, hosts *forges, l workspace.Lo
 	if body == "" {
 		body, _ = gitops.Git(ctx, l.Path, "log", "--format=- %s", "origin/"+base+".."+branch)
 	}
-	host, err := hosts.of(l, id)
+	host, err := hosts.of(ctx, l, id)
 	if errors.Is(err, errNoForge) {
 		compare := fmt.Sprintf("https://%s/%s/compare/%s...%s", id.Host, id.FullName, base, branch)
 		return compare, nil

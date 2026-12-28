@@ -94,14 +94,14 @@ func (c *FleetOpenCmd) Run(ctx context.Context, rt *Runtime) error {
 		if err != nil {
 			return err
 		}
-		l, err := launch.New(cmp.Or(c.Launcher, part.Launcher), cfg.Launchers, launch.ProcessEnv(rt.In, rt.Out, rt.Err, rt.confirm))
+		l, err := launch.New(cmp.Or(c.Launcher, part.Launcher), cfg.Launchers, launch.ProcessEnv(rt.Getenv, rt.In, rt.Out, rt.Err, rt.confirm))
 		if err != nil {
 			return err
 		}
 		openings = append(openings, opening{group: part.Name, plan: planned, launcher: l})
 	}
 	if c.Print {
-		err = printOpenings(rt, openings)
+		err = printOpenings(ctx, rt, openings)
 		return err
 	}
 	err = c.open(ctx, rt, cfg, st, f, openings)
@@ -213,7 +213,7 @@ func fleetParts(f *config.Fleet, group string) ([]config.FleetGroup, error) {
 
 // printOpenings prints what each part's launcher would do, or under --json
 // the plans: the one plan of a fleet of one group, else a list.
-func printOpenings(rt *Runtime, openings []opening) error {
+func printOpenings(ctx context.Context, rt *Runtime, openings []opening) error {
 	if rt.JSON {
 		if len(openings) == 1 {
 			err := rt.Emit(openings[0].plan)
@@ -233,7 +233,7 @@ func printOpenings(rt *Runtime, openings []opening) error {
 			}
 			fmt.Fprintf(rt.Out, "# %s, with %s\n", o.plan.Fleet, o.launcher.Name())
 		}
-		err := printLaunch(rt.Out, o.launcher, o.plan)
+		err := printLaunch(ctx, rt.Out, o.launcher, o.plan)
 		if err != nil {
 			return err
 		}
@@ -418,13 +418,22 @@ func openPlan(ctx context.Context, rt *Runtime, cfg *config.Config, st *state.St
 	return opened, err
 }
 
+// printer is a launcher that can say what it would do: the script that opens
+// the plan.
+type printer interface {
+	Print(ctx context.Context, p launch.Plan) (string, error)
+}
+
+var (
+	_ printer = (*launch.Tmux)(nil)
+	_ printer = (*launch.ITerm)(nil)
+)
+
 // printLaunch prints what the launcher would do.
-func printLaunch(out io.Writer, l launch.Launcher, planned launch.Plan) error {
-	p, ok := l.(interface {
-		Print(launch.Plan) (string, error)
-	})
+func printLaunch(ctx context.Context, out io.Writer, l launch.Launcher, planned launch.Plan) error {
+	p, ok := l.(printer)
 	if ok {
-		steps, err := p.Print(planned)
+		steps, err := p.Print(ctx, planned)
 		if err != nil {
 			return err
 		}

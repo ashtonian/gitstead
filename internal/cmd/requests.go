@@ -107,12 +107,14 @@ func newForges(cfg *config.Config, st *state.State) *forges {
 	return f
 }
 
-func (f *forges) token(provider config.Provider) (string, error) {
+// token is provider's token, resolved under the context of whoever asks for
+// it first.
+func (f *forges) token(ctx context.Context, provider config.Provider) (string, error) {
 	f.mu.Lock()
 	resolve := f.tokens[provider.Name]
 	if resolve == nil {
 		resolve = sync.OnceValues(func() (string, error) {
-			token, err := discovery.ResolveToken(provider)
+			token, err := discovery.ResolveToken(ctx, provider)
 			return token, err
 		})
 		f.tokens[provider.Name] = resolve
@@ -123,8 +125,8 @@ func (f *forges) token(provider config.Provider) (string, error) {
 }
 
 // of returns the forge of the repo id, which l is a copy of, or errNoForge.
-func (f *forges) of(l workspace.Located, id repourl.Identity) (requestForge, error) {
-	login, err := f.login(l.Repo, id)
+func (f *forges) of(ctx context.Context, l workspace.Located, id repourl.Identity) (requestForge, error) {
+	login, err := f.login(ctx, l.Repo, id)
 	if err != nil {
 		return nil, err
 	}
@@ -172,7 +174,7 @@ type forgeLogin struct {
 // config.ProviderFor), so its requests are opened and merged by the right
 // account. Without a provider for the host, gh's or glab's own login is used,
 // unless several accounts cover the host: it may not be the repo's.
-func (f *forges) login(key string, id repourl.Identity) (forgeLogin, error) {
+func (f *forges) login(ctx context.Context, key string, id repourl.Identity) (forgeLogin, error) {
 	rule := ""
 	repo := f.st.Repos[key]
 	if repo != nil {
@@ -200,7 +202,7 @@ func (f *forges) login(key string, id repourl.Identity) (forgeLogin, error) {
 		}
 	}
 	if provider != nil {
-		login.token, err = f.token(*provider)
+		login.token, err = f.token(ctx, *provider)
 		if err != nil {
 			err = fmt.Errorf("%s: the token of provider %s, which acts for it: %w", key, provider.Name, err)
 			return forgeLogin{}, err
@@ -317,7 +319,7 @@ func readRequest(ctx context.Context, hosts *forges, l workspace.Located, url st
 	if err != nil {
 		return state.RequestStatus{}, err
 	}
-	host, err := hosts.of(l, id)
+	host, err := hosts.of(ctx, l, id)
 	if err != nil {
 		return state.RequestStatus{}, err
 	}

@@ -425,7 +425,7 @@ func readyReplica(ctx context.Context, rt *Runtime, cfg *config.Config, st *stat
 		return false, nil, err
 	}
 	used := !picked.New
-	archives, err := startAfresh(ctx, cfg, st, spec, picked.Agent, used, rt.Now)
+	archives, err := startAfresh(ctx, rt, cfg, st, spec, picked.Agent, used)
 	if err != nil {
 		return false, archives, err
 	}
@@ -518,10 +518,10 @@ func fetchReplica(ctx context.Context, cfg *config.Config, st *state.State, spec
 // leaves on no branch -- a vacant replica's are its last agent's landed
 // ones -- and forgets the pull request that agent published from it. With
 // used, the replica was another agent's: copies whose ignored files are to be
-// cleaned are, and get their post_create hooks again. now dates and names
-// the archives, which it returns failing or not.
-func startAfresh(ctx context.Context, cfg *config.Config, st *state.State, spec *workspace.Spec, agent string, used bool, now func() time.Time) ([]state.ArchiveEntry, error) {
-	archives, startErr := spec.StartAfresh(ctx, st.Workspaces[spec.Name], agent, cfg.Backup.ArchiveDir, used, now)
+// cleaned are, and get their post_create hooks again. It returns the
+// archives failing or not.
+func startAfresh(ctx context.Context, rt *Runtime, cfg *config.Config, st *state.State, spec *workspace.Spec, agent string, used bool) ([]state.ArchiveEntry, error) {
+	archives, startErr := spec.StartAfresh(ctx, st.Workspaces[spec.Name], agent, cfg.Backup.ArchiveDir, used, rt.Now)
 	err := st.Update(ctx, cfg.LockTimeout, func(st *state.State) error {
 		st.Bury(nil, archives)
 		ws := st.Workspaces[spec.Name]
@@ -541,7 +541,7 @@ func startAfresh(ctx context.Context, cfg *config.Config, st *state.State, spec 
 	if err != nil || !used {
 		return archives, err
 	}
-	err = rerunPostCreate(ctx, cfg, st, spec, agent)
+	err = rerunPostCreate(ctx, rt, cfg, st, spec, agent)
 	return archives, err
 }
 

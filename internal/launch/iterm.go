@@ -43,7 +43,7 @@ func (t *ITerm) Open(ctx context.Context, p Plan) error {
 }
 
 // Print is the AppleScript that opens the plan.
-func (t *ITerm) Print(p Plan) (string, error) {
+func (t *ITerm) Print(_ context.Context, p Plan) (string, error) {
 	script, err := t.Script(p)
 	return script, err
 }

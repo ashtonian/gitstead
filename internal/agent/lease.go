@@ -544,16 +544,18 @@ func runHolds(path string, run RunRef) bool {
 // Wait waits up to timeout for the lease at path to be released, checking
 // every poll. It reports whether it was.
 func Wait(path string, timeout, poll time.Duration) bool {
-	deadline := time.Now().Add(timeout)
+	expired := time.After(timeout)
 	for {
 		_, held := Read(path)
 		if !held {
 			return true
 		}
-		if time.Now().After(deadline) {
+		select {
+		case <-expired:
 			return false
+		default:
+			time.Sleep(poll)
 		}
-		time.Sleep(poll)
 	}
 }
 

@@ -32,7 +32,8 @@ type RunOptions struct {
 	Command string
 	// Env is added to the environment.
 	Env []string
-	// Shell is the shell to run Command in; "" for $SHELL, else /bin/sh.
+	// Shell is the shell to run Command in, as $SHELL names it; "" for
+	// /bin/sh.
 	Shell string
 	// Stdin, Stdout and Stderr are the terminal the agent takes over.
 	Stdin          io.Reader
@@ -43,11 +44,10 @@ type RunOptions struct {
 	Lease *Lease
 }
 
-// Shell is the user's shell: $SHELL, else /bin/sh.
-func Shell() string {
-	sh := os.Getenv("SHELL")
-	if sh != "" {
-		return sh
+// Shell is the user's shell: named, the value of $SHELL, else /bin/sh.
+func Shell(named string) string {
+	if named != "" {
+		return named
 	}
 	return "/bin/sh"
 }
@@ -60,10 +60,7 @@ func Shell() string {
 // as closing its terminal would: SIGHUP to the terminal's foreground job and
 // to the shell.
 func Run(opts RunOptions) (int, error) {
-	shell := opts.Shell
-	if shell == "" {
-		shell = Shell()
-	}
+	shell := Shell(opts.Shell)
 	cmd := exec.Command(shell, "-i", "-c", opts.Command)
 	cmd.Dir = opts.Dir
 	cmd.Env = append(config.Environ(), opts.Env...)

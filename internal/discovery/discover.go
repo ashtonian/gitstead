@@ -14,16 +14,16 @@ import (
 
 // ProviderForConfig creates the right Provider for a given provider config.
 // apiTimeout bounds each API request, retries included; 0 means none.
-func ProviderForConfig(cfg config.Provider, apiTimeout time.Duration) (Provider, error) {
+func ProviderForConfig(ctx context.Context, cfg config.Provider, apiTimeout time.Duration) (Provider, error) {
 	switch config.NormalizeProviderType(cfg.Type) {
 	case "github":
-		provider, err := NewGitHubProvider(cfg, apiTimeout)
+		provider, err := NewGitHubProvider(ctx, cfg, apiTimeout)
 		return provider, err
 	case "gitlab":
-		provider, err := NewGitLabProvider(cfg, apiTimeout)
+		provider, err := NewGitLabProvider(ctx, cfg, apiTimeout)
 		return provider, err
 	case "gitea":
-		provider, err := NewGiteaProvider(cfg, apiTimeout)
+		provider, err := NewGiteaProvider(ctx, cfg, apiTimeout)
 		return provider, err
 	default:
 		err := fmt.Errorf("unknown provider type: %s", cfg.Type)
@@ -93,7 +93,7 @@ func RunDiscovery(ctx context.Context, cfg *config.Config, ruleFilter, tagFilter
 			continue
 		}
 
-		provider, err := ProviderForConfig(*provCfg, cfg.Sync.APITimeout)
+		provider, err := ProviderForConfig(ctx, *provCfg, cfg.Sync.APITimeout)
 		if err != nil {
 			results = append(results, DiscoverResult{
 				Rule: rule.Name, Provider: provCfg.Name,

@@ -31,7 +31,7 @@ func stalePastGrace(t *testing.T) (*state.State, string) {
 			LocalPath:  dir,
 			Cloned:     true,
 			Status:     "stale",
-			StaleSince: time.Now().Add(-time.Hour),
+			StaleSince: clock().Add(-time.Hour),
 		},
 	}}
 	return st, dir
@@ -59,10 +59,16 @@ func mustNotRemove(t *testing.T) RemoveFunc {
 	return forbid
 }
 
+// clock is the time every cleanup here runs at.
+func clock() time.Time {
+	now := time.Date(2026, 3, 1, 12, 0, 0, 0, time.UTC)
+	return now
+}
+
 // run is a Cleanup.Run whose state lives only in memory.
 func run(t *testing.T, st *state.State, discovered map[string]bool, scope StaleScope, cfg config.CleanupConfig, remove RemoveFunc) CleanupResult {
 	t.Helper()
-	c := Cleanup{Config: cfg, Remove: remove, Update: func(_ context.Context, change func(*state.State) error) error {
+	c := Cleanup{Config: cfg, Remove: remove, Now: clock, Update: func(_ context.Context, change func(*state.State) error) error {
 		err := change(st)
 		return err
 	}}
@@ -78,7 +84,7 @@ func run(t *testing.T, st *state.State, discovered map[string]bool, scope StaleS
 func TestCleanup_PreviewNeverDeletes(t *testing.T) {
 	st, dir := stalePastGrace(t)
 
-	res := Cleanup{Config: removeAndDelete(), Remove: mustNotRemove(t)}.Preview(st, map[string]bool{}, StaleScope{all: true})
+	res := Cleanup{Config: removeAndDelete(), Remove: mustNotRemove(t), Now: clock}.Preview(st, map[string]bool{}, StaleScope{all: true})
 
 	_, err := os.Stat(dir)
 	if err != nil {

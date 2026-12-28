@@ -259,8 +259,8 @@ type GitHubProvider struct {
 }
 
 // NewGitHubProvider creates a GitHub provider from config.
-func NewGitHubProvider(cfg config.Provider, apiTimeout time.Duration) (*GitHubProvider, error) {
-	tok, err := ResolveToken(cfg)
+func NewGitHubProvider(ctx context.Context, cfg config.Provider, apiTimeout time.Duration) (*GitHubProvider, error) {
+	tok, err := ResolveToken(ctx, cfg)
 	if err != nil {
 		return nil, err
 	}

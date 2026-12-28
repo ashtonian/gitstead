@@ -50,7 +50,8 @@ func (c *WSRunCmd) Run(ctx context.Context, rt *Runtime) error {
 	if err != nil {
 		fmt.Fprintf(rt.Err, "gitstead: %v\n", err)
 	}
-	err = execShell(c.dir(rt), c.env)
+	shell := agents.Shell(rt.Getenv("SHELL"))
+	err = execShell(c.dir(rt), shell, c.env)
 	return err
 }
 
@@ -160,7 +161,7 @@ func (c *WSRunCmd) run(ctx context.Context, rt *Runtime) error {
 	watchCtx, stopWatch := context.WithCancel(context.Background())
 	go watchPane(watchCtx, cfg, rt.StatePath(), c.Name, c.Agent, agents.Holder{PID: holder.PID, Launcher: launcher, Session: session, Socket: socket})
 	code, runErr := agents.Run(agents.RunOptions{
-		Dir: r.Path, Command: command, Env: env,
+		Dir: r.Path, Command: command, Env: env, Shell: rt.Getenv("SHELL"),
 		Stdin: rt.In, Stdout: rt.Out, Stderr: rt.Err,
 		Lease: lease,
 	})
@@ -269,14 +270,13 @@ func (c *WSRunCmd) dir(rt *Runtime) string {
 
 // execShell replaces this process with an interactive shell in dir (when
 // it isn't ""), with env added.
-func execShell(dir string, env []string) error {
+func execShell(dir, shell string, env []string) error {
 	if dir != "" {
 		err := os.Chdir(dir)
 		if err != nil {
 			return err
 		}
 	}
-	shell := agents.Shell()
 	err := syscall.Exec(shell, []string{shell}, append(config.Environ(), env...))
 	return err
 }

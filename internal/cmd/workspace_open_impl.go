@@ -35,12 +35,12 @@ func (c *WSOpenCmd) Run(ctx context.Context, rt *Runtime) error {
 	if err != nil {
 		return err
 	}
-	l, err := launch.New(c.Launcher, cfg.Launchers, launch.ProcessEnv(rt.In, rt.Out, rt.Err, rt.confirm))
+	l, err := launch.New(c.Launcher, cfg.Launchers, launch.ProcessEnv(rt.Getenv, rt.In, rt.Out, rt.Err, rt.confirm))
 	if err != nil {
 		return err
 	}
 	if c.Print {
-		err = printOpenings(rt, []opening{{plan: plan, launcher: l}})
+		err = printOpenings(ctx, rt, []opening{{plan: plan, launcher: l}})
 		return err
 	}
 	opened, err := openPlan(ctx, rt, cfg, st, plan, l, c.launchFlags)

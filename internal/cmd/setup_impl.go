@@ -782,10 +782,8 @@ func askAccount(ctx context.Context, rt *Runtime, det setup.Detected, acct *setu
 func askTrack(ctx context.Context, rt *Runtime, acct *setup.Account, online bool) error {
 	var owners []discovery.Owner
 	if online {
-		pctx, cancel := context.WithTimeout(ctx, 20*time.Second)
-		owners, _ = discovery.ListOwners(pctx, config.Provider{Name: acct.Name, Type: acct.Type, URL: acct.URL,
+		owners, _ = discovery.ListOwners(ctx, config.Provider{Name: acct.Name, Type: acct.Type, URL: acct.URL,
 			TokenCommand: acct.TokenCommand, TokenEnv: acct.TokenEnv}, config.Defaults().Sync.APITimeout)
-		cancel()
 	}
 	if len(owners) == 0 {
 		list := strings.Join(acct.Owners(), ", ")

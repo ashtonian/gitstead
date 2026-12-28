@@ -278,7 +278,7 @@ func TestMuxy_SyncProjectsAgainstMuxy(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	m := &Muxy{Opts: launchers().Muxy, Env: ProcessEnv(strings.NewReader(""), io.Discard, io.Discard, nil)}
+	m := &Muxy{Opts: launchers().Muxy, Env: ProcessEnv(os.Getenv, strings.NewReader(""), io.Discard, io.Discard, nil)}
 	m.Opts.Command, m.Opts.Color, m.Opts.SyncProjects = cli, "none", true
 	ctx := t.Context()
 	muxy := func(args ...string) []byte {

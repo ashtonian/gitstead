@@ -176,10 +176,12 @@ func Occupied(ctx context.Context, ws *state.WorkspaceState, agent string) error
 // with it.
 func checkEmptied(ctx context.Context, dir string, wait time.Duration) error {
 	const poll = 250 * time.Millisecond
-	deadline := time.Now().Add(wait)
+	uncancelled := context.WithoutCancel(ctx)
+	limit, stop := context.WithTimeout(uncancelled, wait)
+	defer stop()
 	for {
 		err := gitops.CheckUnoccupied(ctx, dir)
-		if err == nil || !time.Now().Before(deadline) {
+		if err == nil || limit.Err() != nil {
 			return err
 		}
 		select {

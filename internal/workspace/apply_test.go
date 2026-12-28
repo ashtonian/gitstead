@@ -75,7 +75,7 @@ func newWorld(t *testing.T, root string) *world {
 }
 
 func (w *world) planner() *workspace.Planner {
-	hooks := hook.Runner{LogDir: filepath.Join(w.st.Dir(), "hooks")}
+	hooks := hook.Runner{LogDir: filepath.Join(w.st.Dir(), "hooks"), Now: time.Now}
 	keep := []string{w.cfg.BaseDir, w.cfg.WorkspaceDefaults.Root}
 	repos := reconcile.NewPlanner(hooks, reconcile.Timeouts{}, keep)
 	opts := workspace.PlannerOptions{Hooks: hooks, KeepDirs: keep, ArchiveDir: w.cfg.Backup.ArchiveDir, IgnoredFor: w.cfg.IgnoredFor, Now: time.Now}

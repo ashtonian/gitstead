@@ -315,9 +315,11 @@ func liveSessions(muxy func(...string) ([]byte, error), id string) int {
 }
 
 func waitFor(ctx context.Context, timeout time.Duration, what string, done func() bool) error {
-	deadline := time.Now().Add(timeout)
+	uncancelled := context.WithoutCancel(ctx)
+	limit, stop := context.WithTimeout(uncancelled, timeout)
+	defer stop()
 	for !done() {
-		if time.Now().After(deadline) {
+		if limit.Err() != nil {
 			err := fmt.Errorf("gave up after %s waiting for %s", timeout, what)
 			return err
 		}

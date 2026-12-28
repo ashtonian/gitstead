@@ -63,6 +63,7 @@ func staleCleanup(ctx context.Context, rt *Runtime, cfg *config.Config, st *stat
 		Config: cfg.Cleanup,
 		Remove: remove,
 		Update: stateUpdater(cfg, st),
+		Now:    rt.Now,
 	}
 	return cleanup
 }

@@ -138,7 +138,7 @@ func (c *WSLandCmd) land(ctx context.Context, errOut io.Writer, hosts *forges, s
 	if err != nil {
 		return "", nil, err
 	}
-	host, err := hosts.of(l, id)
+	host, err := hosts.of(ctx, l, id)
 	if err != nil {
 		err = notMerged(err, url)
 		return "", nil, err

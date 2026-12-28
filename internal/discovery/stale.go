@@ -81,7 +81,8 @@ type Cleanup struct {
 	Remove RemoveFunc
 	// Update runs a change to the state under the state lock and saves it.
 	Update func(ctx context.Context, change func(*state.State) error) error
-	Now    func() time.Time
+	// Now is the clock StaleSince is set by and the grace period runs on.
+	Now func() time.Time
 }
 
 // Preview marks stale in st, in memory, and counts what Run would clean up.
@@ -174,10 +175,7 @@ type staleRepo struct {
 // grace period runs from the persisted StaleSince, so a repo that only just
 // went missing is never due.
 func (c Cleanup) mark(st *state.State, discovered map[string]bool, scope StaleScope) (newlyStale int, due []staleRepo) {
-	now := time.Now()
-	if c.Now != nil {
-		now = c.Now()
-	}
+	now := c.Now()
 
 	for _, key := range slices.Sorted(maps.Keys(st.Repos)) {
 		repo := st.Repos[key]

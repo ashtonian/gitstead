@@ -63,7 +63,7 @@ func (c *SyncCmd) Run(ctx context.Context, rt *Runtime) error {
 
 	log := rt.Logger(ctx)
 	rotateScheduleLogs(st, rt.Getenv(scheduler.LogEnv), log)
-	pruneHookLogs(cfg, st, rt.Now(), log)
+	pruneHookLogs(rt, cfg, st, log)
 	var failures []syncError
 	tried := 0
 	var doc syncJSON
@@ -88,7 +88,7 @@ func (c *SyncCmd) Run(ctx context.Context, rt *Runtime) error {
 			}
 		}
 	}
-	planned := repoPlanner(cfg, st).Compute(ctx, cfg, st, scope)
+	planned := rt.repoPlanner(cfg, st).Compute(ctx, cfg, st, scope)
 	applied := applyAuto(ctx, rt, cfg, st, planned, plan.AutoFilter(cfg.Reconcile.Auto))
 	changeErrs, changesTried := applied.Errors(), applied.Attempted()
 
@@ -411,10 +411,10 @@ func forgetFleets(cfg *config.Config, st *state.State) {
 // once they are hook.OrphanRetention old: nothing else removes a log when
 // its repo stops being tracked or its replica is removed, so the sync
 // bounds them as it does the background sync's log.
-func pruneHookLogs(cfg *config.Config, st *state.State, now time.Time, log *slog.Logger) {
-	runner := hookRunner(cfg, st, nil)
+func pruneHookLogs(rt *Runtime, cfg *config.Config, st *state.State, log *slog.Logger) {
+	runner := rt.hookRunner(cfg, st, nil)
 	names := hookLogNames(st)
-	before := now.Add(-hook.OrphanRetention)
+	before := rt.Now().Add(-hook.OrphanRetention)
 	removed, err := runner.Prune(names, before)
 	if err != nil {
 		log.Warn("pruning hook logs", "dir", runner.LogDir, "error", err)

@@ -20,12 +20,12 @@ type GitLabProvider struct {
 }
 
 // NewGitLabProvider creates a GitLab provider from config.
-func NewGitLabProvider(cfg config.Provider, apiTimeout time.Duration) (*GitLabProvider, error) {
+func NewGitLabProvider(ctx context.Context, cfg config.Provider, apiTimeout time.Duration) (*GitLabProvider, error) {
 	baseURL := cfg.URL
 	if baseURL == "" {
 		baseURL = "https://gitlab.com"
 	}
-	tok, err := ResolveToken(cfg)
+	tok, err := ResolveToken(ctx, cfg)
 	if err != nil {
 		return nil, err
 	}

@@ -58,7 +58,7 @@ func (t *Tmux) Open(ctx context.Context, p Plan) error {
 
 // Print is the shell script that builds the plan's session from scratch and
 // attaches to it.
-func (t *Tmux) Print(p Plan) (string, error) {
+func (t *Tmux) Print(ctx context.Context, p Plan) (string, error) {
 	session, err := t.session(p)
 	if err != nil {
 		return "", err
@@ -90,7 +90,7 @@ func (t *Tmux) Print(p Plan) (string, error) {
 		return text, nil
 	}
 	err = dry.build(func(args ...string) (string, error) {
-		out, err := dry.tmux(context.Background(), p.Host, args...)
+		out, err := dry.tmux(ctx, p.Host, args...)
 		return out, err
 	}, session, false, p)
 	if err != nil {

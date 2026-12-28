@@ -14,10 +14,16 @@ import (
 	"github.com/ashtonian/gitstead/internal/config"
 )
 
+// clock is the time every run here starts at.
+func clock() time.Time {
+	now := time.Date(2026, 3, 1, 12, 0, 0, 0, time.UTC)
+	return now
+}
+
 func TestRun(t *testing.T) {
 	dir, logs := t.TempDir(), t.TempDir()
 	var echo bytes.Buffer
-	r := Runner{LogDir: logs, Echo: &echo}
+	r := Runner{LogDir: logs, Echo: &echo, Now: clock}
 	h := Hook{
 		Event: PostCreate, Dir: dir, Name: "app/agent-1",
 		Commands: []string{
@@ -39,7 +45,8 @@ func TestRun(t *testing.T) {
 		t.Errorf("echo = %q", echo.String())
 	}
 	log, err := os.ReadFile(filepath.Join(logs, "app_agent-1.post_create.log"))
-	if err != nil || !strings.Contains(string(log), "$ echo second\nsecond\n") {
+	header := "# post_create in " + dir + ", 2026-03-01T12:00:00Z\n"
+	if err != nil || !strings.HasPrefix(string(log), header) || !strings.Contains(string(log), "$ echo second\nsecond\n") {
 		t.Errorf("log = %q, %v", log, err)
 	}
 }
@@ -48,7 +55,7 @@ func TestRun(t *testing.T) {
 // its output and where the whole is.
 func TestRun_StopsAtTheFirstFailure(t *testing.T) {
 	dir := t.TempDir()
-	r := Runner{LogDir: t.TempDir()}
+	r := Runner{LogDir: t.TempDir(), Now: clock}
 	h := Hook{Event: PostClone, Dir: dir, Name: "github.com/acme/app",
 		Commands: []string{"seq 1 30; echo boom >&2; exit 3", "touch never"}}
 	err := r.Run(context.Background(), h)
@@ -72,7 +79,7 @@ func TestRun_StopsAtTheFirstFailure(t *testing.T) {
 // A command past the timeout is killed, with whatever it started.
 func TestRun_Timeout(t *testing.T) {
 	dir := t.TempDir()
-	r := Runner{LogDir: t.TempDir(), Timeout: 200 * time.Millisecond}
+	r := Runner{LogDir: t.TempDir(), Timeout: 200 * time.Millisecond, Now: clock}
 	h := Hook{Event: PostClone, Dir: dir, Name: "x", Commands: []string{"(sleep 5; touch late) & wait"}}
 	start := time.Now()
 	err := r.Run(context.Background(), h)
@@ -86,7 +93,7 @@ func TestRun_Timeout(t *testing.T) {
 
 // No input, so a command waiting for some ends at once.
 func TestRun_NoInput(t *testing.T) {
-	r := Runner{LogDir: t.TempDir(), Timeout: 5 * time.Second}
+	r := Runner{LogDir: t.TempDir(), Timeout: 5 * time.Second, Now: clock}
 	h := Hook{Event: PostClone, Dir: t.TempDir(), Name: "x", Commands: []string{"read line || exit 0; exit 1"}}
 	err := r.Run(context.Background(), h)
 	if err != nil {
@@ -113,7 +120,7 @@ func TestRun_LeavesTheCallersContext(t *testing.T) {
 	dir := t.TempDir()
 	h := Hook{Event: PostClone, Dir: dir, Name: "x", Env: Env{Repo: "github.com/a/b"},
 		Commands: []string{`printf '%s|%s|%s' "$GITSTEAD_PORT" "$GITSTEAD_WORKSPACE" "$GITSTEAD_REPO" > env.txt`}}
-	err := (Runner{LogDir: t.TempDir()}).Run(context.Background(), h)
+	err := (Runner{LogDir: t.TempDir(), Now: clock}).Run(context.Background(), h)
 	if err != nil {
 		t.Fatal(err)
 	}

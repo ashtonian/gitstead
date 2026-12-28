@@ -72,7 +72,7 @@ func newWorld(t *testing.T, root string) *world {
 }
 
 func (w *world) planner() *reconcile.Planner {
-	hooks := hook.Runner{LogDir: filepath.Join(w.st.Dir(), "hooks")}
+	hooks := hook.Runner{LogDir: filepath.Join(w.st.Dir(), "hooks"), Now: time.Now}
 	planner := reconcile.NewPlanner(hooks, reconcile.Timeouts{}, []string{w.cfg.BaseDir})
 	return planner
 }

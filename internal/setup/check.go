@@ -5,7 +5,6 @@ import (
 	"fmt"
 	"os"
 	"strings"
-	"time"
 
 	"github.com/ashtonian/gitstead/internal/config"
 	"github.com/ashtonian/gitstead/internal/discovery"
@@ -48,7 +47,7 @@ func (c Checker) Check(ctx context.Context, cfg *config.Config) []Check {
 	}
 
 	for _, p := range cfg.Providers {
-		tok, err := discovery.ResolveToken(p)
+		tok, err := discovery.ResolveToken(ctx, p)
 		switch {
 		case err != nil:
 			add(Fail, "%v", err)
@@ -60,9 +59,7 @@ func (c Checker) Check(ctx context.Context, cfg *config.Config) []Check {
 			add(Pass, "provider %q: API token resolved", p.Name)
 			continue
 		}
-		pctx, cancel := context.WithTimeout(ctx, 20*time.Second)
-		owners, err := discovery.ListOwners(pctx, p, cfg.Sync.APITimeout)
-		cancel()
+		owners, err := discovery.ListOwners(ctx, p, cfg.Sync.APITimeout)
 		if err != nil || len(owners) == 0 {
 			add(Fail, "provider %q: the API rejected the token: %v", p.Name, err)
 			continue

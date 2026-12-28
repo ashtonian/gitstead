@@ -4,9 +4,6 @@ package layers
 // shrinks: a change that clears one removes its entry, and a read that stays
 // in the CLI moves to allowedCalls with its reason.
 var pending = map[string][]string{
-	"internal/agent/lease.go": {
-		"time.Now",
-	},
 	"internal/cmd/accounts_impl.go": {
 		"config.ConfigDir",
 		"gitops.Git",
@@ -402,26 +399,5 @@ var pending = map[string][]string{
 	"internal/cmd/workspace_shrink.go": {
 		"workspace.AgentState",
 		"workspace.FromState",
-	},
-	"internal/discovery/stale.go": {
-		"time.Now",
-	},
-	"internal/discovery/token.go": {
-		"context.Background",
-	},
-	"internal/hook/hook.go": {
-		"time.Now",
-	},
-	"internal/launch/muxystate.go": {
-		"time.Now",
-	},
-	"internal/launch/tmux.go": {
-		"context.Background",
-	},
-	"internal/procutil/procutil.go": {
-		"time.Now",
-	},
-	"internal/workspace/retire.go": {
-		"time.Now",
 	},
 }

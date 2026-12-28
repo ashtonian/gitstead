@@ -91,7 +91,7 @@ func (c *CloneCmd) Run(ctx context.Context, rt *Runtime) error {
 func addByHand(ctx context.Context, rt *Runtime, cfg *config.Config, st *state.State, d reconcile.Repo, dryRun bool) error {
 	desired := map[string]reconcile.Repo{d.Key: d}
 	seen := reconcile.Observe(ctx, reconcile.RepoPaths(desired, st), 1, cfg.Sync.InspectTimeout)
-	planned := repoPlanner(cfg, st).PlanRepos(desired, st, seen, false)
+	planned := rt.repoPlanner(cfg, st).PlanRepos(desired, st, seen, false)
 	if dryRun {
 		printPlan(rt.Out, rt.home(), planned, "all")
 		err := blockedErr(planned)
@@ -245,7 +245,7 @@ func (c *CloneCmd) cloneSelection(ctx context.Context, rt *Runtime) error {
 		}
 	}
 	seen := reconcile.Observe(ctx, reconcile.RepoPaths(desired, st), cfg.Concurrency, cfg.Sync.InspectTimeout)
-	planned := repoPlanner(cfg, st).PlanRepos(desired, st, seen, false)
+	planned := rt.repoPlanner(cfg, st).PlanRepos(desired, st, seen, false)
 	planned.Blocked = append(planned.Blocked, blocked...)
 	printDriftAndBlocked(rt.Out, rt.home(), planned)
 	applied := rt.converger(ctx, cfg, st).Apply(ctx, converge.RepoPlan(planned), plan.Safe)

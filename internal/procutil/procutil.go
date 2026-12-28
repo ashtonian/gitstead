@@ -39,17 +39,22 @@ func stopGroup(pgid int) error {
 	if err != nil {
 		return err
 	}
-	deadline := time.Now().Add(stopGrace)
-	for time.Now().Before(deadline) {
-		time.Sleep(10 * time.Millisecond)
-		err = syscall.Kill(-pgid, 0)
-		if err != nil {
-			return nil // no process is left to signal
+	expired := time.After(stopGrace)
+	poll := time.NewTicker(10 * time.Millisecond)
+	defer poll.Stop()
+	for {
+		select {
+		case <-poll.C:
+			err = syscall.Kill(-pgid, 0)
+			if err != nil {
+				return nil // no process is left to signal
+			}
+		case <-expired:
+			err = syscall.Kill(-pgid, syscall.SIGKILL)
+			if errors.Is(err, syscall.ESRCH) {
+				return nil
+			}
+			return err
 		}
 	}
-	err = syscall.Kill(-pgid, syscall.SIGKILL)
-	if errors.Is(err, syscall.ESRCH) {
-		return nil
-	}
-	return err
 }

@@ -17,8 +17,8 @@ const tokenCommandTimeout = 30 * time.Second
 
 // ResolveToken returns the token gitstead would use for a provider's API, or
 // "" for none. Exported for diagnostics (gitstead doctor).
-func ResolveToken(cfg config.Provider) (string, error) {
-	token, err := resolveToken(cfg, defaultTokenEnvs(cfg.Type)...)
+func ResolveToken(ctx context.Context, cfg config.Provider) (string, error) {
+	token, err := resolveToken(ctx, cfg, defaultTokenEnvs(cfg.Type)...)
 	return token, err
 }
 
@@ -43,7 +43,7 @@ func defaultTokenEnvs(providerType string) []string {
 // account's token to another account's API. Only a provider configuring none
 // falls back to the type's default env vars, and then to no token, which is
 // enough for public repos.
-func resolveToken(cfg config.Provider, defaultEnvs ...string) (string, error) {
+func resolveToken(ctx context.Context, cfg config.Provider, defaultEnvs ...string) (string, error) {
 	switch {
 	case cfg.Token != "":
 		return cfg.Token, nil
@@ -55,7 +55,7 @@ func resolveToken(cfg config.Provider, defaultEnvs ...string) (string, error) {
 		err := fmt.Errorf("provider %q: token_env %s is not set", cfg.Name, cfg.TokenEnv)
 		return "", err
 	case cfg.TokenCommand != "":
-		token, err := runTokenCommand(cfg)
+		token, err := runTokenCommand(ctx, cfg)
 		return token, err
 	}
 	for _, env := range defaultEnvs {
@@ -67,8 +67,8 @@ func resolveToken(cfg config.Provider, defaultEnvs ...string) (string, error) {
 	return "", nil
 }
 
-func runTokenCommand(cfg config.Provider) (string, error) {
-	ctx, cancel := context.WithTimeout(context.Background(), tokenCommandTimeout)
+func runTokenCommand(ctx context.Context, cfg config.Provider) (string, error) {
+	ctx, cancel := context.WithTimeout(ctx, tokenCommandTimeout)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, "sh", "-c", cfg.TokenCommand)
 	// Killing sh leaves what it started; don't wait on it for the output.

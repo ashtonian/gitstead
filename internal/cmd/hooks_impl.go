@@ -44,7 +44,7 @@ func (c *HooksPostCloneCmd) Run(ctx context.Context, rt *Runtime) error {
 	if err != nil {
 		return err
 	}
-	runner := hookRunner(cfg, st, rt.Out)
+	runner := rt.hookRunner(cfg, st, rt.Out)
 	ran, failed := 0, 0
 	doc := []hookRunJSON{}
 	for _, key := range keys {
@@ -114,7 +114,7 @@ func (c *HooksPostCreateCmd) Run(ctx context.Context, rt *Runtime) error {
 		return err
 	}
 	spec := workspace.FromState(cfg, st, ws)
-	runner := hookRunner(cfg, st, rt.Out)
+	runner := rt.hookRunner(cfg, st, rt.Out)
 	ran, failed := 0, 0
 	doc := []hookRunJSON{}
 	for _, l := range spec.Copies() {
