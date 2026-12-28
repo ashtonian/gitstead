@@ -70,15 +70,19 @@ var purePackages = map[string]string{
 // allowedCalls are the functions below the use cases the CLI may call, and
 // why: each only reads, or is pure.
 var allowedCalls = map[string]string{
-	"pathutil.OnDisk":     "reads one path",
-	"pathutil.Resolved":   "reads one path's symlinks",
-	"plan.AutoFilter":     "pure",
-	"plan.Safe":           "pure",
-	"scheduler.Kind":      "a conversion to a string type",
-	"workspace.AgentRuns": "reads the leases of a workspace's agents",
-	"workspace.InUse":     "pure",
-	"workspace.PlaceOf":   "compares a path with those in state",
-	"workspace.ReplicaAt": "compares a path with those in state",
+	"config.DefaultScheduleLogPath": "names a file in the data directory",
+	"config.ExpandHome":             "pure but for the home directory",
+	"scheduler.CaptureEnv":          "pure: reads the variables it is given",
+	"scheduler.DefaultKind":         "which scheduler this system has",
+	"pathutil.OnDisk":               "reads one path",
+	"pathutil.Resolved":             "reads one path's symlinks",
+	"plan.AutoFilter":               "pure",
+	"plan.Safe":                     "pure",
+	"scheduler.Kind":                "a conversion to a string type",
+	"workspace.AgentRuns":           "reads the leases of a workspace's agents",
+	"workspace.InUse":               "pure",
+	"workspace.PlaceOf":             "compares a path with those in state",
+	"workspace.ReplicaAt":           "compares a path with those in state",
 }
 
 func TestSourceUsesOnlyWhatItsLayerMay(t *testing.T) {

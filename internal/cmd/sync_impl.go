@@ -16,11 +16,11 @@ import (
 	"github.com/ashtonian/gitstead/internal/gitops"
 	"github.com/ashtonian/gitstead/internal/hook"
 	"github.com/ashtonian/gitstead/internal/human"
-	"github.com/ashtonian/gitstead/internal/logfile"
 	"github.com/ashtonian/gitstead/internal/notify"
 	"github.com/ashtonian/gitstead/internal/plan"
 	"github.com/ashtonian/gitstead/internal/reconcile"
 	"github.com/ashtonian/gitstead/internal/scheduler"
+	"github.com/ashtonian/gitstead/internal/schedules"
 	"github.com/ashtonian/gitstead/internal/state"
 	"github.com/ashtonian/gitstead/internal/workspace"
 )
@@ -63,7 +63,7 @@ func (c *SyncCmd) Run(ctx context.Context, rt *Runtime) error {
 	}
 
 	log := rt.Logger(ctx)
-	rotateScheduleLogs(st, rt.Getenv(scheduler.LogEnv), log)
+	schedules.RotateLogs(st, rt.Getenv(scheduler.LogEnv), log)
 	pruneHookLogs(rt, cfg, st, log)
 	var failures []syncError
 	tried := 0
@@ -336,35 +336,6 @@ func streakNote(st *state.State, key string) string {
 	since := repo.FailingSince.Local().Format("2006-01-02 15:04")
 	note := fmt.Sprintf(" (failed %d runs in a row, since %s)", repo.FailedRuns, since)
 	return note
-}
-
-// rotateScheduleLogs moves a background sync's output aside once it has
-// grown past its bound. launchd and cron append to that file and never trim
-// it, so the sync they run bounds it: the one its schedule names in
-// scheduler.LogEnv (this run's, if it is one), the default file, which a
-// schedule another tool installed without naming its file usually writes,
-// and each recorded schedule's, installed before schedules named theirs.
-func rotateScheduleLogs(st *state.State, current string, log *slog.Logger) {
-	var paths []string
-	add := func(p string) {
-		if p != "" && !slices.Contains(paths, p) {
-			paths = append(paths, p)
-		}
-	}
-	add(current)
-	add(config.DefaultScheduleLogPath())
-	for _, name := range slices.Sorted(maps.Keys(st.Schedules)) {
-		add(st.Schedules[name].LogPath)
-	}
-	for _, p := range paths {
-		rotated, err := logfile.Rotate(p, logfile.MaxBytes)
-		switch {
-		case err != nil:
-			log.Warn("rotating the background sync's log", "path", p, "error", err)
-		case rotated:
-			log.Info("rotated the background sync's log", "path", p, "older", logfile.Rotated(p))
-		}
-	}
 }
 
 // forgetFleets drops what opening left of a fleet that can't be opened

@@ -2,6 +2,7 @@ package scheduler
 
 import (
 	"cmp"
+	"context"
 	"errors"
 	"fmt"
 	"os"
@@ -14,7 +15,7 @@ import (
 
 // Runner runs a command and returns its standard output; a failure's error
 // includes what it printed on standard error.
-type Runner func(name string, args ...string) ([]byte, error)
+type Runner func(ctx context.Context, name string, args ...string) ([]byte, error)
 
 // Host installs schedules on this machine: it writes their files and runs
 // launchctl, systemctl, loginctl, crontab and, for a daemon, sudo.
@@ -94,7 +95,7 @@ func (d Definition) Job() string {
 // dotfiles repo, home-manager -- wrote them: launchd agents and daemons,
 // systemd user units and crontab lines. A crontab that can't be read is an
 // error, with the definitions found elsewhere; no crontab command is none.
-func (h Host) Definitions() ([]Definition, error) {
+func (h Host) Definitions(ctx context.Context) ([]Definition, error) {
 	var defs []Definition
 	for _, dir := range []struct {
 		path   string
@@ -125,7 +126,7 @@ func (h Host) Definitions() ([]Definition, error) {
 	for name, files := range units {
 		defs = append(defs, Definition{Name: name, Kind: Systemd, Where: files})
 	}
-	tab, err := h.crontab()
+	tab, err := h.crontab(ctx)
 	if errors.Is(err, exec.ErrNotFound) {
 		tab, err = nil, nil
 	}
@@ -161,7 +162,7 @@ func glob(dir, pattern string) []string {
 
 // Install installs s, replacing a schedule of the same name and kind. With
 // dryRun it changes nothing. Either way it returns what it does.
-func (h Host) Install(s Schedule, dryRun bool) ([]string, error) {
+func (h Host) Install(ctx context.Context, s Schedule, dryRun bool) ([]string, error) {
 	err := s.Validate()
 	if err != nil {
 		return nil, err
@@ -169,19 +170,21 @@ func (h Host) Install(s Schedule, dryRun bool) ([]string, error) {
 	var actions []string
 	switch {
 	case s.Kind == Launchd && s.Daemon:
-		actions, err = h.installDaemon(s, dryRun)
+		actions, err = h.installDaemon(ctx, s, dryRun)
 	case s.Kind == Launchd:
-		actions, err = h.installAgent(s, dryRun)
+		actions, err = h.installAgent(ctx, s, dryRun)
 	case s.Kind == Systemd:
-		actions, err = h.installSystemd(s, dryRun)
+		actions, err = h.installSystemd(ctx, s, dryRun)
 	default:
-		actions, err = h.installCron(s, dryRun)
+		actions, err = h.installCron(ctx, s, dryRun)
 	}
 	return actions, err
 }
 
-// Uninstall removes s. Removing one that isn't installed is not an error.
-func (h Host) Uninstall(s Schedule, dryRun bool) ([]string, error) {
+// Uninstall removes s. Removing one that isn't installed is not an error. An
+// interrupt before the scheduler has let go of s leaves its files, so the job
+// is still there to remove.
+func (h Host) Uninstall(ctx context.Context, s Schedule, dryRun bool) ([]string, error) {
 	switch {
 	case s.Kind == Launchd && s.Daemon:
 		path := h.Files(s)[0]
@@ -192,8 +195,8 @@ func (h Host) Uninstall(s Schedule, dryRun bool) ([]string, error) {
 		if dryRun {
 			return actions, nil
 		}
-		_, _ = h.Run("sudo", "launchctl", "bootout", "system/"+s.Label())
-		_, err := h.Run("sudo", "rm", "-f", path)
+		_, _ = h.Run(ctx, "sudo", "launchctl", "bootout", "system/"+s.Label())
+		_, err := h.Run(ctx, "sudo", "rm", "-f", path)
 		if err != nil {
 			return actions, err
 		}
@@ -204,8 +207,12 @@ func (h Host) Uninstall(s Schedule, dryRun bool) ([]string, error) {
 		if dryRun {
 			return actions, nil
 		}
-		_, _ = h.Run("launchctl", "bootout", h.gui()+"/"+s.Label())
-		err := removeIfPresent(path)
+		_, _ = h.Run(ctx, "launchctl", "bootout", h.gui()+"/"+s.Label())
+		err := ctx.Err()
+		if err != nil {
+			return actions, err
+		}
+		err = removeIfPresent(path)
 		return actions, err
 	case s.Kind == Systemd:
 		files := h.Files(s)
@@ -217,14 +224,18 @@ func (h Host) Uninstall(s Schedule, dryRun bool) ([]string, error) {
 		if dryRun {
 			return actions, nil
 		}
-		_, _ = h.Run("systemctl", "--user", "disable", "--now", s.unit()+".timer")
+		_, _ = h.Run(ctx, "systemctl", "--user", "disable", "--now", s.unit()+".timer")
+		err := ctx.Err()
+		if err != nil {
+			return actions, err
+		}
 		for _, f := range files {
-			err := removeIfPresent(f)
+			err = removeIfPresent(f)
 			if err != nil {
 				return actions, err
 			}
 		}
-		_, err := h.Run("systemctl", "--user", "daemon-reload")
+		_, err = h.Run(ctx, "systemctl", "--user", "daemon-reload")
 		if err != nil {
 			return actions, err
 		}
@@ -234,7 +245,7 @@ func (h Host) Uninstall(s Schedule, dryRun bool) ([]string, error) {
 		if dryRun {
 			return actions, nil
 		}
-		err := h.editCrontab(func(lines []string) []string {
+		err := h.editCrontab(ctx, func(lines []string) []string {
 			kept := withoutMarker(lines, s.marker())
 			return kept
 		})
@@ -243,9 +254,9 @@ func (h Host) Uninstall(s Schedule, dryRun bool) ([]string, error) {
 }
 
 // Installed reports whether s's definition is still in place.
-func (h Host) Installed(s Schedule) (bool, error) {
+func (h Host) Installed(ctx context.Context, s Schedule) (bool, error) {
 	if s.Kind == Cron {
-		tab, err := h.crontab()
+		tab, err := h.crontab(ctx)
 		if err != nil {
 			return false, err
 		}
@@ -267,7 +278,7 @@ func (h Host) gui() string {
 	return domain
 }
 
-func (h Host) installAgent(s Schedule, dryRun bool) ([]string, error) {
+func (h Host) installAgent(ctx context.Context, s Schedule, dryRun bool) ([]string, error) {
 	path := h.Files(s)[0]
 	actions := []string{
 		fmt.Sprintf("write %s:\n%s", path, indent(s.Plist())),
@@ -281,8 +292,8 @@ func (h Host) installAgent(s Schedule, dryRun bool) ([]string, error) {
 	if err != nil {
 		return nil, err
 	}
-	_, _ = h.Run("launchctl", "bootout", h.gui()+"/"+s.Label())
-	_, err = h.Run("launchctl", "bootstrap", h.gui(), path)
+	_, _ = h.Run(ctx, "launchctl", "bootout", h.gui()+"/"+s.Label())
+	_, err = h.Run(ctx, "launchctl", "bootstrap", h.gui(), path)
 	if err != nil {
 		return actions, err
 	}
@@ -291,7 +302,7 @@ func (h Host) installAgent(s Schedule, dryRun bool) ([]string, error) {
 
 // installDaemon installs a LaunchDaemon, which only root can: the plist is
 // written to a private file first and installed with sudo.
-func (h Host) installDaemon(s Schedule, dryRun bool) ([]string, error) {
+func (h Host) installDaemon(ctx context.Context, s Schedule, dryRun bool) ([]string, error) {
 	path := h.Files(s)[0]
 	actions := []string{
 		fmt.Sprintf("sudo install -m 0644 <plist> %s:\n%s", path, indent(s.Plist())),
@@ -315,19 +326,19 @@ func (h Host) installDaemon(s Schedule, dryRun bool) ([]string, error) {
 	if err != nil {
 		return nil, err
 	}
-	_, err = h.Run("sudo", "install", "-m", "0644", "-o", "root", "-g", "wheel", tmp.Name(), path)
+	_, err = h.Run(ctx, "sudo", "install", "-m", "0644", "-o", "root", "-g", "wheel", tmp.Name(), path)
 	if err != nil {
 		return actions, err
 	}
-	_, _ = h.Run("sudo", "launchctl", "bootout", "system/"+s.Label())
-	_, err = h.Run("sudo", "launchctl", "bootstrap", "system", path)
+	_, _ = h.Run(ctx, "sudo", "launchctl", "bootout", "system/"+s.Label())
+	_, err = h.Run(ctx, "sudo", "launchctl", "bootstrap", "system", path)
 	if err != nil {
 		return actions, err
 	}
 	return actions, nil
 }
 
-func (h Host) installSystemd(s Schedule, dryRun bool) ([]string, error) {
+func (h Host) installSystemd(ctx context.Context, s Schedule, dryRun bool) ([]string, error) {
 	files := h.Files(s)
 	service, timer := files[0], files[1]
 	actions := []string{
@@ -347,24 +358,24 @@ func (h Host) installSystemd(s Schedule, dryRun bool) ([]string, error) {
 	if err != nil {
 		return nil, err
 	}
-	_, err = h.Run("systemctl", "--user", "daemon-reload")
+	_, err = h.Run(ctx, "systemctl", "--user", "daemon-reload")
 	if err != nil {
 		return actions, err
 	}
-	_, err = h.Run("systemctl", "--user", "enable", "--now", s.unit()+".timer")
+	_, err = h.Run(ctx, "systemctl", "--user", "enable", "--now", s.unit()+".timer")
 	if err != nil {
 		return actions, err
 	}
 	return actions, nil
 }
 
-func (h Host) installCron(s Schedule, dryRun bool) ([]string, error) {
+func (h Host) installCron(ctx context.Context, s Schedule, dryRun bool) ([]string, error) {
 	line := s.CronLine()
 	actions := []string{"back up the crontab to " + h.BackupDir, "add crontab line:\n    " + line}
 	if dryRun {
 		return actions, nil
 	}
-	err := h.editCrontab(func(lines []string) []string {
+	err := h.editCrontab(ctx, func(lines []string) []string {
 		others := withoutMarker(lines, s.marker())
 		edited := append(others, line)
 		return edited
@@ -374,8 +385,8 @@ func (h Host) installCron(s Schedule, dryRun bool) ([]string, error) {
 
 // editCrontab rewrites the crontab through edit. It never writes over a
 // crontab it couldn't read, and saves a copy of a non-empty one first.
-func (h Host) editCrontab(edit func([]string) []string) error {
-	lines, err := h.crontab()
+func (h Host) editCrontab(ctx context.Context, edit func([]string) []string) error {
+	lines, err := h.crontab(ctx)
 	if err != nil {
 		return err
 	}
@@ -405,15 +416,15 @@ func (h Host) editCrontab(edit func([]string) []string) error {
 	if err != nil {
 		return err
 	}
-	_, err = h.Run("crontab", f.Name())
+	_, err = h.Run(ctx, "crontab", f.Name())
 	return err
 }
 
 // crontab returns the current crontab's lines. Having none is an empty
 // crontab; any other failure is an error, so a transient one can't make an
 // edit drop everyone else's jobs.
-func (h Host) crontab() ([]string, error) {
-	out, err := h.Run("crontab", "-l")
+func (h Host) crontab(ctx context.Context) ([]string, error) {
+	out, err := h.Run(ctx, "crontab", "-l")
 	if err != nil {
 		if strings.Contains(err.Error(), "no crontab for") {
 			return nil, nil
@@ -483,8 +494,8 @@ func withoutMarker(lines []string, marker string) []string {
 
 // Lingering reports whether systemd keeps user's timers running while they
 // are logged out.
-func (h Host) Lingering(user string) (bool, error) {
-	out, err := h.Run("loginctl", "show-user", user, "--property=Linger", "--value")
+func (h Host) Lingering(ctx context.Context, user string) (bool, error) {
+	out, err := h.Run(ctx, "loginctl", "show-user", user, "--property=Linger", "--value")
 	if err != nil {
 		return false, err
 	}
@@ -494,8 +505,8 @@ func (h Host) Lingering(user string) (bool, error) {
 
 // EnableLingering makes systemd keep user's timers running while they are
 // logged out.
-func (h Host) EnableLingering(user string) error {
-	_, err := h.Run("loginctl", "enable-linger", user)
+func (h Host) EnableLingering(ctx context.Context, user string) error {
+	_, err := h.Run(ctx, "loginctl", "enable-linger", user)
 	return err
 }
 

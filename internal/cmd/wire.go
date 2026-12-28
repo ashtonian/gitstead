@@ -16,6 +16,7 @@ import (
 	"github.com/ashtonian/gitstead/internal/mirror"
 	"github.com/ashtonian/gitstead/internal/oplog"
 	"github.com/ashtonian/gitstead/internal/reconcile"
+	"github.com/ashtonian/gitstead/internal/schedules"
 	"github.com/ashtonian/gitstead/internal/state"
 	"github.com/ashtonian/gitstead/internal/workspace"
 )
@@ -218,6 +219,18 @@ func (rt *Runtime) copies(ctx context.Context, cfg *config.Config, st *state.Sta
 func (rt *Runtime) mirrors(ctx context.Context, cfg *config.Config, st *state.State) *mirror.Service {
 	service := mirror.New(cfg, st, rt.journal(ctx), rt.Now)
 	return service
+}
+
+// schedules manages this machine's background schedules, those gitstead
+// installed recorded in st.
+func (rt *Runtime) schedules(st *state.State) (*schedules.Service, error) {
+	backupDir := filepath.Join(filepath.Dir(rt.StatePath()), "backups")
+	host, err := schedules.ThisMachine(backupDir, rt.Now)
+	if err != nil {
+		return nil, err
+	}
+	service := schedules.New(host, st, rt.Now)
+	return service, nil
 }
 
 // latestState reads the state as it is now, beside any session: top looks

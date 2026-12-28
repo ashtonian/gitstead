@@ -1,6 +1,7 @@
 package scheduler_test
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"os"
@@ -21,7 +22,7 @@ type fakeHost struct {
 	listErr error // what `crontab -l` fails with
 }
 
-func (f *fakeHost) run(name string, args ...string) ([]byte, error) {
+func (f *fakeHost) run(_ context.Context, name string, args ...string) ([]byte, error) {
 	line := name + " " + strings.Join(args, " ")
 	f.calls = append(f.calls, line)
 	switch {
@@ -62,16 +63,16 @@ func TestCron_KeepsOtherJobs(t *testing.T) {
 	f := &fakeHost{crontab: theirs}
 	h := newHost(t, f)
 
-	_, err := h.Install(sched(kind(scheduler.Cron)), false)
+	_, err := h.Install(t.Context(), sched(kind(scheduler.Cron)), false)
 	if err != nil {
 		t.Fatal(err)
 	}
-	_, err = h.Install(sched(kind(scheduler.Cron), named("work"), every(time.Hour)), false)
+	_, err = h.Install(t.Context(), sched(kind(scheduler.Cron), named("work"), every(time.Hour)), false)
 	if err != nil {
 		t.Fatal(err)
 	}
 	// Reinstalling replaces its own line and only its own.
-	_, err = h.Install(sched(kind(scheduler.Cron), every(30*time.Minute)), false)
+	_, err = h.Install(t.Context(), sched(kind(scheduler.Cron), every(30*time.Minute)), false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -96,14 +97,14 @@ func TestCron_KeepsOtherJobs(t *testing.T) {
 	}
 
 	// Removing the default schedule leaves the named one.
-	_, err = h.Uninstall(sched(kind(scheduler.Cron)), false)
+	_, err = h.Uninstall(t.Context(), sched(kind(scheduler.Cron)), false)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if !strings.Contains(f.crontab, "gitstead.work") || strings.Contains(f.crontab, "*/30") {
 		t.Errorf("after removing the default schedule:\n%s", f.crontab)
 	}
-	ok, _ := h.Installed(sched(kind(scheduler.Cron), named("work")))
+	ok, _ := h.Installed(t.Context(), sched(kind(scheduler.Cron), named("work")))
 	if !ok {
 		t.Error("the work schedule should still be installed")
 	}
@@ -114,7 +115,7 @@ func TestCron_KeepsOtherJobs(t *testing.T) {
 func TestCron_UnreadableCrontabIsLeftAlone(t *testing.T) {
 	f := &fakeHost{crontab: "0 3 * * * backup.sh\n", listErr: errors.New("crontab -l: exit status 1: crontab: tmp/tmp.123: Permission denied")}
 	h := newHost(t, f)
-	_, err := h.Install(sched(kind(scheduler.Cron)), false)
+	_, err := h.Install(t.Context(), sched(kind(scheduler.Cron)), false)
 	if err == nil {
 		t.Fatal("install over an unreadable crontab should fail")
 	}
@@ -124,7 +125,7 @@ func TestCron_UnreadableCrontabIsLeftAlone(t *testing.T) {
 
 	// Having no crontab yet is fine.
 	f = &fakeHost{listErr: errors.New("crontab -l: exit status 1: crontab: no crontab for me")}
-	_, err = newHost(t, f).Install(sched(kind(scheduler.Cron)), false)
+	_, err = newHost(t, f).Install(t.Context(), sched(kind(scheduler.Cron)), false)
 	if err != nil || !strings.Contains(f.crontab, "gitstead") {
 		t.Errorf("install with no crontab: %v\n%s", err, f.crontab)
 	}
@@ -134,7 +135,7 @@ func TestLaunchd_Agent(t *testing.T) {
 	f := &fakeHost{}
 	h := newHost(t, f)
 	s := sched(named("work"))
-	_, err := h.Install(s, false)
+	_, err := h.Install(t.Context(), s, false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -147,11 +148,11 @@ func TestLaunchd_Agent(t *testing.T) {
 	if !strings.Contains(got, "launchctl bootstrap gui/501 "+plist) {
 		t.Errorf("calls:\n%s", got)
 	}
-	ok, _ := h.Installed(s)
+	ok, _ := h.Installed(t.Context(), s)
 	if !ok {
 		t.Error("Installed() = false after install")
 	}
-	_, err = h.Uninstall(s, false)
+	_, err = h.Uninstall(t.Context(), s, false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -161,10 +162,32 @@ func TestLaunchd_Agent(t *testing.T) {
 	}
 }
 
+// Without its files a job the scheduler still runs couldn't be found again.
+func TestUninstall_InterruptedLeavesTheFiles(t *testing.T) {
+	for _, k := range []scheduler.Kind{scheduler.Launchd, scheduler.Systemd} {
+		h := newHost(t, &fakeHost{})
+		s := sched(kind(k))
+		_, err := h.Install(t.Context(), s, false)
+		if err != nil {
+			t.Fatal(err)
+		}
+		ctx, cancel := context.WithCancel(t.Context())
+		cancel()
+		_, err = h.Uninstall(ctx, s, false)
+		if !errors.Is(err, context.Canceled) {
+			t.Errorf("%s: Uninstall = %v, want the interrupt", k, err)
+		}
+		installed, _ := h.Installed(t.Context(), s)
+		if !installed {
+			t.Errorf("%s: an interrupted uninstall removed its files", k)
+		}
+	}
+}
+
 func TestSystemd_Install(t *testing.T) {
 	f := &fakeHost{}
 	h := newHost(t, f)
-	_, err := h.Install(sched(kind(scheduler.Systemd), named("work")), false)
+	_, err := h.Install(t.Context(), sched(kind(scheduler.Systemd), named("work")), false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -178,7 +201,7 @@ func TestSystemd_Install(t *testing.T) {
 	if !strings.Contains(got, "systemctl --user enable --now gitstead-work.timer") {
 		t.Errorf("calls:\n%s", got)
 	}
-	lingering, err := h.Lingering("me")
+	lingering, err := h.Lingering(t.Context(), "me")
 	if err != nil || lingering {
 		t.Errorf("Lingering = %v, %v", lingering, err)
 	}
@@ -188,7 +211,7 @@ func TestPrint_ChangesNothing(t *testing.T) {
 	f := &fakeHost{crontab: "0 3 * * * backup.sh\n"}
 	h := newHost(t, f)
 	for _, k := range []scheduler.Kind{scheduler.Launchd, scheduler.Systemd, scheduler.Cron} {
-		_, err := h.Install(sched(kind(k)), true)
+		_, err := h.Install(t.Context(), sched(kind(k)), true)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -224,12 +247,12 @@ func TestDefinitions_FindWhatInstallWrites(t *testing.T) {
 			}
 			continue
 		}
-		_, err := h.Install(s, false)
+		_, err := h.Install(t.Context(), s, false)
 		if err != nil {
 			t.Fatal(err)
 		}
 	}
-	defs, err := h.Definitions()
+	defs, err := h.Definitions(t.Context())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -280,7 +303,7 @@ func TestDefinitions_OnlyGitsteadsNaming(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defs, err := h.Definitions()
+	defs, err := h.Definitions(t.Context())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -299,16 +322,16 @@ func TestDefinitions_OnlyGitsteadsNaming(t *testing.T) {
 func TestDefinitions_Crontab(t *testing.T) {
 	f := &fakeHost{listErr: errors.New("crontab -l: exit status 1: Permission denied")}
 	h := newHost(t, f)
-	_, err := h.Install(sched(), false)
+	_, err := h.Install(t.Context(), sched(), false)
 	if err != nil {
 		t.Fatal(err)
 	}
-	defs, err := h.Definitions()
+	defs, err := h.Definitions(t.Context())
 	if err == nil || len(defs) != 1 || defs[0].Kind != scheduler.Launchd {
 		t.Errorf("Definitions = %v, %v; want the agent and the crontab's error", defs, err)
 	}
 	f.listErr = fmt.Errorf("crontab: %w", exec.ErrNotFound)
-	defs, err = h.Definitions()
+	defs, err = h.Definitions(t.Context())
 	if err != nil || len(defs) != 1 {
 		t.Errorf("without a crontab command: %v, %v", defs, err)
 	}

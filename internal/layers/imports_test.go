@@ -29,12 +29,13 @@ var layerOf = map[string]layer{
 
 	"internal/cmd": commandLine,
 
-	"internal/converge": useCases,
-	"internal/copies":   useCases,
-	"internal/jump":     useCases,
-	"internal/mirror":   useCases,
-	"internal/setup":    useCases,
-	"internal/view":     useCases,
+	"internal/converge":  useCases,
+	"internal/copies":    useCases,
+	"internal/jump":      useCases,
+	"internal/mirror":    useCases,
+	"internal/schedules": useCases,
+	"internal/setup":     useCases,
+	"internal/view":      useCases,
 
 	"internal/activity":  workspaces,
 	"internal/agent":     workspaces,

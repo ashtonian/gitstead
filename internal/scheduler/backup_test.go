@@ -19,7 +19,7 @@ func TestCron_KeepsTheNewestBackups(t *testing.T) {
 
 	for range 13 {
 		edit = edit.Add(time.Minute)
-		_, err := h.Install(sched(kind(scheduler.Cron)), false)
+		_, err := h.Install(t.Context(), sched(kind(scheduler.Cron)), false)
 		if err != nil {
 			t.Fatal(err)
 		}

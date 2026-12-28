@@ -95,7 +95,7 @@ func (c *StatusCmd) Run(ctx context.Context, rt *Runtime) error {
 		err = c.runJSON(rt, st, pass)
 		return err
 	}
-	err = c.runTable(rt, cfg, st, pass)
+	err = c.runTable(ctx, rt, cfg, st, pass)
 	return err
 }
 
@@ -125,7 +125,7 @@ func (c *StatusCmd) runJSON(rt *Runtime, st *state.State, pass func(string, *sta
 	return err
 }
 
-func (c *StatusCmd) runTable(rt *Runtime, cfg *config.Config, st *state.State, pass func(string, *state.RepoState) bool) error {
+func (c *StatusCmd) runTable(ctx context.Context, rt *Runtime, cfg *config.Config, st *state.State, pass func(string, *state.RepoState) bool) error {
 	tw := tabwriter.NewWriter(rt.Out, 0, 0, 2, ' ', 0)
 	fmt.Fprintln(tw, "REPO\tSTATUS\tBRANCH\tLAST FETCH\tBACKUP\tTAGS")
 
@@ -206,18 +206,18 @@ func (c *StatusCmd) runTable(rt *Runtime, cfg *config.Config, st *state.State, p
 	if counts.mirrorFailing > 0 {
 		fmt.Fprintf(rt.Out, "%d mirrors failing to update; `gitstead mirror` retries them and says why\n", counts.mirrorFailing)
 	}
-	printSyncHealth(rt, cfg, st, rt.Now())
+	printSyncHealth(ctx, rt, cfg, st, rt.Now())
 	return nil
 }
 
 // printSyncHealth ends the status table with what the cached status can't
 // show on its own: when the last sync ran, that the background sync has
 // stopped, and what has been failing run after run.
-func printSyncHealth(rt *Runtime, cfg *config.Config, st *state.State, now time.Time) {
+func printSyncHealth(ctx context.Context, rt *Runtime, cfg *config.Config, st *state.State, now time.Time) {
 	if !st.LastSync.IsZero() {
 		line := "Last sync " + human.Ago(now.Sub(st.LastSync))
 		limit := syncStoppedAfter(cfg, st)
-		if syncStopped(st, syncScheduled(rt, st), limit, now) {
+		if syncStopped(st, syncScheduled(ctx, rt, st), limit, now) {
 			line += ", though a background sync is installed: it has stopped; `gitstead doctor` says more"
 		}
 		fmt.Fprintln(rt.Out, line)

@@ -22,6 +22,7 @@ import (
 	"github.com/ashtonian/gitstead/internal/human"
 	"github.com/ashtonian/gitstead/internal/launch"
 	"github.com/ashtonian/gitstead/internal/scheduler"
+	"github.com/ashtonian/gitstead/internal/schedules"
 	"github.com/ashtonian/gitstead/internal/setup"
 	"github.com/ashtonian/gitstead/internal/state"
 )
@@ -190,11 +191,11 @@ func (c *DoctorCmd) Run(ctx context.Context, rt *Runtime) error {
 		// With no way to read the machine's schedules, gitstead's own
 		// still say whether a sync is due.
 		scheduled := len(st.Schedules) > 0
-		host, newHostErr := newHost(rt)
-		if newHostErr != nil {
-			d.warn(fmt.Sprintf("schedules: %v", newHostErr))
+		service, serviceErr := rt.schedules(st)
+		if serviceErr != nil {
+			d.warn(fmt.Sprintf("schedules: %v", serviceErr))
 		} else {
-			scheduled = checkSchedules(ctx, st, host, d)
+			scheduled = checkSchedules(ctx, st, service, d)
 		}
 		checkLastSync(cfg, st, scheduled, rt.Now(), d)
 	}
@@ -364,14 +365,14 @@ func dirWritable(dir string) bool {
 // installed under gitstead's naming is reported, not checked: what it runs,
 // and in what environment, is that tool's. It returns whether any schedule
 // is installed, gitstead's or another tool's.
-func checkSchedules(ctx context.Context, st *state.State, host scheduler.Host, d *doctorReport) bool {
-	others, err := unmanagedSchedules(host, st, "")
+func checkSchedules(ctx context.Context, st *state.State, service *schedules.Service, d *doctorReport) bool {
+	others, err := service.Unmanaged(ctx, "")
 	if err != nil {
 		d.warn(fmt.Sprintf("looking for schedules other tools installed: %v", err))
 	}
 	for _, other := range others {
 		d.info(fmt.Sprintf("background sync %s is installed by another tool (%s); doctor does not check its environment",
-			other.Job(), definitionsWhere([]scheduler.Definition{other}, d.home)))
+			other.Job(), schedules.DefinitionsWhere([]scheduler.Definition{other}, d.home)))
 	}
 	if len(st.Schedules) == 0 {
 		if len(others) == 0 {
@@ -381,9 +382,9 @@ func checkSchedules(ctx context.Context, st *state.State, host scheduler.Host, d
 		return scheduled
 	}
 	for _, name := range slices.Sorted(maps.Keys(st.Schedules)) {
-		s := scheduleOf(st.Schedules[name])
+		s := schedules.Recorded(st.Schedules[name])
 		where := fmt.Sprintf("schedule %q (%s, every %s)", s.Name, s.Kind, s.Every())
-		installed, err := host.Installed(s)
+		installed, err := service.Installed(ctx, s)
 		switch {
 		case err != nil:
 			d.warn(fmt.Sprintf("%s: %v", where, err))
@@ -401,7 +402,7 @@ func checkSchedules(ctx context.Context, st *state.State, host scheduler.Host, d
 		if s.Kind == scheduler.Systemd {
 			u, currentErr := user.Current()
 			if currentErr == nil {
-				lingering, lingeringErr := host.Lingering(u.Username)
+				lingering, lingeringErr := service.Lingering(ctx, u.Username)
 				if lingeringErr == nil && !lingering {
 					d.warn(fmt.Sprintf("%s stops when you log out; `loginctl enable-linger %s` keeps it running", where, u.Username))
 				}

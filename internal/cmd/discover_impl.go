@@ -112,7 +112,11 @@ func (c *DiscoverCmd) Run(ctx context.Context, rt *Runtime) error {
 	}
 
 	if !c.Apply {
-		others, err := unmanagedHere(rt, st, "")
+		var others []scheduler.Definition
+		service, err := rt.schedules(st)
+		if err == nil {
+			others, err = service.Unmanaged(ctx, "")
+		}
 		printPreviewNext(rt.Out, cfg, st, others, planned, safe)
 		if err != nil {
 			fmt.Fprintf(rt.Out, "(Looking for a background sync another tool installed: %v)\n", err)

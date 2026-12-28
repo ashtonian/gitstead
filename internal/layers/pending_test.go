@@ -38,7 +38,6 @@ var pending = map[string][]string{
 	"internal/cmd/clone_impl.go": {
 		".Save",
 		"config.Check",
-		"config.ExpandHome",
 		"config.Named",
 		"config.NormalizeProviderType",
 		"config.OpenDocument",
@@ -73,7 +72,6 @@ var pending = map[string][]string{
 	},
 	"internal/cmd/fleet_impl.go": {
 		".Update",
-		"config.ExpandHome",
 		"gitops.TestSign",
 		"launch.Build",
 		"launch.New",
@@ -109,22 +107,11 @@ var pending = map[string][]string{
 		"workspace.OfAgent",
 		"workspace.PostCreateHook",
 	},
-	"internal/cmd/install_agent_impl.go": {
-		".Update",
-		"config.DefaultScheduleLogPath",
-		"config.ExpandHome",
-		"context.Background",
-		"os/exec",
-		"scheduler.CaptureEnv",
-		"scheduler.DefaultKind",
-		"scheduler.StableBinary",
-	},
 	"internal/cmd/jump_impl.go": {
 		"os/exec",
 	},
 	"internal/cmd/manifest_impl.go": {
 		".Save",
-		"config.ExpandHome",
 		"config.OpenDocument",
 		"config.PortablePath",
 		"config.UpdateManifest",
@@ -163,13 +150,11 @@ var pending = map[string][]string{
 	"internal/cmd/root.go": {
 		"config.DefaultConfigPath",
 		"config.DefaultStatePath",
-		"config.ExpandHome",
 	},
 	"internal/cmd/setup_impl.go": {
 		".Save",
 		"config.CheckNameGlob",
 		"config.Defaults",
-		"config.ExpandHome",
 		"config.FilesFor",
 		"config.Load",
 		"config.NameMatches",
@@ -181,7 +166,6 @@ var pending = map[string][]string{
 		"os.RemoveAll",
 		"os.WriteFile",
 		"os/exec",
-		"scheduler.DefaultKind",
 	},
 	"internal/cmd/status_live_impl.go": {
 		"gitops.GetStatus",
@@ -192,17 +176,13 @@ var pending = map[string][]string{
 		".Reload",
 		".RunLock",
 		".Update",
-		"config.DefaultScheduleLogPath",
 		"discovery.AnyFailed",
 		"discovery.RunDiscovery",
 		"discovery.StaleScopeOf",
-		"logfile.Rotate",
-		"logfile.Rotated",
 		"notify.Send",
 		"workspace.HookName",
 	},
 	"internal/cmd/synchealth.go": {
-		"config.DefaultScheduleLogPath",
 		"workspace.LabelOf",
 	},
 	"internal/cmd/top_impl.go": {
@@ -237,7 +217,6 @@ var pending = map[string][]string{
 	},
 	"internal/cmd/workspace_impl.go": {
 		".Update",
-		"config.ExpandHome",
 		"config.SaveWorkspace",
 		"gitops.Git",
 		"gitops.HasGitDir",
