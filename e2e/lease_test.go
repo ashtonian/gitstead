@@ -24,7 +24,7 @@ func (w *landedWorld) startRun(t *testing.T) (run *exec.Cmd, agent int) {
 		t.Fatal(err)
 	}
 	run = exec.Command(w.env.bin, "ws", "run", "app", "agent-1", "--no-check", "--no-shell", "--command", "sh "+script)
-	run.Env = binEnv("GITSTEAD_CONFIG="+w.env.configFile, "GITSTEAD_STATE="+w.env.stateFile)
+	run.Env = w.env.binEnv("GITSTEAD_CONFIG="+w.env.configFile, "GITSTEAD_STATE="+w.env.stateFile)
 	// A file, not a pipe: the agent inherits the run's output, and waiting
 	// for a killed run would otherwise wait for the agent to close it.
 	outPath := filepath.Join(w.results, "run.out")

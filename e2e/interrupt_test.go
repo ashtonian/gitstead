@@ -42,7 +42,7 @@ func TestE2E_Interrupt(t *testing.T) {
 		}
 		output = &bytes.Buffer{}
 		cmd = exec.Command(env.bin, "backup")
-		cmd.Env = binEnv("GITSTEAD_CONFIG="+env.configFile, "GITSTEAD_STATE="+env.stateFile)
+		cmd.Env = env.binEnv("GITSTEAD_CONFIG="+env.configFile, "GITSTEAD_STATE="+env.stateFile)
 		cmd.Stdout, cmd.Stderr = output, output
 		err = cmd.Start()
 		if err != nil {
