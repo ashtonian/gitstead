@@ -413,7 +413,7 @@ func (pl *Planner) removeCopy(name, agent, path string) plan.RunFunc {
 			return plan.Outcome{}, r.Kept[0].Err
 		}
 		retired := map[string]Retired{agent: r}
-		out := pl.retiredOutcome(name, retired)
+		out := pl.retiredOutcome(name, retired, false)
 		return out, nil
 	}
 	return run
@@ -439,19 +439,7 @@ func (pl *Planner) removeWorkspace(name, cacheDir string) plan.RunFunc {
 				errs = append(errs, kept)
 			}
 		}
-		out := pl.retiredOutcome(name, retired)
-		record := out.Record
-		out.Record = func(st *state.State) error {
-			recordErr := record(st)
-			if recordErr != nil {
-				return recordErr
-			}
-			left := st.Workspaces[name]
-			if left != nil && (left.Isolation == config.IsolationShared || len(left.Replicas) == 0) {
-				delete(st.Workspaces, name)
-			}
-			return nil
-		}
+		out := pl.retiredOutcome(name, retired, true)
 		if len(errs) == 0 {
 			err = RemoveCache(opts.Guard, cacheDir)
 			if err != nil {
@@ -486,9 +474,10 @@ func (pl *Planner) retireOptions() RetireOptions {
 	return opts
 }
 
-// retiredOutcome records retirements: the copies dropped, their tombstones
-// and archives; then tidies the directories and leases they left.
-func (pl *Planner) retiredOutcome(name string, retired map[string]Retired) plan.Outcome {
+// retiredOutcome records the retirement of copies of workspace name, which is
+// forgotten with the last of them when forget is set, and says what became of
+// their work.
+func (pl *Planner) retiredOutcome(name string, retired map[string]Retired, forget bool) plan.Outcome {
 	var infos []string
 	for _, r := range retired {
 		for _, a := range r.Archives {
@@ -500,31 +489,10 @@ func (pl *Planner) retiredOutcome(name string, retired map[string]Retired) plan.
 		}
 	}
 	slices.Sort(infos)
-	record := func(st *state.State) error {
-		ws, err := recorded(st, name)
-		if err != nil {
-			return err
-		}
-		for agent, r := range retired {
-			DropCopies(ws, agent, r.Paths()...)
-			st.Bury(r.Tombstones, r.Archives)
-		}
-		return nil
-	}
+	retirement := Retirement{Workspace: name, Copies: retired, Forget: forget, MustExist: true}
+	record, tidy := RecordRetired(pl.st, pl.opts.KeepDirs, retirement)
 	after := func(context.Context) (string, error) {
-		for agent, r := range retired {
-			for _, p := range r.Paths() {
-				pathutil.RemoveEmptyParents(p, pl.opts.KeepDirs)
-			}
-			gone := true
-			ws := pl.st.Workspaces[name]
-			if ws != nil {
-				gone = ws.Replica(agent) == nil
-			}
-			if gone {
-				ForgetRuns(pl.st.Dir(), name, agent)
-			}
-		}
+		tidy()
 		return "", nil
 	}
 	info := strings.Join(infos, "; ")
