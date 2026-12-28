@@ -459,6 +459,7 @@ The ones that shape the code most:
 | `internal/discovery` | Provider clients (GitHub, GitLab, Gitea/Forgejo), rule filtering, stale detection. |
 | `internal/forge` | The pull and merge requests workspaces publish: opening, reading and merging them through `gh`, `glab` and the Gitea/Forgejo API, and what keeps one from being merged. |
 | `internal/converge` | Reconciling everything: discovering, planning repos and workspaces together, applying a plan and recording each change in the operation log. |
+| `internal/archives` | What is saved before a clone or a copy is taken away: the catalog, restoring, deleting and pruning archives, and taking a tracked repo's clone away with its unique work archived first. |
 | `internal/copies` | What a run does to one working copy, a tracked repo's clone or a workspace copy: back up, fetch, fast-forward, take offsite, maintain, record; listing and restoring backups; commit, pull, push and exec across a workspace's copies. |
 | `internal/mirror` | Making and updating the full mirrors of repos' upstreams (`mirror:`). |
 | `internal/runs` | An agent's run in its replica: its environment, lease and record, the test signature before it, watching whether it waits for you, its status probe, and ending it. |

@@ -22,16 +22,6 @@ var pending = map[string][]string{
 		"gitops.ParseRemoteURL",
 		"reconcile.HandAdded",
 	},
-	"internal/cmd/archives_impl.go": {
-		".Update",
-		"gitops.ArchiveSize",
-		"gitops.DeleteArchive",
-		"gitops.ReadArchive",
-		"gitops.RestoreArchive",
-		"os.Remove",
-		"pathutil.Move",
-		"time.Now",
-	},
 	"internal/cmd/bootstrap_impl.go": {
 		"config.FilesFor",
 	},
@@ -80,13 +70,7 @@ var pending = map[string][]string{
 	},
 	"internal/cmd/helpers.go": {
 		".Update",
-		"gitops.ArchiveClone",
-		"gitops.HasGitDir",
-		"gitops.LockRepo",
-		"gitops.ReadArchive",
-		"gitops.RemoveClone",
 		"pathutil.NewGuard",
-		"state.Load",
 		"workspace.AgentEnv",
 		"workspace.SettingsFor",
 	},
@@ -95,11 +79,6 @@ var pending = map[string][]string{
 		"workspace.PostCreateHook",
 	},
 	"internal/cmd/ignored.go": {
-		"gitops.HasGitDir",
-		"gitops.InspectIgnored",
-		"gitops.ScanConcurrency",
-		"reconcile.IgnoredRules",
-		"workspace.InspectIgnored",
 		"workspace.OfAgent",
 		"workspace.PostCreateHook",
 	},
@@ -125,7 +104,6 @@ var pending = map[string][]string{
 	"internal/cmd/remaining_impl.go": {
 		".Update",
 		"config.Defaults",
-		"gitops.RemoveClone",
 		"os/exec",
 	},
 	"internal/cmd/requests.go": {

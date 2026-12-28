@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 
+	"github.com/ashtonian/gitstead/internal/archives"
 	"github.com/ashtonian/gitstead/internal/config"
 	"github.com/ashtonian/gitstead/internal/converge"
 	"github.com/ashtonian/gitstead/internal/copies"
@@ -213,6 +214,12 @@ func (rt *Runtime) converger(ctx context.Context, cfg *config.Config, st *state.
 // copies works on the repos and workspace copies of cfg and st.
 func (rt *Runtime) copies(ctx context.Context, cfg *config.Config, st *state.State) *copies.Service {
 	service := copies.New(cfg, st, rt.journal(ctx), rt.Logger(ctx), rt.Now)
+	return service
+}
+
+// archives keeps the archives cfg and st catalog.
+func (rt *Runtime) archives(ctx context.Context, cfg *config.Config, st *state.State) *archives.Service {
+	service := archives.New(cfg, st, rt.journal(ctx), rt.Logger(ctx), rt.Now)
 	return service
 }
 

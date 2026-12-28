@@ -1,4 +1,4 @@
-package cmd
+package archives
 
 import (
 	"os"
@@ -29,17 +29,19 @@ func TestCatalog_FindsArchivesNotOnRecord(t *testing.T) {
 	cfg := &config.Config{Backup: config.BackupCfg{ArchiveDir: dir}}
 	st := &state.State{Archives: []state.ArchiveEntry{{ID: "recorded-1", Path: filepath.Join(dir, "recorded-1.bundle"), Created: time.Now()}}}
 
-	all := catalog(cfg, st)
+	service := New(cfg, st, nil, nil, time.Now)
+
+	all := service.Catalog()
 	if len(all) != 2 || all[1].ID != "app-1" || !all[1].Uncatalogued || all[1].Path != filepath.Join(dir, "app-1.bundle") || all[1].Source != "/src/app" {
-		t.Fatalf("catalog = %+v", all)
+		t.Fatalf("Catalog = %+v", all)
 	}
-	n := uncatalogued(all)
+	n := Uncatalogued(all)
 	if n != 1 {
-		t.Errorf("uncatalogued = %d", n)
+		t.Errorf("Uncatalogued = %d", n)
 	}
-	a, err := catalogEntry(cfg, st, "app-1")
+	a, err := service.Find("app-1")
 	if err != nil || a.Work != "1 unpushed commit" {
-		t.Errorf("catalogEntry = %+v, %v", a, err)
+		t.Errorf("Find = %+v, %v", a, err)
 	}
 }
 

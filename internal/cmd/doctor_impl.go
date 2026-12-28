@@ -17,6 +17,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/ashtonian/gitstead/internal/archives"
 	"github.com/ashtonian/gitstead/internal/config"
 	"github.com/ashtonian/gitstead/internal/gitops"
 	"github.com/ashtonian/gitstead/internal/human"
@@ -228,7 +229,7 @@ func (c *DoctorCmd) Run(ctx context.Context, rt *Runtime) error {
 	checkLaunchers(cfg, d)
 	checkManifest(cfg, st, d)
 	checkMirrors(cfg, st, d)
-	checkArchives(cfg, st, d)
+	checkArchives(rt.archives(ctx, cfg, st), cfg, d)
 
 	fmt.Fprintf(rt.Out, "\n%d problem(s), %d warning(s)\n", d.fails, d.warns)
 	err = rt.finish(doctorJSON{Checks: d.checks, Problems: d.fails, Warnings: d.warns},
@@ -253,9 +254,9 @@ func checkMachine(cfg *config.Config, d *doctorReport) {
 
 // checkArchives reports what the archive directory holds and how long it is
 // kept, and the archives there not on record.
-func checkArchives(cfg *config.Config, st *state.State, d *doctorReport) {
-	all := catalog(cfg, st)
-	n := uncatalogued(all)
+func checkArchives(service *archives.Service, cfg *config.Config, d *doctorReport) {
+	all := service.Catalog()
+	n := archives.Uncatalogued(all)
 	if n > 0 {
 		d.warn(fmt.Sprintf("%d archives in %s aren't on record, made by a run interrupted before recording them; `gitstead archives ls` lists them", n, cfg.Backup.ArchiveDir))
 	}
