@@ -324,9 +324,9 @@ With neither, a claim **reclaims** the replica holding work that has been
 idle longest past `reclaim_after` (`Spec.InspectHeld` dates it from state and
 its copies' reflogs, commits and changed files; `workspace.Reclaimable`
 chooses): it retires it under the claim's lease and makes it again, started
-afresh (`workspace_reclaim_impl.go`). On a terminal, `ws run` refused so asks
+afresh (`internal/claims/reclaim.go`). On a terminal, `ws run` refused so asks
 whether to reclaim a held replica now or raise `max_agents` where config sets
-it (`workspace_full_impl.go`, `config.RaiseMaxAgents`). **Retiring** an
+it (`internal/claims/room.go`, `config.RaiseMaxAgents`). **Retiring** an
 agent marks it retiring, archives each copy's unique work, removes the copies
 and records tombstones; an interrupted retire is left for `ws retire` to
 finish. `fleet` opens several workspaces' agents side by side through a
@@ -458,6 +458,7 @@ The ones that shape the code most:
 | `internal/config` | Loading (on [`github.com/ashtonian/pkg/config`](https://github.com/ashtonian/pkg/tree/main/config)), config fragments in `config.d` (`fragments.go`: finding and checking each file; `merge.go`: the merge rules, machine aliases included), defaults, validation, per-repo overrides, per-machine sections (`machines.go`), SSH key and protocol resolution, and editing the config file in place (`edit.go`), refusing what a fragment sets. |
 | `internal/discovery` | Provider clients (GitHub, GitLab, Gitea/Forgejo), rule filtering, stale detection. |
 | `internal/forge` | The pull and merge requests workspaces publish: opening, reading and merging them through `gh`, `glab` and the Gitea/Forgejo API, and what keeps one from being merged. |
+| `internal/claims` | Giving a run or a subagent a replica of its own: picking a free one, making a new one, reclaiming one idle long enough; ending claims and retiring the replicas made for them. |
 | `internal/converge` | Reconciling everything: discovering, planning repos and workspaces together, applying a plan and recording each change in the operation log; creating workspaces, declared, undeclared or adopted, and running their hooks again. |
 | `internal/archives` | What is saved before a clone or a copy is taken away: the catalog, restoring, deleting and pruning archives, and taking a tracked repo's clone away with its unique work archived first. |
 | `internal/copies` | What a run does to one working copy, a tracked repo's clone or a workspace copy: back up, fetch, fast-forward, take offsite, maintain, record; listing and restoring backups; commit, pull, push and exec across a workspace's copies. |

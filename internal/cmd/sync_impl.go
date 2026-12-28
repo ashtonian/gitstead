@@ -146,11 +146,11 @@ func (c *SyncCmd) Run(ctx context.Context, rt *Runtime) error {
 	// Workspaces shrink once this run has fetched: whether a replica holds
 	// work is asked of its remote.
 	if !c.NoFetch {
-		retired, kept := shrinkWorkspaces(ctx, rt, cfg, st, rt.Now())
+		retired, kept := rt.claims(ctx, cfg, st).Shrink(ctx, claimReporter{rt})
 		doc.RetiredReplicas = retired
 		tried += len(retired) + len(kept)
 		for _, k := range kept {
-			failures = append(failures, syncError{repo: k.label, err: fmt.Errorf("retiring the idle replica: %w", k.err)})
+			failures = append(failures, syncError{repo: k.Label, err: fmt.Errorf("retiring the idle replica: %w", k.Err)})
 		}
 		if len(retired) > 0 {
 			log.Info("retired idle replicas", "replicas", retired)

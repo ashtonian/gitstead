@@ -4,7 +4,6 @@ import (
 	"cmp"
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -12,12 +11,9 @@ import (
 	"strings"
 	"time"
 
-	agents "github.com/ashtonian/gitstead/internal/agent"
+	"github.com/ashtonian/gitstead/internal/claims"
 	"github.com/ashtonian/gitstead/internal/config"
-	"github.com/ashtonian/gitstead/internal/copies"
-	"github.com/ashtonian/gitstead/internal/filelock"
-	"github.com/ashtonian/gitstead/internal/gitops"
-	"github.com/ashtonian/gitstead/internal/hook"
+	"github.com/ashtonian/gitstead/internal/converge"
 	"github.com/ashtonian/gitstead/internal/pathutil"
 	"github.com/ashtonian/gitstead/internal/state"
 	"github.com/ashtonian/gitstead/internal/workspace"
@@ -65,102 +61,24 @@ func (c *WSClaimCmd) Run(ctx context.Context, rt *Runtime) error {
 	if err != nil {
 		return err
 	}
-	name, parent, err := c.parent(st, at, rt.caller())
+	req := claims.Request{For: c.For, At: at, Label: c.Label, Caller: rt.caller()}
+	claimed, err := rt.claims(ctx, cfg, st).ClaimForSubagent(ctx, req, claimReporter{rt})
 	if err != nil {
 		return err
 	}
-	holder := agents.Holder{Started: rt.Now(), Parent: &parent, Label: c.Label}
-	picked, err := claimReplica(ctx, rt, cfg, st, name, holder)
-	if err != nil {
-		return err
-	}
-	ws := st.Workspaces[name]
-	r := ws.Replica(picked.Agent)
 	doc := claimJSON{
-		Workspace: name, Agent: picked.Agent, For: name + "/" + parent.Agent,
-		Path: counterpart(ws, parent.Agent, at, r), Replica: r.Path, New: picked.New,
+		Workspace: claimed.Workspace, Agent: claimed.Agent, For: claimed.Workspace + "/" + claimed.Parent,
+		Path: claimed.Path, Replica: claimed.Replica, New: claimed.New,
 	}
 	if rt.JSON {
 		err = rt.Emit(doc)
 		return err
 	}
 	if !rt.Quiet && c.Hook == "" {
-		fmt.Fprintf(rt.Err, "gitstead: claimed %s/%s for a subagent of %s\n", name, picked.Agent, parent.Agent)
+		fmt.Fprintf(rt.Err, "gitstead: claimed %s/%s for a subagent of %s\n", claimed.Workspace, claimed.Agent, claimed.Parent)
 	}
 	_, err = fmt.Fprintln(answer, doc.Path)
 	return err
-}
-
-// parent is the run a claim is for, and its workspace: --for, else the
-// agent 'ws run' started this under, else the one whose replica at is in.
-// A claim made from a subagent's replica is its parent run's: every claim
-// lasts as long as a run does. Started under a run (GITSTEAD_RUN) that has
-// since ended, it claims for no later run of the same agent. In a replica
-// several profiles' runs share, the run is the one it was started under;
-// without one, it must be the only run there.
-func (c *WSClaimCmd) parent(st *state.State, at string, caller agents.Caller) (string, agents.RunRef, error) {
-	name, agent, found := strings.Cut(c.For, "/")
-	if c.For != "" && !found {
-		err := fmt.Errorf("--for %q: give workspace/agent", c.For)
-		return "", agents.RunRef{}, err
-	}
-	if c.For == "" {
-		name, agent = caller.Workspace, caller.Agent
-	}
-	if name == "" || agent == "" {
-		name, agent = workspace.PlaceOf(st, at)
-	}
-	if name == "" || agent == "" {
-		err := fmt.Errorf("%s is in no agent's replica, and no agent is named: claim from inside a run 'gitstead ws run' started, or pass --for workspace/agent", at)
-		return "", agents.RunRef{}, err
-	}
-	path := agents.LeasePath(st.Dir(), name, agent)
-	held := agents.Holders(path)
-	switch {
-	case len(held) == 0:
-		err := fmt.Errorf("%s/%s isn't running: a claim lasts as long as the run that takes it, so only a running agent can take one", name, agent)
-		return "", agents.RunRef{}, err
-	case held[0].Claim():
-		parent := *held[0].Parent
-		return name, parent, nil
-	}
-	under := caller.RunOf(name, agent)
-	if under != nil {
-		for _, h := range held {
-			run := h.Ref(agent)
-			if run.Is(*under) {
-				return name, run, nil
-			}
-		}
-		err := fmt.Errorf("the run of %s/%s this was started under (pid %d) has ended", name, agent, under.PID)
-		return "", agents.RunRef{}, err
-	}
-	if len(held) > 1 {
-		err := fmt.Errorf("%d runs share %s/%s; claim from inside the one the claim is for", len(held), name, agent)
-		return "", agents.RunRef{}, err
-	}
-	run := held[0].Ref(agent)
-	return name, run, nil
-}
-
-// counterpart is r's folder that corresponds to at, in parent's replica:
-// the same copy's, or wherever at is within the replica, else r's own.
-func counterpart(ws *state.WorkspaceState, parent, at string, r *state.ReplicaState) string {
-	from := ws.Replica(parent)
-	if from == nil {
-		return r.Path
-	}
-	root := pathutil.Resolved(from.Path)
-	rel, inside := pathutil.Below(root, at)
-	if !inside || rel == "." {
-		return r.Path
-	}
-	path := filepath.Join(r.Path, rel)
-	_, err := os.Stat(path)
-	if err != nil {
-		return r.Path
-	}
-	return path
 }
 
 // WSWhereCmd prints where a run started in a folder would run: the
@@ -230,28 +148,14 @@ func (c *WSReleaseCmd) Run(ctx context.Context, rt *Runtime) error {
 	if err != nil {
 		return err
 	}
-	// From inside a run, only that run's own claims: a late release never
-	// ends a claim another run took since.
-	path := agents.LeasePath(st.Dir(), name, agent)
-	err = agents.Unclaim(path, rt.caller().Run())
-	switch {
-	case errors.Is(err, agents.ErrRunning):
-		err = fmt.Errorf("%s/%s is an agent's own run, not a subagent's claim; 'gitstead ws stop %s %s' ends runs", name, agent, name, agent)
-		return err
-	case errors.Is(err, agents.ErrNotClaimed):
-		err = fmt.Errorf("%s/%s: %w", name, agent, err)
-		return err
-	case err != nil:
+	released, err := rt.claims(ctx, cfg, st).Release(ctx, name, agent, rt.caller().Run(), c.Keep, claimReporter{rt})
+	if err != nil {
 		return err
 	}
-	doc := map[string]any{"workspace": name, "agent": agent, "released": true, "removed": false}
-	if !c.Keep {
-		removed, reapErr := reapOnDemand(ctx, rt, cfg, st, name, agent)
-		if reapErr != nil {
-			fmt.Fprintf(rt.Err, "gitstead: %s/%s released, but %v\n", name, agent, reapErr)
-		}
-		doc["removed"] = removed
+	if released.NotRemoved != nil {
+		fmt.Fprintf(rt.Err, "gitstead: %s/%s released, but %v\n", name, agent, released.NotRemoved)
 	}
+	doc := map[string]any{"workspace": name, "agent": agent, "released": true, "removed": released.Removed}
 	if rt.JSON {
 		err = rt.Emit(doc)
 		return err
@@ -287,300 +191,66 @@ func (c *WSReleaseCmd) target(st *state.State) (string, string, error) {
 	return name, agent, nil
 }
 
-// claimReplica takes a replica of workspace name for holder, a run or a
-// subagent's claim (see workspace.Pick), and readies it: a new one's copies
-// are made, then it starts afresh at its base, freshly fetched. On failure
-// nothing stays taken.
-//
-// A replica can turn out to hold work. A new one comes with its name's last
-// agent's: a worktree's branch outlives the worktree. A reused one's commits
-// may have been on a remote branch deleted since its last fetch. Such a
-// replica is kept, holding the work for its agent to find, and the claim
-// goes on to the next. Pick passes over what a pass left holding work, so
-// the replicas there are and max_agents bound the passes.
-//
-// Only replicas holding work as of their last fetch leave it none, and they may
-// have landed since: those are fetched and asked once more before it refuses.
-//
-// So is a replica passed over that can't be readied for a reason of its own,
-// such as a lock a crashed git command left in it: it would fail every claim
-// for as long as that lasts. What would fail every replica ends the claim,
-// as failing to ready a replica just made does.
-//
-// With still none free, the claim reclaims the replica holding work that
-// has been idle longest past reclaim_after (reclaimForClaim), else refuses,
-// saying of each held replica how to free it.
-func claimReplica(ctx context.Context, rt *Runtime, cfg *config.Config, st *state.State, name string, holder agents.Holder) (*workspace.Picked, error) {
-	var unready []string
-	// fetched is the refusal before the refetch, which the passes after it
-	// take for what no fetch changes.
-	var fetched *workspace.NoneFreeError
-	for {
-		err := st.Reload() // other commands change it during a pass
-		if err != nil {
-			return nil, err
-		}
-		ws := st.Workspaces[name]
-		if ws == nil {
-			err = fmt.Errorf("workspace %q is not created; run 'gitstead ws create %s' first", name, name)
-			return nil, err
-		}
-		spec := workspace.FromState(cfg, st, ws)
-		if spec.Shared() {
-			err = fmt.Errorf("every agent of %q works in its one folder, so it has no replica to claim", name)
-			return nil, err
-		}
-		picked, err := workspace.Pick(ctx, spec, ws, st.Dir(), holder, unready, fetched)
-		var none *workspace.NoneFreeError
-		refused := errors.As(err, &none)
-		// Only a replica commits alone hold can turn vacant by fetching: with
-		// none, another pass would find what this one did.
-		if refused && len(none.Freeable) > 0 && fetched == nil {
-			fetched = none
-			refetchReplicas(ctx, rt.Err, rt.copies(ctx, cfg, st), spec, none.Freeable)
-			continue
-		}
-		if refused {
-			picked, err = reclaimForClaim(ctx, rt, cfg, st, spec, holder, none)
-			return picked, err
-		}
-		if err != nil {
-			return nil, err
-		}
-		// Pick inspects the replicas before it, which takes time, too.
-		err = st.Reload()
-		if err != nil {
-			picked.Release()
-			return nil, err
-		}
-		if !stillFree(st.Workspaces[name], picked) {
-			picked.Release()
-			continue
-		}
-		vacant, landed, err := readyReplica(ctx, rt, cfg, st, name, picked, false)
-		reportLanded(rt, name, picked.Agent, landed)
-		if err != nil {
-			picked.Release()
-			endsClaim := picked.New || failsEveryReplica(ctx, err)
-			if endsClaim {
-				err = fmt.Errorf("readying %s/%s: %w", name, picked.Agent, err)
-				return nil, err
-			}
-			unready = append(unready, picked.Agent)
-			fmt.Fprintf(rt.Err, "gitstead: passing over %s/%s: %v\n", name, picked.Agent, err)
-			continue
-		}
-		if vacant {
-			return picked, nil
-		}
-		picked.Release()
-		found := "has commits origin doesn't have any more"
-		if picked.New {
-			found = "was made on a branch holding its last agent's work"
-		}
-		fmt.Fprintf(rt.Err, "gitstead: %s/%s %s; kept it for that work, claiming another\n", name, picked.Agent, found)
-	}
+// claimReporter prints on stderr, where a claim's answer doesn't go, what a
+// claim does while it works.
+type claimReporter struct{ rt *Runtime }
+
+func (r claimReporter) say(format string, args ...any) {
+	fmt.Fprintf(r.rt.Err, "gitstead: "+format+"\n", args...)
 }
 
-// failsEveryReplica reports whether err, from readying a replica under ctx,
-// is likely to come back with every other. Submodules that can't be checked
-// out are one such, and leave the replica with changes, which hold it: going on
-// would do that to the next one too. The ignored files each is given come from
-// the same clone, and each cleaned one runs the same hooks.
-func failsEveryReplica(ctx context.Context, err error) bool {
-	var submodules *gitops.SubmoduleError
-	var carry *gitops.CarryError
-	var hooks *hook.Error
-	everyones := ctx.Err() != nil ||
-		errors.Is(err, copies.ErrRepoUnfetched) ||
-		errors.Is(err, filelock.ErrLocked) ||
-		errors.As(err, &submodules) ||
-		errors.As(err, &carry) ||
-		errors.As(err, &hooks)
-	return everyones
+func (r claimReporter) Retired(spec *workspace.Spec, retired workspace.Retired) {
+	reportIgnoredDeleted(r.rt, spec, retired)
 }
 
-// readyReplica makes picked's copies when it is new, fetches its repos and
-// starts it afresh, unless it then holds an agent's work (false). A replica
-// a claim reclaimed starts afresh whatever its branch brings back: the work
-// its last agent left there, which starting afresh archives. It returns the
-// archives starting afresh made, recorded already, failing or not.
-func readyReplica(ctx context.Context, rt *Runtime, cfg *config.Config, st *state.State, name string, picked *workspace.Picked, reclaimed bool) (bool, []state.ArchiveEntry, error) {
-	if picked.New {
-		made, err := rt.converger(ctx, cfg, st).MakeReplica(ctx, name, picked.Agent)
-		rt.noteChanges(made)
-		if err != nil {
-			return false, nil, err
-		}
-	}
-	spec := workspace.FromState(cfg, st, st.Workspaces[name])
-	err := fetchReplica(ctx, rt.copies(ctx, cfg, st), spec, picked.Agent)
-	if err != nil {
-		return false, nil, err
-	}
-	vacant := reclaimed
-	if !reclaimed {
-		vacant, err = workspace.Vacant(ctx, spec, picked.Agent)
-	}
-	if err != nil || !vacant {
-		return false, nil, err
-	}
-	used := !picked.New
-	archives, err := startAfresh(ctx, rt, cfg, st, spec, picked.Agent, used)
-	if err != nil {
-		return false, archives, err
-	}
-	return true, archives, nil
+func (r claimReporter) ReplicaMade(applied converge.Applied) {
+	r.rt.noteChanges(applied)
 }
 
-// reportLanded says where starting agent's replica of workspace name afresh
-// archived its last agent's landed commits, and the ignored files kept of
-// those it cleaned.
-func reportLanded(rt *Runtime, name, agent string, archives []state.ArchiveEntry) {
-	if rt.Quiet {
+func (r claimReporter) FetchTimedOut(name string, limit time.Duration) {
+	r.say("fetching the replicas of %s that hold work took over %s; going by the last fetch ('gitstead ws fetch %s' has longer)", name, limit, name)
+}
+
+func (r claimReporter) FetchFailed(path string, err error) {
+	r.say("fetching %s: %v", path, err)
+}
+
+func (r claimReporter) StartedAfresh(name, agent string, archives []state.ArchiveEntry) {
+	if r.rt.Quiet {
 		return
 	}
 	for _, a := range archives {
-		fmt.Fprintf(rt.Err, "gitstead: %s/%s: what its last agent left, merged since or ignored by git, archived to %s (%s)\n", name, agent, rt.tildify(a.Path), a.Work)
+		r.say("%s/%s: what its last agent left, merged since or ignored by git, archived to %s (%s)", name, agent, r.rt.tildify(a.Path), a.Work)
 	}
 }
 
-// stillFree reports whether ws, read once picked's lease is held, still has its
-// replica as Pick found it: there and not being retired, or yet to be made.
-func stillFree(ws *state.WorkspaceState, picked *workspace.Picked) bool {
-	if ws == nil {
-		return false
-	}
-	r := ws.Replica(picked.Agent)
-	if r == nil {
-		return picked.New
-	}
-	free := !picked.New && r.Retiring.IsZero()
-	return free
+func (r claimReporter) PassedOver(name, agent string, why error) {
+	r.say("passing over %s/%s: %v", name, agent, why)
 }
 
-// refetchLimit bounds how long a claim about to refuse waits for its fetches
-// altogether.
-const refetchLimit = 30 * time.Second
-
-// refetchReplicas brings up to date what the named agents' replicas know of
-// origin -- those Pick found commits alone hold, which that can free, or
-// couldn't read (NoneFreeError.Freeable) -- saying which it couldn't: those
-// go by what they knew. Fetching one it can't read prunes refs to commits
-// the replica doesn't have.
-func refetchReplicas(ctx context.Context, errOut io.Writer, service *copies.Service, spec *workspace.Spec, names []string) {
-	var targets []workspace.Located
-	for _, agent := range names {
-		targets = append(targets, workspace.OfAgent(spec.Targets(), agent)...)
+func (r claimReporter) HoldsWork(name, agent string, isNew bool) {
+	found := "has commits origin doesn't have any more"
+	if isNew {
+		found = "was made on a branch holding its last agent's work"
 	}
-	fctx, cancel := context.WithTimeout(ctx, refetchLimit)
-	defer cancel()
-	results := service.FetchPushed(fctx, spec, targets)
-	timedOut := errors.Is(fctx.Err(), context.DeadlineExceeded)
-	if timedOut {
-		fmt.Fprintf(errOut, "gitstead: fetching the replicas of %s that hold work took over %s; going by the last fetch ('gitstead ws fetch %s' has longer)\n", spec.Name, refetchLimit, spec.Name)
-		return
-	}
-	for _, r := range results {
-		if r.Err != nil {
-			fmt.Fprintf(errOut, "gitstead: fetching %s: %v\n", r.Path, r.Err)
-		}
-	}
+	r.say("%s/%s %s; kept it for that work, claiming another", name, agent, found)
 }
 
-// vacantOnceFetched fetches agent's replica, then asks whether it is vacant.
-// The fetch drops the remote branches deleted since the last one, and with
-// them what showed their commits were pushed.
-func vacantOnceFetched(ctx context.Context, service *copies.Service, spec *workspace.Spec, agent string) (bool, error) {
-	err := fetchReplica(ctx, service, spec, agent)
-	if err != nil {
-		return false, err
-	}
-	vacant, err := workspace.Vacant(ctx, spec, agent)
-	return vacant, err
+func (r claimReporter) LeftOccupied(name, agent string, why error) {
+	r.say("leaving %s/%s as it is: %v", name, agent, why)
 }
 
-// fetchReplica fetches the copies of agent's replica as a claim does before
-// asking whether it holds work, or starting it afresh.
-func fetchReplica(ctx context.Context, service *copies.Service, spec *workspace.Spec, agent string) error {
-	targets := workspace.OfAgent(spec.Targets(), agent)
-	var errs []error
-	for _, r := range service.FetchPushed(ctx, spec, targets) {
-		if r.Err != nil {
-			errs = append(errs, fmt.Errorf("fetching %s: %w", r.Path, r.Err))
-		}
-	}
-	err := errors.Join(errs...)
-	return err
+func (r claimReporter) LeftHalfRetired(spec *workspace.Spec, kept workspace.KeptCopy) {
+	r.say("reclaiming %s/%s kept %s: %v; 'gitstead ws retire %s %s' finishes it", spec.Name, kept.Agent, kept.Label(spec), kept.Err, spec.Name, kept.Agent)
 }
 
-// startAfresh puts each copy of agent's replica, fetched, back on the
-// agent's branch at its base, records the archives of the commits that
-// leaves on no branch -- a vacant replica's are its last agent's landed
-// ones -- and forgets the pull request that agent published from it. With
-// used, the replica was another agent's: copies whose ignored files are to be
-// cleaned are, and get their post_create hooks again. It returns the
-// archives failing or not.
-func startAfresh(ctx context.Context, rt *Runtime, cfg *config.Config, st *state.State, spec *workspace.Spec, agent string, used bool) ([]state.ArchiveEntry, error) {
-	archives, startErr := spec.StartAfresh(ctx, st.Workspaces[spec.Name], agent, cfg.Backup.ArchiveDir, used, rt.Now)
-	err := st.Update(ctx, cfg.LockTimeout, func(st *state.State) error {
-		st.Bury(nil, archives)
-		ws := st.Workspaces[spec.Name]
-		if ws == nil || startErr != nil {
-			return nil
-		}
-		r := ws.Replica(agent)
-		if r == nil {
-			return nil
-		}
-		for i := range r.Copies {
-			r.Copies[i].PR, r.Copies[i].Request, r.Copies[i].Published = "", nil, time.Time{}
-		}
-		return nil
-	})
-	err = errors.Join(startErr, err)
-	if err != nil || !used {
-		return archives, err
-	}
-	err = rt.workspaces(ctx, cfg, st).RerunPostCreate(ctx, spec, agent)
-	return archives, err
+func (r claimReporter) Reclaimed(reclaimed claims.Reclaimed) {
+	said := reclaimed.Describe(r.rt.home())
+	r.say("%s", said)
 }
 
-// reapOnDemand removes agent's replica of workspace name when it was made
-// past the agents the workspace always has and is vacant, freshly fetched: no
-// one resumes such a replica by name. It reports whether it removed it.
-// Retiring takes the lease, so a replica a new run or claim took meanwhile
-// is kept.
-func reapOnDemand(ctx context.Context, rt *Runtime, cfg *config.Config, st *state.State, name, agent string) (bool, error) {
-	ws := st.Workspaces[name]
-	if ws == nil {
-		return false, nil
-	}
-	spec := workspace.FromState(cfg, st, ws)
-	r := spec.Replica(agent)
-	if r == nil || !r.OnDemand {
-		return false, nil
-	}
-	vacant, err := vacantOnceFetched(ctx, rt.copies(ctx, cfg, st), spec, agent)
-	if err != nil {
-		err = fmt.Errorf("kept: %w", err)
-		return false, err
-	}
-	if !vacant {
-		return false, nil
-	}
-	retired, err := rt.retirement(ctx, cfg, st).RetireReplica(ctx, spec, agent, false)
-	reportIgnoredDeleted(rt, spec, retired)
-	if err != nil {
-		err = fmt.Errorf("recording %s/%s's removal: %w", name, agent, err)
-		return false, err
-	}
-	if len(retired.Kept) > 0 {
-		err = fmt.Errorf("kept %s: %w", retired.Kept[0].Label(spec), retired.Kept[0].Err)
-		return false, err
-	}
-	removed := len(retired.Removed) > 0
-	return removed, nil
+func (r claimReporter) MaxAgentsRaised(setting config.MaxAgentsSetting) {
+	r.say("raised %s's max_agents to %d (%s, in %s)", setting.Workspace, setting.Value, setting.Key, r.rt.tildify(setting.File))
 }
 
 // absDir is dir, default the current folder, absolute and with its symlinks

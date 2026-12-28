@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 
 	"github.com/ashtonian/gitstead/internal/archives"
+	"github.com/ashtonian/gitstead/internal/claims"
 	"github.com/ashtonian/gitstead/internal/config"
 	"github.com/ashtonian/gitstead/internal/converge"
 	"github.com/ashtonian/gitstead/internal/copies"
@@ -294,6 +295,16 @@ func (rt *Runtime) requests(ctx context.Context, cfg *config.Config, st *state.S
 // retirement takes away copies of the workspaces of cfg and st.
 func (rt *Runtime) retirement(ctx context.Context, cfg *config.Config, st *state.State) *retirement.Service {
 	service := retirement.New(cfg, st, rt.copies(ctx, cfg, st), rt.journal(ctx), rt.Logger(ctx), rt.Now)
+	return service
+}
+
+// claims gives out replicas of the workspaces of cfg and st.
+func (rt *Runtime) claims(ctx context.Context, cfg *config.Config, st *state.State) *claims.Service {
+	service := claims.New(
+		cfg, rt.configFile(), st,
+		rt.copies(ctx, cfg, st), rt.converger(ctx, cfg, st), rt.workspaces(ctx, cfg, st), rt.retirement(ctx, cfg, st),
+		rt.journal(ctx), rt.home(), rt.Now,
+	)
 	return service
 }
 

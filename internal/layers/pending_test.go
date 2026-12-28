@@ -76,34 +76,8 @@ var pending = map[string][]string{
 	"internal/cmd/top_impl.go": {
 		"activity.NewTracker",
 	},
-	"internal/cmd/workspace_claim_impl.go": {
-		".Reload",
-		".Update",
-		"agent.Holders",
-		"agent.LeasePath",
-		"agent.Unclaim",
-		"pathutil.Below",
-		"workspace.OfAgent",
-		"workspace.Pick",
-		"workspace.Vacant",
-	},
-	"internal/cmd/workspace_full_impl.go": {
-		".Reload",
-		"workspace.TakeHeld",
-	},
 	"internal/cmd/workspace_open_impl.go": {
 		"launch.New",
 		"launch.ProcessEnv",
-	},
-	"internal/cmd/workspace_reclaim_impl.go": {
-		".Reload",
-		".Update",
-		"notify.Send",
-		"workspace.Occupied",
-		"workspace.Reclaimable",
-		"workspace.TakeHeld",
-	},
-	"internal/cmd/workspace_shrink.go": {
-		"workspace.AgentState",
 	},
 }

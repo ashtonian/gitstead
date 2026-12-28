@@ -444,13 +444,14 @@ func TestRemove_ForgottenMeanwhile(t *testing.T) {
 // else is refused while it is held.
 func TestRetireReplica(t *testing.T) {
 	m := newMachine(t, "agent-1", "agent-3")
+	ws := m.st.Workspaces["app"]
 	m.hold(t, "agent-3")
 
-	retired, err := m.RetireReplica(t.Context(), m.spec(), "agent-3", false)
+	retired, err := m.RetireReplica(t.Context(), m.spec(), ws, "agent-3", false)
 	if err != nil || len(retired.Kept) != 1 || !strings.Contains(retired.Kept[0].Err.Error(), "is running") {
 		t.Fatalf("without the lease: %+v, %v", retired, err)
 	}
-	retired, err = m.RetireReplica(t.Context(), m.spec(), "agent-3", true)
+	retired, err = m.RetireReplica(t.Context(), m.spec(), ws, "agent-3", true)
 	if err != nil || len(retired.Removed) != 1 {
 		t.Fatalf("with it: %+v, %v", retired, err)
 	}

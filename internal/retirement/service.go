@@ -71,13 +71,14 @@ func (r Result) Removed() int {
 	return removed
 }
 
-// RetireReplica retires agent's replica of spec, for a claim or release that
-// no longer needs it. With leased, the caller holds the replica's lease and
-// keeps it. What was retired comes back even when recording it fails.
-func (s *Service) RetireReplica(ctx context.Context, spec *workspace.Spec, agent string, leased bool) (workspace.Retired, error) {
+// RetireReplica retires agent's replica of spec, recorded as ws, for a claim
+// or release that no longer needs it. With leased, the caller holds the
+// replica's lease and keeps it. What was retired comes back even when
+// recording it fails.
+func (s *Service) RetireReplica(ctx context.Context, spec *workspace.Spec, ws *state.WorkspaceState, agent string, leased bool) (workspace.Retired, error) {
 	opts := s.options(Options{})
 	opts.Leased = leased
-	retired := workspace.Retire(ctx, spec, s.st.Workspaces[spec.Name], agent, nil, opts)
+	retired := workspace.Retire(ctx, spec, ws, agent, nil, opts)
 	byAgent := map[string]workspace.Retired{agent: retired}
 	err := s.record(ctx, workspace.Retirement{Workspace: spec.Name, Copies: byAgent})
 	return retired, err
