@@ -22,13 +22,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"os"
-	"path/filepath"
-	"time"
 
-	"github.com/ashtonian/gitstead/internal/config"
-	"github.com/ashtonian/gitstead/internal/hook"
-	"github.com/ashtonian/gitstead/internal/pathutil"
 	"github.com/ashtonian/gitstead/internal/state"
 )
 
@@ -67,7 +61,7 @@ type Action struct {
 
 // RunFunc makes an action's change on disk, outside the state lock, and
 // returns what to record of it.
-type RunFunc func(ctx context.Context, env *Env) (Outcome, error)
+type RunFunc func(ctx context.Context) (Outcome, error)
 
 // Outcome is what an action did, and what of it to record.
 type Outcome struct {
@@ -176,62 +170,6 @@ func (p *Plan) Disruptive() int {
 	return n
 }
 
-// Env is what applying a plan acts on.
-type Env struct {
-	// State is the state Update keeps current. Serial actions read it; repo
-	// actions run at once and read only what their plan gives them.
-	State *state.State
-	// Update applies a change to the latest state and saves it, under the
-	// state lock, so other gitstead runs can work between actions: an action
-	// does its slow disk work (a clone, an archive) first and only then
-	// records the result. Required.
-	Update func(ctx context.Context, change func(*state.State) error) error
-	// Concurrency is how many repos' actions do disk work at once; below 1
-	// means one.
-	Concurrency int
-	// CloneTimeout bounds each clone; 0 means none.
-	CloneTimeout time.Duration
-	// LockWait is how long an action waits for a repo another gitstead
-	// command is using (see gitops.LockRepo).
-	LockWait time.Duration
-	// InspectTimeout bounds each look at a working copy; 0 means none.
-	InspectTimeout time.Duration
-	// Hooks runs the hooks of checkouts the plan makes.
-	Hooks hook.Runner
-	// ArchiveDir receives the unique work of anything removed.
-	ArchiveDir string
-	// IgnoredFor is what becomes of a repo's ignored files, by its key
-	// (config.Config.IgnoredFor). Without it an archive keeps those the repo
-	// names itself, whatever their size.
-	IgnoredFor func(repoKey string) config.IgnoredConfig
-	// StateDir is the state file's directory, where agents' runs keep their
-	// leases.
-	StateDir string
-	// KeepDirs are the folders gitstead is configured to work in, such as
-	// base_dir and the workspace root: never deleted, nor removed when a
-	// move leaves them empty.
-	KeepDirs []string
-	Now      func() time.Time
-}
-
-// Guard refuses the deletion of a folder that is, or holds, one of KeepDirs
-// or a folder State records. It reads State, so it is for serial actions.
-func (env *Env) Guard() pathutil.Guard {
-	recorded := env.State.Paths()
-	guard := pathutil.NewGuard(env.KeepDirs, recorded)
-	return guard
-}
-
-// Time is the current time, from Now when set.
-func (env *Env) Time() time.Time {
-	if env.Now != nil {
-		injected := env.Now()
-		return injected
-	}
-	now := time.Now()
-	return now
-}
-
 // ErrSkipped marks an action not run because an earlier action on the same
 // target failed.
 var ErrSkipped = errors.New("skipped: an earlier change to the same target failed")
@@ -254,24 +192,3 @@ func All(Action) bool { return true }
 
 // None selects no action.
 func None(Action) bool { return false }
-
-// RemoveEmptyParents removes the now-empty directories above path, stopping
-// at the first one that isn't empty or that env keeps.
-func RemoveEmptyParents(env *Env, path string) {
-	keep := map[string]bool{"/": true}
-	for _, d := range env.KeepDirs {
-		kept := filepath.Clean(d)
-		keep[kept] = true
-	}
-	home, err := os.UserHomeDir()
-	if err == nil {
-		kept := filepath.Clean(home)
-		keep[kept] = true
-	}
-	for dir := filepath.Dir(path); !keep[dir] && dir != filepath.Dir(dir); dir = filepath.Dir(dir) {
-		err = os.Remove(dir)
-		if err != nil {
-			return
-		}
-	}
-}

@@ -60,7 +60,6 @@ var pending = map[string][]string{
 		"discovery.RunDiscovery",
 		"reconcile.HandAdded",
 		"reconcile.Observe",
-		"reconcile.PlanRepos",
 		"reconcile.RepoPaths",
 		"reconcile.Repos",
 		"reconcile.TemplatePath",
@@ -79,7 +78,6 @@ var pending = map[string][]string{
 		"discovery.RunDiscovery",
 		"discovery.StaleScopeOf",
 		"reconcile.AutoFilter",
-		"reconcile.Compute",
 	},
 	"internal/cmd/doctor_impl.go": {
 		".ReleaseLock",
@@ -108,13 +106,10 @@ var pending = map[string][]string{
 		"launch.RemotePlan",
 		"os/exec",
 		"reconcile.AccountConfig",
-		"workspace.Apply",
-		"workspace.Compute",
 		"workspace.Health",
 	},
 	"internal/cmd/helpers.go": {
 		".Update",
-		"config.ExpandHome",
 		"gitops.ArchiveClone",
 		"gitops.HasGitDir",
 		"gitops.LockRepo",
@@ -199,8 +194,6 @@ var pending = map[string][]string{
 		"discovery.RunDiscovery",
 		"discovery.StaleScopeOf",
 		"reconcile.AutoFilter",
-		"workspace.Apply",
-		"workspace.Compute",
 	},
 	"internal/cmd/remaining_impl.go": {
 		".Update",
@@ -270,7 +263,6 @@ var pending = map[string][]string{
 		"logfile.Rotated",
 		"notify.Send",
 		"reconcile.AutoFilter",
-		"reconcile.Compute",
 		"workspace.HookName",
 	},
 	"internal/cmd/synchealth.go": {
@@ -297,8 +289,6 @@ var pending = map[string][]string{
 		"agent.Unclaim",
 		"pathutil.Below",
 		"reconcile.Safe",
-		"workspace.Apply",
-		"workspace.Compute",
 		"workspace.FromState",
 		"workspace.OfAgent",
 		"workspace.Pick",
@@ -320,10 +310,8 @@ var pending = map[string][]string{
 		"gitops.ParseRemoteURL",
 		"gitops.ReadCopyID",
 		"gitops.ResolveGitDirs",
-		"reconcile.RemoveEmptyParents",
+		"pathutil.RemoveEmptyParents",
 		"time.Now",
-		"workspace.Apply",
-		"workspace.Compute",
 		"workspace.DropCopies",
 		"workspace.ForgetRuns",
 		"workspace.FromState",
@@ -439,9 +427,6 @@ var pending = map[string][]string{
 		"context.Background",
 	},
 	"internal/procutil/procutil.go": {
-		"time.Now",
-	},
-	"internal/reconcile/reconcile.go": {
 		"time.Now",
 	},
 	"internal/workspace/retire.go": {

@@ -12,7 +12,9 @@ import (
 	"github.com/ashtonian/gitstead/internal/hook"
 	"github.com/ashtonian/gitstead/internal/logfile"
 	"github.com/ashtonian/gitstead/internal/oplog"
+	"github.com/ashtonian/gitstead/internal/reconcile"
 	"github.com/ashtonian/gitstead/internal/state"
+	"github.com/ashtonian/gitstead/internal/workspace"
 )
 
 // session is what a command works with, loaded once for a run.
@@ -170,6 +172,35 @@ func hookRunner(cfg *config.Config, st *state.State, echo io.Writer) hook.Runner
 	logDir := filepath.Join(st.Dir(), "hooks")
 	runner := hook.Runner{LogDir: logDir, Timeout: cfg.Hooks.Timeout, Echo: echo}
 	return runner
+}
+
+// planTimeouts are what bounds a plan's actions.
+func planTimeouts(cfg *config.Config) reconcile.Timeouts {
+	timeouts := reconcile.Timeouts{Clone: cfg.Sync.CloneTimeout, LockWait: cfg.LockTimeout, Inspect: cfg.Sync.InspectTimeout}
+	return timeouts
+}
+
+// repoPlanner plans the repos cfg tracks.
+func repoPlanner(cfg *config.Config, st *state.State) *reconcile.Planner {
+	planner := reconcile.NewPlanner(hookRunner(cfg, st, nil), planTimeouts(cfg), cfg.KeepDirs(st.Dir()))
+	return planner
+}
+
+// workspacePlanner plans the workspaces st records and cfg declares. Its
+// changes are saved to st one at a time under the state lock, so other
+// gitstead runs keep working while a plan applies: the caller must not hold
+// that lock itself.
+func (rt *Runtime) workspacePlanner(cfg *config.Config, st *state.State) *workspace.Planner {
+	opts := workspace.PlannerOptions{
+		Hooks:      hookRunner(cfg, st, nil),
+		Timeouts:   planTimeouts(cfg),
+		KeepDirs:   cfg.KeepDirs(st.Dir()),
+		ArchiveDir: cfg.Backup.ArchiveDir,
+		IgnoredFor: cfg.IgnoredFor,
+		Now:        rt.Now,
+	}
+	planner := workspace.NewPlanner(repoPlanner(cfg, st), st, stateUpdater(cfg, st), opts)
+	return planner
 }
 
 // latestState reads the state as it is now, beside any session: top looks

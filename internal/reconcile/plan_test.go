@@ -10,6 +10,7 @@ import (
 
 	"github.com/ashtonian/gitstead/internal/config"
 	"github.com/ashtonian/gitstead/internal/discovery"
+	"github.com/ashtonian/gitstead/internal/hook"
 	"github.com/ashtonian/gitstead/internal/state"
 )
 
@@ -213,7 +214,8 @@ func TestPlanRepos(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			got := lines(PlanRepos(tt.desired, tt.st, tt.seen, tt.overwrite))
+			planner := NewPlanner(hook.Runner{}, Timeouts{}, nil)
+			got := lines(planner.PlanRepos(tt.desired, tt.st, tt.seen, tt.overwrite))
 			if !slices.Equal(got, tt.want) {
 				t.Errorf("plan:\n  %s\nwant:\n  %s", strings.Join(got, "\n  "), strings.Join(tt.want, "\n  "))
 			}

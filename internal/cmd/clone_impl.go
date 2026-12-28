@@ -89,14 +89,14 @@ func (c *CloneCmd) Run(ctx context.Context, rt *Runtime) error {
 func addByHand(ctx context.Context, rt *Runtime, cfg *config.Config, st *state.State, d reconcile.Repo, dryRun bool) error {
 	desired := map[string]reconcile.Repo{d.Key: d}
 	seen := reconcile.Observe(ctx, reconcile.RepoPaths(desired, st), 1, cfg.Sync.InspectTimeout)
-	plan := reconcile.PlanRepos(desired, st, seen, false)
+	plan := repoPlanner(cfg, st).PlanRepos(desired, st, seen, false)
 	if dryRun {
 		printPlan(rt.Out, rt.home(), plan, "all")
 		err := blockedErr(plan)
 		return err
 	}
 	printDriftAndBlocked(rt.Out, rt.home(), plan)
-	results := plan.Apply(ctx, reconcileEnv(cfg, st), reconcile.All)
+	results := plan.Apply(ctx, stateUpdater(cfg, st), cfg.Concurrency, reconcile.All)
 	rt.noteChanges(ctx, plan, results)
 	printResults(rt.Out, rt.Err, rt.home(), results, resultsEach)
 	err := errors.Join(changesOutcome(results, plan), recordInManifest(ctx, cfg, st, d.Key))
@@ -243,10 +243,10 @@ func (c *CloneCmd) cloneSelection(ctx context.Context, rt *Runtime) error {
 		}
 	}
 	seen := reconcile.Observe(ctx, reconcile.RepoPaths(desired, st), cfg.Concurrency, cfg.Sync.InspectTimeout)
-	plan := reconcile.PlanRepos(desired, st, seen, false)
+	plan := repoPlanner(cfg, st).PlanRepos(desired, st, seen, false)
 	plan.Blocked = append(plan.Blocked, blocked...)
 	printDriftAndBlocked(rt.Out, rt.home(), plan)
-	applied := plan.Apply(ctx, reconcileEnv(cfg, st), reconcile.Safe)
+	applied := plan.Apply(ctx, stateUpdater(cfg, st), cfg.Concurrency, reconcile.Safe)
 	rt.noteChanges(ctx, plan, applied)
 	printResults(rt.Out, rt.Err, rt.home(), applied, resultsEach)
 	errs := []error{changesOutcome(applied, plan)}

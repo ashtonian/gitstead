@@ -60,7 +60,7 @@ func (c *DiscoverCmd) Run(ctx context.Context, rt *Runtime) error {
 	// Bring repos in line before judging staleness, so a renamed repo is
 	// rekeyed rather than marked stale under its old name.
 	scope := discovery.StaleScopeOf(results, c.Rule, c.Tag)
-	plan := reconcile.Compute(ctx, cfg, st, reconcile.Scope{Discovered: discovered, Rules: scope})
+	plan := repoPlanner(cfg, st).Compute(ctx, cfg, st, reconcile.Scope{Discovered: discovered, Rules: scope})
 	var applyErr error
 	safe := 0
 	if c.Apply {

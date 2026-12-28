@@ -70,6 +70,17 @@ func newWorld(t *testing.T, root string) *world {
 	return w
 }
 
+func (w *world) planner() *reconcile.Planner {
+	hooks := hook.Runner{LogDir: filepath.Join(w.st.Dir(), "hooks")}
+	planner := reconcile.NewPlanner(hooks, reconcile.Timeouts{}, []string{w.cfg.BaseDir})
+	return planner
+}
+
+func (w *world) update(ctx context.Context, change func(*state.State) error) error {
+	err := w.st.Update(ctx, time.Second, change)
+	return err
+}
+
 func (w *world) plan() *reconcile.Plan {
 	w.t.Helper()
 	ctx := context.Background()
@@ -81,7 +92,7 @@ func (w *world) plan() *reconcile.Plan {
 			w.t.Fatal(err)
 		}
 	}
-	p := reconcile.Compute(ctx, w.cfg, w.st, reconcile.Scope{
+	p := w.planner().Compute(ctx, w.cfg, w.st, reconcile.Scope{
 		Discovered: discovered, Rules: discovery.StaleScopeOf(results, "", ""),
 	})
 	if len(p.Blocked) > 0 {
@@ -92,18 +103,7 @@ func (w *world) plan() *reconcile.Plan {
 
 func (w *world) apply(p *reconcile.Plan, include func(reconcile.Action) bool) []reconcile.Result {
 	w.t.Helper()
-	env := &reconcile.Env{
-		State: w.st,
-		Update: func(ctx context.Context, change func(*state.State) error) error {
-			err := w.st.Update(ctx, time.Second, change)
-			return err
-		},
-		Concurrency: w.cfg.Concurrency,
-		ArchiveDir:  w.cfg.Backup.ArchiveDir,
-		KeepDirs:    []string{w.cfg.BaseDir},
-		Hooks:       hook.Runner{LogDir: filepath.Join(w.st.Dir(), "hooks")},
-	}
-	results := p.Apply(context.Background(), env, include)
+	results := p.Apply(context.Background(), w.update, w.cfg.Concurrency, include)
 	for _, r := range results {
 		if r.Err != nil {
 			w.t.Fatalf("%s %s: %v", r.Action.Kind, r.Action.Target, r.Err)
@@ -488,15 +488,7 @@ func TestApply_CloneWithAnUnreachableSubmoduleIsRecorded(t *testing.T) {
 	w := newWorld(t, root)
 	w.cfg.Clone.Submodules = true
 	w.cfg.Repos = []config.ManualRepo{{URL: remote}}
-	env := &reconcile.Env{
-		State: w.st,
-		Update: func(ctx context.Context, change func(*state.State) error) error {
-			err := w.st.Update(ctx, time.Second, change)
-			return err
-		},
-		Concurrency: w.cfg.Concurrency,
-	}
-	results := w.plan().Apply(context.Background(), env, reconcile.All)
+	results := w.plan().Apply(context.Background(), w.update, w.cfg.Concurrency, reconcile.All)
 	var sub *gitops.SubmoduleError
 	if len(results) != 1 || !errors.As(results[0].Err, &sub) {
 		t.Fatalf("want one result failing on the submodule, got %+v", results)
@@ -547,16 +539,7 @@ func TestApply_FailingPostCloneIsRecorded(t *testing.T) {
 	w := newWorld(t, root)
 	w.cfg.Hooks.PostClone = []string{"echo nope >&2; exit 4"}
 	w.cfg.Repos = []config.ManualRepo{{URL: remote}}
-	env := &reconcile.Env{
-		State: w.st,
-		Update: func(ctx context.Context, change func(*state.State) error) error {
-			err := w.st.Update(ctx, time.Second, change)
-			return err
-		},
-		Concurrency: 1,
-		Hooks:       hook.Runner{LogDir: filepath.Join(root, "hooks")},
-	}
-	results := w.plan().Apply(context.Background(), env, reconcile.All)
+	results := w.plan().Apply(context.Background(), w.update, 1, reconcile.All)
 	var hookErr *hook.Error
 	if len(results) != 1 || !errors.As(results[0].Err, &hookErr) || !strings.Contains(hookErr.Tail, "nope") {
 		t.Fatalf("want the hook's failure, got %+v", results)

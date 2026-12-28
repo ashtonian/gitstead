@@ -87,7 +87,7 @@ func (c *SyncCmd) Run(ctx context.Context, rt *Runtime) error {
 			}
 		}
 	}
-	plan := reconcile.Compute(ctx, cfg, st, scope)
+	plan := repoPlanner(cfg, st).Compute(ctx, cfg, st, scope)
 	changes := applyAuto(ctx, rt, cfg, st, plan, reconcile.AutoFilter(cfg.Reconcile.Auto))
 	changeErrs, changesTried := changeErrors(changes, plan), len(changes)+len(plan.Blocked)
 

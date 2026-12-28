@@ -52,8 +52,7 @@ func SettingsFor(cfg *config.Config, name string) AgentSettings {
 	return settings
 }
 
-// Update saves a change to the state under its lock, as state.Update and
-// reconcile.Env.Update do.
+// Update saves a change to the state under its lock, as state.Update does.
 type Update func(ctx context.Context, change func(*state.State) error) error
 
 // AgentEnv returns the environment agent's commands in workspace ws run

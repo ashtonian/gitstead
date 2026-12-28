@@ -535,8 +535,9 @@ func makeReplica(ctx context.Context, rt *Runtime, cfg *config.Config, st *state
 		included := mine && reconcile.Safe(a)
 		return included
 	}
-	plan := workspace.Compute(ctx, cfg, st, scope)
-	results := workspace.Apply(ctx, cfg, reconcileEnv(cfg, st), plan, scope, include)
+	planner := rt.workspacePlanner(cfg, st)
+	plan := planner.Compute(ctx, cfg, scope)
+	results := planner.Apply(ctx, cfg, plan, scope, include)
 	rt.noteChanges(ctx, plan, results)
 	var errs []error
 	for _, r := range results {

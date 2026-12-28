@@ -34,7 +34,7 @@ func (c *PlanCmd) Run(ctx context.Context, rt *Runtime) error {
 	if err != nil {
 		return err
 	}
-	plan, _, err := fullPlan(ctx, rt.Err, cfg, st)
+	plan, _, err := fullPlan(ctx, rt.Err, cfg, rt.workspacePlanner(cfg, st))
 	if err != nil {
 		return err
 	}
@@ -61,7 +61,8 @@ func (c *ApplyCmd) Run(ctx context.Context, rt *Runtime) error {
 		return err
 	}
 
-	plan, scope, err := fullPlan(ctx, rt.Err, cfg, st)
+	planner := rt.workspacePlanner(cfg, st)
+	plan, scope, err := fullPlan(ctx, rt.Err, cfg, planner)
 	if err != nil {
 		return err
 	}
@@ -83,7 +84,7 @@ func (c *ApplyCmd) Run(ctx context.Context, rt *Runtime) error {
 			return nil
 		}
 	}
-	results := workspace.Apply(ctx, cfg, reconcileEnv(cfg, st), plan, scope, reconcile.All)
+	results := planner.Apply(ctx, cfg, plan, scope, reconcile.All)
 	rt.noteChanges(ctx, plan, results)
 	printResults(rt.Out, rt.Err, rt.home(), results, resultsSummary)
 	err = rt.finishChanges(changesOutcome(results, plan))
@@ -91,7 +92,7 @@ func (c *ApplyCmd) Run(ctx context.Context, rt *Runtime) error {
 }
 
 // fullPlan discovers and plans every repo and workspace.
-func fullPlan(ctx context.Context, errOut io.Writer, cfg *config.Config, st *state.State) (*reconcile.Plan, workspace.Scope, error) {
+func fullPlan(ctx context.Context, errOut io.Writer, cfg *config.Config, planner *workspace.Planner) (*reconcile.Plan, workspace.Scope, error) {
 	results, discovered, err := discovery.RunDiscovery(ctx, cfg, "", "")
 	if err != nil {
 		return nil, workspace.Scope{}, err
@@ -105,35 +106,14 @@ func fullPlan(ctx context.Context, errOut io.Writer, cfg *config.Config, st *sta
 		Repos:     true,
 		Discovery: reconcile.Scope{Discovered: discovered, Rules: discovery.StaleScopeOf(results, "", "")},
 	}
-	plan := workspace.Compute(ctx, cfg, st, scope)
+	plan := planner.Compute(ctx, cfg, scope)
 	return plan, scope, nil
-}
-
-// reconcileEnv is what plans apply to: st, changed one action at a time under
-// the state lock, so other gitstead runs keep working while a plan applies.
-// The caller must not hold the state lock itself.
-func reconcileEnv(cfg *config.Config, st *state.State) *reconcile.Env {
-	keep := configuredRoots(cfg, st)
-	env := &reconcile.Env{
-		State:          st,
-		Update:         stateUpdater(cfg, st),
-		Concurrency:    cfg.Concurrency,
-		ArchiveDir:     cfg.Backup.ArchiveDir,
-		IgnoredFor:     cfg.IgnoredFor,
-		StateDir:       st.Dir(),
-		KeepDirs:       keep,
-		CloneTimeout:   cfg.Sync.CloneTimeout,
-		LockWait:       cfg.LockTimeout,
-		InspectTimeout: cfg.Sync.InspectTimeout,
-		Hooks:          hookRunner(cfg, st, nil),
-	}
-	return env
 }
 
 // applyAuto applies what reconcile.auto allows, prints what happened and
 // what is left, and returns the failures.
 func applyAuto(ctx context.Context, rt *Runtime, cfg *config.Config, st *state.State, plan *reconcile.Plan, include func(reconcile.Action) bool) []reconcile.Result {
-	results := plan.Apply(ctx, reconcileEnv(cfg, st), include)
+	results := plan.Apply(ctx, stateUpdater(cfg, st), cfg.Concurrency, include)
 	reportApplied(ctx, rt, plan, results, include)
 	return results
 }

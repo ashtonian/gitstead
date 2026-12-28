@@ -17,6 +17,7 @@ import (
 	"github.com/ashtonian/gitstead/internal/config"
 	"github.com/ashtonian/gitstead/internal/gitops"
 	"github.com/ashtonian/gitstead/internal/human"
+	"github.com/ashtonian/gitstead/internal/pathutil"
 	"github.com/ashtonian/gitstead/internal/reconcile"
 	"github.com/ashtonian/gitstead/internal/repourl"
 	"github.com/ashtonian/gitstead/internal/state"
@@ -202,14 +203,15 @@ func ensureWorkspaces(ctx context.Context, rt *Runtime, cfg *config.Config, st *
 			return ok
 		}
 	}
-	plan := workspace.Compute(ctx, cfg, st, scope)
+	planner := rt.workspacePlanner(cfg, st)
+	plan := planner.Compute(ctx, cfg, scope)
 	if plan.Empty() {
 		if sayIfNothing && !rt.Quiet {
 			fmt.Fprintln(rt.Out, "Workspaces match config.")
 		}
 		return nil
 	}
-	results := workspace.Apply(ctx, cfg, reconcileEnv(cfg, st), plan, scope, reconcile.Safe)
+	results := planner.Apply(ctx, cfg, plan, scope, reconcile.Safe)
 	reportApplied(ctx, rt, plan, results, reconcile.Safe)
 	err := changesOutcome(results, plan)
 	return err
@@ -594,10 +596,10 @@ func recordRetired(ctx context.Context, cfg *config.Config, st *state.State, nam
 	if err != nil {
 		return err
 	}
-	env := reconcileEnv(cfg, st)
+	keep := cfg.KeepDirs(st.Dir())
 	for agent, r := range retired {
 		for _, p := range r.Paths() {
-			reconcile.RemoveEmptyParents(env, p)
+			pathutil.RemoveEmptyParents(p, keep)
 		}
 		ws := st.Workspaces[name]
 		gone := ws == nil || ws.Replica(agent) == nil

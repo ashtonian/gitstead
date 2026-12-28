@@ -15,7 +15,7 @@ import (
 
 // recordOnly is an action with no disk work that records key.
 func recordOnly(target string) Action {
-	action := Action{Kind: KindTags, Target: target, Run: func(context.Context, *Env) (Outcome, error) {
+	action := Action{Kind: KindTags, Target: target, Run: func(context.Context) (Outcome, error) {
 		outcome := Outcome{Record: func(st *state.State) error {
 			st.Repos[target] = &state.RepoState{}
 			return nil
@@ -26,30 +26,31 @@ func recordOnly(target string) Action {
 }
 
 func failing(target string, err error) Action {
-	action := Action{Kind: KindURL, Target: target, Run: func(context.Context, *Env) (Outcome, error) {
+	action := Action{Kind: KindURL, Target: target, Run: func(context.Context) (Outcome, error) {
 		return Outcome{}, err
 	}}
 	return action
 }
 
-func memEnv(concurrency int) (*Env, *state.State) {
+// memState is a state kept in memory, and what applies changes to it.
+func memState() (*state.State, func(context.Context, func(*state.State) error) error) {
 	st := &state.State{Repos: map[string]*state.RepoState{}}
 	var mu sync.Mutex
-	env := &Env{State: st, Concurrency: concurrency, Update: func(ctx context.Context, change func(*state.State) error) error {
+	update := func(_ context.Context, change func(*state.State) error) error {
 		mu.Lock()
 		defer mu.Unlock()
 		err := change(st)
 		return err
-	}}
-	return env, st
+	}
+	return st, update
 }
 
 func TestApply_SkipsTheRestOfAFailedTarget(t *testing.T) {
 	refused := errors.New("refused")
 	p := &Plan{Actions: []Action{failing("a", refused), recordOnly("b"), recordOnly("a"), recordOnly("c")}}
-	env, st := memEnv(2)
+	st, update := memState()
 
-	results := p.Apply(context.Background(), env, All)
+	results := p.Apply(context.Background(), update, 2, All)
 
 	want := []struct {
 		target string
@@ -76,20 +77,20 @@ func TestApply_ActionsWorkWhileARecordIsSaved(t *testing.T) {
 		st := &state.State{Repos: map[string]*state.RepoState{}}
 		release := make(chan struct{})
 		writes := 0
-		env := &Env{State: st, Concurrency: 1, Update: func(ctx context.Context, change func(*state.State) error) error {
+		update := func(_ context.Context, change func(*state.State) error) error {
 			writes++
 			if writes == 1 {
 				<-release
 			}
 			err := change(st)
 			return err
-		}}
+		}
 		p := &Plan{Actions: []Action{recordOnly("a"), recordOnly("b"), recordOnly("c")}}
 
 		var results []Result
 		done := make(chan struct{})
 		go func() {
-			results = p.Apply(context.Background(), env, All)
+			results = p.Apply(context.Background(), update, 1, All)
 			close(done)
 		}()
 		synctest.Wait()
@@ -110,8 +111,8 @@ func TestApply_ActionsWorkWhileARecordIsSaved(t *testing.T) {
 func TestApply_StopsStartingWorkWhenCancelled(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
-	env, st := memEnv(1)
-	results := (&Plan{Actions: []Action{recordOnly("a"), recordOnly("b")}}).Apply(ctx, env, All)
+	st, update := memState()
+	results := (&Plan{Actions: []Action{recordOnly("a"), recordOnly("b")}}).Apply(ctx, update, 1, All)
 	for _, r := range results {
 		if !errors.Is(r.Err, context.Canceled) {
 			t.Errorf("%s: err = %v, want it cancelled", r.Action.Target, r.Err)
@@ -142,13 +143,13 @@ func BenchmarkApply_Records(b *testing.B) {
 		b.Fatal(err)
 	}
 	writes := 0
-	env := &Env{State: st, Concurrency: 8, Update: func(ctx context.Context, change func(*state.State) error) error {
+	update := func(ctx context.Context, change func(*state.State) error) error {
 		writes++
 		err := st.Update(ctx, time.Minute, change)
 		return err
-	}}
+	}
 	for b.Loop() {
-		for _, r := range (&Plan{Actions: actions}).Apply(context.Background(), env, All) {
+		for _, r := range (&Plan{Actions: actions}).Apply(context.Background(), update, 8, All) {
 			if r.Err != nil {
 				b.Fatal(r.Err)
 			}

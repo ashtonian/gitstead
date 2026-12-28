@@ -23,7 +23,7 @@ import (
 // PlanRepos compares what config wants for each repo with what state
 // records and what seen found on disk. overwrite puts gitstead's values back
 // over values changed by hand instead of reporting them as drift.
-func PlanRepos(desired map[string]Repo, st *state.State, seen Seen, overwrite bool) *Plan {
+func (pl *Planner) PlanRepos(desired map[string]Repo, st *state.State, seen Seen, overwrite bool) *Plan {
 	p := &Plan{}
 	renamedOld := map[string]bool{}
 	renames := map[string]string{}
@@ -56,10 +56,10 @@ func PlanRepos(desired map[string]Repo, st *state.State, seen Seen, overwrite bo
 			})
 		}
 		if applied == nil {
-			rest = append(rest, planNewRepo(p, d, seen)...)
+			rest = append(rest, pl.planNewRepo(p, d, seen)...)
 			continue
 		}
-		rest = append(rest, planTrackedRepo(p, d, applied, renames[key] == "", seen, overwrite)...)
+		rest = append(rest, pl.planTrackedRepo(p, d, applied, renames[key] == "", seen, overwrite)...)
 	}
 	p.Actions = append(first, rest...)
 	return p
@@ -89,14 +89,14 @@ func renamedFrom(d Repo, desired map[string]Repo, st *state.State) string {
 	return match
 }
 
-func planNewRepo(p *Plan, d Repo, seen Seen) []Action {
+func (pl *Planner) planNewRepo(p *Plan, d Repo, seen Seen) []Action {
 	c := seen.At(d.Path)
 	switch {
 	case !c.Exists:
-		actions := []Action{{Kind: KindClone, Target: d.Key, From: d.URL, To: d.Path, Run: cloneRepo(d, false)}}
+		actions := []Action{{Kind: KindClone, Target: d.Key, From: d.URL, To: d.Path, Run: pl.cloneRepo(d, false)}}
 		return actions
 	case c.Is(d.Key, ""):
-		actions := []Action{{Kind: KindAdopt, Target: d.Key, To: d.Path, Note: "already cloned there", Run: cloneRepo(d, true)}}
+		actions := []Action{{Kind: KindAdopt, Target: d.Key, To: d.Path, Note: "already cloned there", Run: pl.cloneRepo(d, true)}}
 		return actions
 	default:
 		p.Blocked = append(p.Blocked, Blocked{Target: d.Key, Reason: Occupied(d.Path, c)})
@@ -104,7 +104,7 @@ func planNewRepo(p *Plan, d Repo, seen Seen) []Action {
 	}
 }
 
-func planTrackedRepo(p *Plan, d Repo, a *state.RepoState, sameKey bool, seen Seen, overwrite bool) []Action {
+func (pl *Planner) planTrackedRepo(p *Plan, d Repo, a *state.RepoState, sameKey bool, seen Seen, overwrite bool) []Action {
 	here := seen.At(a.LocalPath)
 	if !here.Exists {
 		there := seen.At(d.Path)
@@ -118,7 +118,7 @@ func planTrackedRepo(p *Plan, d Repo, a *state.RepoState, sameKey bool, seen See
 			return nil
 		default:
 			actions := []Action{{Kind: KindClone, Target: d.Key, From: d.URL, To: d.Path, Note: "gone from disk; cloning it again",
-				Run: cloneRepo(d, false)}}
+				Run: pl.cloneRepo(d, false)}}
 			return actions
 		}
 	}
@@ -152,7 +152,7 @@ func planTrackedRepo(p *Plan, d Repo, a *state.RepoState, sameKey bool, seen See
 			p.Blocked = append(p.Blocked, Blocked{Target: d.Key, Reason: "cannot move from " + a.LocalPath + ": " + Occupied(d.Path, there)})
 		} else {
 			actions = append(actions, Action{Kind: KindMove, Target: d.Key, From: a.LocalPath, To: d.Path, Disruptive: true,
-				Run: moveRepo(d.Key, a.LocalPath, d.Path)})
+				Run: pl.moveRepo(d.Key, a.LocalPath, d.Path)})
 		}
 	}
 	return actions
@@ -300,15 +300,15 @@ func recordRepo(d Repo, here Copy) Observation {
 // cloneRepo clones d to its path, or with adopt takes the clone already
 // there, then writes its managed git config, runs a new clone's post_clone
 // hooks and records it. The clone runs outside the state lock, within
-// env.CloneTimeout; one that fails removes what it left behind, so a
+// the clone timeout; one that fails removes what it left behind, so a
 // half-made clone is never adopted later. A clone whose submodules couldn't
 // all be checked out, or whose hooks failed, is whole otherwise: it is
 // recorded, and the failure reported.
-func cloneRepo(d Repo, adopt bool) RunFunc {
-	run := func(ctx context.Context, env *Env) (Outcome, error) {
+func (pl *Planner) cloneRepo(d Repo, adopt bool) RunFunc {
+	run := func(ctx context.Context) (Outcome, error) {
 		var partly error
 		if !adopt {
-			err := cloneInto(ctx, env, d)
+			err := pl.cloneInto(ctx, d)
 			submodules := (*gitops.SubmoduleError)(nil)
 			if errors.As(err, &submodules) {
 				partly, err = err, nil
@@ -324,7 +324,7 @@ func cloneRepo(d Repo, adopt bool) RunFunc {
 				return outcome, err
 			}
 		}
-		octx, cancel := ctxutil.WithTimeout(ctx, env.InspectTimeout)
+		octx, cancel := ctxutil.WithTimeout(ctx, pl.timeouts.Inspect)
 		c := ObserveCopy(octx, d.Path)
 		cancel()
 		if !c.IsRepo || c.Err != nil {
@@ -348,7 +348,7 @@ func cloneRepo(d Repo, adopt bool) RunFunc {
 		var info string
 		if !adopt && len(d.PostClone) > 0 {
 			info = "ran post_clone hooks"
-			err = env.Hooks.Run(ctx, PostCloneHook(d.Key, d.Path, d.PostClone))
+			err = pl.hooks.Run(ctx, PostCloneHook(d.Key, d.Path, d.PostClone))
 			if err != nil {
 				partly = errors.Join(partly, fmt.Errorf("cloned, but %w\n(`gitstead hooks post-clone %s` runs them again)", err, d.Key))
 			}
@@ -377,14 +377,14 @@ func cloneRepo(d Repo, adopt bool) RunFunc {
 	return run
 }
 
-func cloneInto(ctx context.Context, env *Env, d Repo) error {
+func (pl *Planner) cloneInto(ctx context.Context, d Repo) error {
 	sshKey := d.SSHKey
 	if repourl.IsHTTP(d.URL) {
 		sshKey = ""
 	}
-	ctx, cancel := ctxutil.WithTimeout(ctx, env.CloneTimeout)
+	ctx, cancel := ctxutil.WithTimeout(ctx, pl.timeouts.Clone)
 	defer cancel()
-	err := ctxutil.TimedOut(ctx, gitops.Clone(ctx, d.URL, d.Path, CloneOptions(sshKey, d.Clone)), "clone", env.CloneTimeout, "sync.clone_timeout")
+	err := ctxutil.TimedOut(ctx, gitops.Clone(ctx, d.URL, d.Path, CloneOptions(sshKey, d.Clone)), "clone", pl.timeouts.Clone, "sync.clone_timeout")
 	return err
 }
 
@@ -440,7 +440,7 @@ func WriteManagedConfig(ctx context.Context, path string, want, have map[string]
 }
 
 func renameRepo(old string, d Repo) RunFunc {
-	run := func(context.Context, *Env) (Outcome, error) {
+	run := func(context.Context) (Outcome, error) {
 		outcome := Outcome{Record: func(st *state.State) error {
 			a := st.Repos[old]
 			if a == nil {
@@ -461,7 +461,7 @@ func renameRepo(old string, d Repo) RunFunc {
 }
 
 func retag(d Repo) RunFunc {
-	run := func(context.Context, *Env) (Outcome, error) {
+	run := func(context.Context) (Outcome, error) {
 		outcome := Outcome{Record: func(st *state.State) error {
 			a, err := trackedRepo(st, d.Key)
 			if err != nil {
@@ -478,7 +478,7 @@ func retag(d Repo) RunFunc {
 // setURL sets the origin URL of the copy at path, where the repo key was
 // when the plan was made.
 func setURL(key, path, url string) RunFunc {
-	run := func(ctx context.Context, _ *Env) (Outcome, error) {
+	run := func(ctx context.Context) (Outcome, error) {
 		have, err := gitops.Git(ctx, path, "remote", "get-url", "origin")
 		if err != nil || have != url {
 			err = gitops.SetOriginURL(ctx, path, url)
@@ -501,7 +501,7 @@ func setURL(key, path, url string) RunFunc {
 // setConfig sets or unsets one managed git config key of the copy at path,
 // where the repo key was when the plan was made.
 func setConfig(key, path, name, value string, unset, recordOnly bool) RunFunc {
-	run := func(ctx context.Context, _ *Env) (Outcome, error) {
+	run := func(ctx context.Context) (Outcome, error) {
 		if !recordOnly {
 			err := WriteConfig(ctx, path, name, value, unset)
 			if err != nil {
@@ -564,9 +564,9 @@ func RecordConfig(managed *map[string]string, name, value string, unset bool) {
 // the repo missing from the path state records; so is the tidying of the
 // parent directories it emptied, so no other move or clone of this run has a
 // directory removed from under it.
-func moveRepo(key, from, to string) RunFunc {
-	run := func(ctx context.Context, env *Env) (Outcome, error) {
-		release, err := gitops.LockRepo(ctx, from, true, env.LockWait)
+func (pl *Planner) moveRepo(key, from, to string) RunFunc {
+	run := func(ctx context.Context) (Outcome, error) {
+		release, err := gitops.LockRepo(ctx, from, true, pl.timeouts.LockWait)
 		if err != nil {
 			return Outcome{}, err
 		}
@@ -596,7 +596,7 @@ func moveRepo(key, from, to string) RunFunc {
 				unsynced = errors.Join(pathutil.SyncDir(filepath.Dir(to)), pathutil.SyncDir(filepath.Dir(from)))
 				recordMoved(st, key, to)
 				copies = copiesOf(st, key, to)
-				RemoveEmptyParents(env, from)
+				pathutil.RemoveEmptyParents(from, pl.keepDirs)
 				return nil
 			},
 			After: func(ctx context.Context) (string, error) {
@@ -652,7 +652,7 @@ func reconnectCopies(ctx context.Context, copies []string, from, to string) erro
 }
 
 func recordMove(key, from, to string) RunFunc {
-	run := func(context.Context, *Env) (Outcome, error) {
+	run := func(context.Context) (Outcome, error) {
 		var copies []string
 		outcome := Outcome{
 			Record: func(st *state.State) error {

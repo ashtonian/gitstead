@@ -55,23 +55,23 @@ func (s Scope) covers(name string) bool {
 // tracked repos. Repos a workspace names by path or URL that aren't tracked
 // yet are tracked first, adopted where they are or cloned. Workspace actions
 // are serial, after the repo actions; see Apply.
-func Compute(ctx context.Context, cfg *config.Config, st *state.State, scope Scope) *reconcile.Plan {
+func (pl *Planner) Compute(ctx context.Context, cfg *config.Config, scope Scope) *reconcile.Plan {
 	desired := map[string]reconcile.Repo{}
 	var blocked []reconcile.Blocked
 	if scope.Repos {
-		desired, blocked = reconcile.Repos(cfg, st, scope.Discovery.Discovered, scope.Discovery.Rules)
+		desired, blocked = reconcile.Repos(cfg, pl.st, scope.Discovery.Discovered, scope.Discovery.Rules)
 	}
 	decls := declarations(cfg, scope)
-	blocked = append(blocked, trackReferenced(ctx, cfg, st, desired, decls)...)
-	projected := reconcile.Projected(st, desired)
+	blocked = append(blocked, trackReferenced(ctx, cfg, pl.st, desired, decls)...)
+	projected := reconcile.Projected(pl.st, desired)
 	specs, b := Desired(cfg, projected, decls, scope.covers, scope.Grow)
 	blocked = append(blocked, b...)
 
-	paths := append(reconcile.RepoPaths(desired, st), Paths(specs, projected)...)
+	paths := append(reconcile.RepoPaths(desired, pl.st), Paths(specs, projected)...)
 	seen := reconcile.Observe(ctx, paths, cfg.Concurrency, cfg.Sync.InspectTimeout)
 	overwrite := cfg.Reconcile.Drift == "overwrite"
-	p := reconcile.PlanRepos(desired, st, seen, overwrite)
-	p.Merge(Plan(specs, projected, seen, scope.covers, overwrite, cfg.WorkspaceCacheDir))
+	p := pl.repos.PlanRepos(desired, pl.st, seen, overwrite)
+	p.Merge(pl.Plan(specs, projected, seen, scope.covers, overwrite, cfg.WorkspaceCacheDir))
 	p.Blocked = append(p.Blocked, blocked...)
 	return p
 }
@@ -80,7 +80,7 @@ func Compute(ctx context.Context, cfg *config.Config, st *state.State, scope Sco
 // then, because workspaces are made from repos, a workspace plan made afresh
 // against the updated state. A disruptive workspace action of the fresh plan
 // runs only if p had it too, so nothing disruptive runs that wasn't shown.
-func Apply(ctx context.Context, cfg *config.Config, env *reconcile.Env, p *reconcile.Plan, scope Scope, include func(reconcile.Action) bool) []reconcile.Result {
+func (pl *Planner) Apply(ctx context.Context, cfg *config.Config, p *reconcile.Plan, scope Scope, include func(reconcile.Action) bool) []reconcile.Result {
 	repos, serial := p.Split()
 	shown := map[string]bool{}
 	for _, a := range serial.Actions {
@@ -88,13 +88,14 @@ func Apply(ctx context.Context, cfg *config.Config, env *reconcile.Env, p *recon
 			shown[a.Identity()] = true
 		}
 	}
-	results := repos.Apply(ctx, env, include)
-	_, fresh := Compute(ctx, cfg, env.State, Scope{Only: scope.Only, Extra: scope.Extra, Grow: scope.Grow}).Split()
-	results2 := append(results, fresh.Apply(ctx, env, func(a reconcile.Action) bool {
+	results := repos.Apply(ctx, pl.update, cfg.Concurrency, include)
+	_, fresh := pl.Compute(ctx, cfg, Scope{Only: scope.Only, Extra: scope.Extra, Grow: scope.Grow}).Split()
+	applied := fresh.Apply(ctx, pl.update, cfg.Concurrency, func(a reconcile.Action) bool {
 		applies := include(a) && (!a.Disruptive || shown[a.Identity()])
 		return applies
-	})...)
-	return results2
+	})
+	results = append(results, applied...)
+	return results
 }
 
 // declaration is a workspace config or the command line declares.
@@ -230,7 +231,7 @@ func Paths(specs map[string]*Spec, st *state.State) []string {
 // Plan compares what specs want of each workspace covers accepts with what
 // st records and seen found on disk; cacheDir says where a workspace's
 // agents' shared cache is, which removing it deletes.
-func Plan(specs map[string]*Spec, st *state.State, seen reconcile.Seen, covers func(string) bool, overwrite bool, cacheDir func(workspace string) string) *reconcile.Plan {
+func (pl *Planner) Plan(specs map[string]*Spec, st *state.State, seen reconcile.Seen, covers func(string) bool, overwrite bool, cacheDir func(workspace string) string) *reconcile.Plan {
 	p := &reconcile.Plan{}
 	names := map[string]bool{}
 	for name := range specs {
@@ -244,7 +245,7 @@ func Plan(specs map[string]*Spec, st *state.State, seen reconcile.Seen, covers f
 	for _, name := range slices.Sorted(maps.Keys(names)) {
 		spec, wanted := specs[name]
 		ws := st.Workspaces[name]
-		pl := &planner{p: p, seen: seen, overwrite: overwrite}
+		d := &draft{planner: pl, p: p, seen: seen, overwrite: overwrite}
 		switch {
 		case wanted && spec == nil:
 			// Its declaration is blocked; leave what exists alone.
@@ -253,41 +254,43 @@ func Plan(specs map[string]*Spec, st *state.State, seen reconcile.Seen, covers f
 			for _, r := range ws.Replicas {
 				n += len(r.Copies)
 			}
-			pl.add(reconcile.Action{Kind: KindRemoveWorkspace, Target: name, From: ws.Dir, Disruptive: true,
-				Note: fmt.Sprintf("no longer declared; %d copies archived and removed", n), Run: removeWorkspace(name, cacheDir(name))})
+			d.add(reconcile.Action{Kind: KindRemoveWorkspace, Target: name, From: ws.Dir, Disruptive: true,
+				Note: fmt.Sprintf("no longer declared; %d copies archived and removed", n), Run: pl.removeWorkspace(name, cacheDir(name))})
 		case ws == nil:
-			pl.add(reconcile.Action{Kind: KindCreateWorkspace, Target: name, To: spec.Dir,
-				Note: fmt.Sprintf("%s, %d agent(s)", spec.Isolation, len(spec.Replicas)), Run: createWorkspace(spec)})
+			d.add(reconcile.Action{Kind: KindCreateWorkspace, Target: name, To: spec.Dir,
+				Note: fmt.Sprintf("%s, %d agent(s)", spec.Isolation, len(spec.Replicas)), Run: pl.createWorkspace(spec)})
 			for _, r := range spec.Replicas {
 				for _, c := range r.Copies {
-					pl.copy(spec, r, c, nil)
+					d.copy(spec, r, c, nil)
 				}
 			}
 		default:
-			pl.workspace(spec, ws)
+			d.workspace(spec, ws)
 		}
 	}
 	return p
 }
 
-type planner struct {
+// draft is a workspace's part of a plan being made.
+type draft struct {
+	planner   *Planner
 	p         *reconcile.Plan
 	seen      reconcile.Seen
 	overwrite bool
 }
 
-func (pl *planner) add(a reconcile.Action) {
+func (d *draft) add(a reconcile.Action) {
 	a.Serial = true
-	pl.p.Actions = append(pl.p.Actions, a)
+	d.p.Actions = append(d.p.Actions, a)
 }
 
-func (pl *planner) block(target, reason string) {
-	pl.p.Blocked = append(pl.p.Blocked, reconcile.Blocked{Target: target, Reason: reason})
+func (d *draft) block(target, reason string) {
+	d.p.Blocked = append(d.p.Blocked, reconcile.Blocked{Target: target, Reason: reason})
 }
 
-func (pl *planner) workspace(spec *Spec, ws *state.WorkspaceState) {
+func (d *draft) workspace(spec *Spec, ws *state.WorkspaceState) {
 	if ws.Isolation != spec.Isolation {
-		pl.block(spec.Name, fmt.Sprintf("isolation changed from %s to %s; remove it (gitstead ws rm %s --delete) to make it again", ws.Isolation, spec.Isolation, spec.Name))
+		d.block(spec.Name, fmt.Sprintf("isolation changed from %s to %s; remove it (gitstead ws rm %s --delete) to make it again", ws.Isolation, spec.Isolation, spec.Name))
 		return
 	}
 	changed := settingsChanged(ws, spec)
@@ -296,7 +299,7 @@ func (pl *planner) workspace(spec *Spec, ws *state.WorkspaceState) {
 		if ws.Dir != spec.Dir {
 			a.From, a.To = ws.Dir, spec.Dir
 		}
-		pl.add(a)
+		d.add(a)
 	}
 	if spec.Shared() {
 		return
@@ -308,7 +311,7 @@ func (pl *planner) workspace(spec *Spec, ws *state.WorkspaceState) {
 	for _, rr := range ws.Replicas {
 		if !rr.Retiring.IsZero() {
 			retiring[rr.Agent] = true
-			pl.block(spec.Name+"/"+rr.Agent, fmt.Sprintf("retiring it began %s and hasn't finished; `gitstead ws retire %s %s` finishes it",
+			d.block(spec.Name+"/"+rr.Agent, fmt.Sprintf("retiring it began %s and hasn't finished; `gitstead ws retire %s %s` finishes it",
 				rr.Retiring.Local().Format(time.DateTime), spec.Name, rr.Agent))
 		}
 	}
@@ -332,7 +335,7 @@ func (pl *planner) workspace(spec *Spec, ws *state.WorkspaceState) {
 			if rec != nil {
 				matched[rr.Agent+"\x00"+rec.Path] = true
 			}
-			pl.copy(spec, r, c, rec)
+			d.copy(spec, r, c, rec)
 		}
 	}
 	for _, rr := range ws.Replicas {
@@ -344,92 +347,92 @@ func (pl *planner) workspace(spec *Spec, ws *state.WorkspaceState) {
 				continue
 			}
 			target := copyTarget(spec.Name, rr.Agent, rr.Path, rc.Path)
-			if !pl.seen.At(rc.Path).Exists {
-				pl.add(reconcile.Action{Kind: KindForgetCopy, Target: target, From: rc.Path,
+			if !d.seen.At(rc.Path).Exists {
+				d.add(reconcile.Action{Kind: KindForgetCopy, Target: target, From: rc.Path,
 					Note: "no longer wanted and gone from disk", Run: forgetCopy(spec.Name, rr.Agent, rc.Path)})
 				continue
 			}
-			pl.add(reconcile.Action{Kind: KindRemoveCopy, Target: target, From: rc.Path, Disruptive: true,
-				Note: "no longer wanted; unique work and kept ignored files archived first", Run: removeCopy(spec.Name, rr.Agent, rc.Path)})
+			d.add(reconcile.Action{Kind: KindRemoveCopy, Target: target, From: rc.Path, Disruptive: true,
+				Note: "no longer wanted; unique work and kept ignored files archived first", Run: d.planner.removeCopy(spec.Name, rr.Agent, rc.Path)})
 		}
 	}
 }
 
 // copy plans copy c of replica r, recorded as rec (nil when it isn't).
-func (pl *planner) copy(spec *Spec, r Replica, c Copy, rec *state.CopyState) {
+func (d *draft) copy(spec *Spec, r Replica, c Copy, rec *state.CopyState) {
 	target := copyTarget(spec.Name, r.Agent, r.Path, c.Path)
-	here := pl.seen.At(c.Path)
+	here := d.seen.At(c.Path)
 	create := func(note, replaces string) {
-		pl.add(reconcile.Action{Kind: KindCreateCopy, Target: target, To: c.Path, Note: note, Run: createCopy(spec, r, c, replaces)})
+		d.add(reconcile.Action{Kind: KindCreateCopy, Target: target, To: c.Path, Note: note, Run: d.planner.createCopy(spec, r, c, replaces)})
 	}
-	if spec.Isolation != config.IsolationWorktree && !here.Exists && partial(pl.seen.At(c.Source)) {
-		pl.block(target, fmt.Sprintf("the repo's clone at %s is partial; only worktree copies can be made from it", c.Source))
+	if spec.Isolation != config.IsolationWorktree && !here.Exists && partial(d.seen.At(c.Source)) {
+		d.block(target, fmt.Sprintf("the repo's clone at %s is partial; only worktree copies can be made from it", c.Source))
 		return
 	}
 	switch {
 	case rec == nil && !here.Exists:
 		create("", "")
-	case rec == nil && pl.isCopy(spec, here, c, ""):
-		pl.add(reconcile.Action{Kind: KindCreateCopy, Target: target, To: c.Path, Note: "already there; recording it", Run: recordCopy(spec, r, c)})
+	case rec == nil && d.isCopy(spec, here, c, ""):
+		d.add(reconcile.Action{Kind: KindCreateCopy, Target: target, To: c.Path, Note: "already there; recording it", Run: recordCopy(spec, r, c)})
 	case rec == nil:
-		pl.block(target, reconcile.Occupied(c.Path, here))
+		d.block(target, reconcile.Occupied(c.Path, here))
 	case rec.Path != c.Path:
-		old := pl.seen.At(rec.Path)
+		old := d.seen.At(rec.Path)
 		switch {
 		case within(rec.Path, c.Path) || within(c.Path, rec.Path):
-			pl.block(target, fmt.Sprintf("its copy would move from %s into %s; remove the copy (gitstead ws rm) to make it again", rec.Path, c.Path))
-		case !old.Exists && pl.isCopy(spec, here, c, rec.CopyID):
-			pl.add(reconcile.Action{Kind: KindMoveCopy, Target: target, From: rec.Path, To: c.Path, Note: "already moved; recording it",
+			d.block(target, fmt.Sprintf("its copy would move from %s into %s; remove the copy (gitstead ws rm) to make it again", rec.Path, c.Path))
+		case !old.Exists && d.isCopy(spec, here, c, rec.CopyID):
+			d.add(reconcile.Action{Kind: KindMoveCopy, Target: target, From: rec.Path, To: c.Path, Note: "already moved; recording it",
 				Run: recordCopyMove(spec.Name, r, rec.Path, c.Path)})
 		case here.Exists:
-			pl.block(target, "cannot move from "+rec.Path+": "+reconcile.Occupied(c.Path, here))
+			d.block(target, "cannot move from "+rec.Path+": "+reconcile.Occupied(c.Path, here))
 		case !old.Exists:
 			create("gone from disk; creating it again", rec.Path)
 		default:
-			pl.add(reconcile.Action{Kind: KindMoveCopy, Target: target, From: rec.Path, To: c.Path, Disruptive: true,
-				Run: moveCopy(spec, r, *rec, c)})
+			d.add(reconcile.Action{Kind: KindMoveCopy, Target: target, From: rec.Path, To: c.Path, Disruptive: true,
+				Run: d.planner.moveCopy(spec, r, *rec, c)})
 		}
 	case !here.Exists && rec.Pending:
 		create("not made yet", "")
 	case !here.Exists:
 		create("gone from disk; creating it again", "")
 	case !here.IsRepo || here.Err != nil:
-		pl.block(target, c.Path+" is not a readable git repository")
+		d.block(target, c.Path+" is not a readable git repository")
 	default:
-		pl.existing(spec, r, c, rec, here, target)
+		d.existing(spec, r, c, rec, here, target)
 	}
 }
 
 // existing plans a recorded copy that is where it should be.
-func (pl *planner) existing(spec *Spec, r Replica, c Copy, rec *state.CopyState, here reconcile.Copy, target string) {
+func (d *draft) existing(spec *Spec, r Replica, c Copy, rec *state.CopyState, here reconcile.Copy, target string) {
 	if rec.Repo == "" && c.Repo != "" {
-		if !pl.isCopy(spec, here, c, "") {
-			pl.block(target, fmt.Sprintf("%s isn't a copy of %s", c.Path, c.Repo))
+		if !d.isCopy(spec, here, c, "") {
+			d.block(target, fmt.Sprintf("%s isn't a copy of %s", c.Path, c.Repo))
 			return
 		}
-		pl.add(reconcile.Action{Kind: KindCopy, Target: target, To: c.Repo, Note: "recording its repo",
+		d.add(reconcile.Action{Kind: KindCopy, Target: target, To: c.Repo, Note: "recording its repo",
 			Run: recordCopyRepo(spec.Name, r.Agent, c.Path, c.Repo)})
 	}
 	if spec.Isolation == config.IsolationWorktree {
 		return
 	}
-	pl.copyURL(spec.Name, r.Agent, target, rec, c, here)
+	d.copyURL(spec.Name, r.Agent, target, rec, c, here)
 	src := here.Config["remote."+gitops.SourceRemote+".url"]
 	if c.Source != "" && src != "" && src != c.Source {
-		pl.add(reconcile.Action{Kind: KindCopySource, Target: target, From: src, To: c.Source, Run: repointCopy(c.Path, src, c.Source)})
+		d.add(reconcile.Action{Kind: KindCopySource, Target: target, From: src, To: c.Source, Run: repointCopy(c.Path, src, c.Source)})
 	}
 	name, agent, path := spec.Name, r.Agent, c.Path
-	pl.p.Actions = append(pl.p.Actions, reconcile.PlanConfig(pl.p, KindCopyConfig, target, c.Config, rec.ManagedConfig, here.Config, pl.overwrite, true,
+	d.p.Actions = append(d.p.Actions, reconcile.PlanConfig(d.p, KindCopyConfig, target, c.Config, rec.ManagedConfig, here.Config, d.overwrite, true,
 		func(k, v string, unset, recordOnly bool) reconcile.RunFunc {
 			run := setCopyConfig(name, agent, path, k, v, unset, recordOnly)
 			return run
 		})...)
 }
 
-func (pl *planner) copyURL(name, agent, target string, rec *state.CopyState, c Copy, here reconcile.Copy) {
+func (d *draft) copyURL(name, agent, target string, rec *state.CopyState, c Copy, here reconcile.Copy) {
 	want, recorded, have := c.URL, rec.URL, here.Origin
 	set := func(from, note string) {
-		pl.add(reconcile.Action{Kind: KindCopyURL, Target: target, From: from, To: want, Note: note, Run: setCopyURL(name, agent, c.Path, want)})
+		d.add(reconcile.Action{Kind: KindCopyURL, Target: target, From: from, To: want, Note: note, Run: setCopyURL(name, agent, c.Path, want)})
 	}
 	switch {
 	case want == "" || have == want && recorded == want:
@@ -437,17 +440,17 @@ func (pl *planner) copyURL(name, agent, target string, rec *state.CopyState, c C
 		set(recorded, "already set; recording it")
 	case have == recorded || recorded == "":
 		set(have, "")
-	case pl.overwrite:
+	case d.overwrite:
 		set(have, "changed by hand; restoring")
 	default:
-		pl.p.Drift = append(pl.p.Drift, reconcile.Drift{Target: target, What: "origin URL", Recorded: recorded, Found: reconcile.OrUnset(have), Wanted: want})
+		d.p.Drift = append(d.p.Drift, reconcile.Drift{Target: target, What: "origin URL", Recorded: recorded, Found: reconcile.OrUnset(have), Wanted: want})
 	}
 }
 
 // isCopy reports whether what is on disk at c's path is that copy: by copy
 // ID when both have one; else a worktree must be one of its repo's clone,
 // and a clone must have been made from that clone or be a clone of the repo.
-func (pl *planner) isCopy(spec *Spec, here reconcile.Copy, c Copy, copyID string) bool {
+func (d *draft) isCopy(spec *Spec, here reconcile.Copy, c Copy, copyID string) bool {
 	if !here.IsRepo || here.Err != nil {
 		return false
 	}
@@ -458,7 +461,7 @@ func (pl *planner) isCopy(spec *Spec, here reconcile.Copy, c Copy, copyID string
 	if c.Source == "" {
 		return false
 	}
-	src := pl.seen.At(c.Source)
+	src := d.seen.At(c.Source)
 	linked := src.IsRepo && here.CommonDir != "" && realPath(here.CommonDir) == realPath(src.CommonDir)
 	if spec.Isolation == config.IsolationWorktree {
 		return linked

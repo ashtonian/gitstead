@@ -247,11 +247,12 @@ func ensureFleet(ctx context.Context, rt *Runtime, cfg *config.Config, st *state
 		named := slices.Contains(names, n)
 		return named
 	}}
-	plan := workspace.Compute(ctx, cfg, st, scope)
+	planner := rt.workspacePlanner(cfg, st)
+	plan := planner.Compute(ctx, cfg, scope)
 	if plan.Empty() {
 		return nil
 	}
-	results := workspace.Apply(ctx, cfg, reconcileEnv(cfg, st), plan, scope, reconcile.Safe)
+	results := planner.Apply(ctx, cfg, plan, scope, reconcile.Safe)
 	reportApplied(ctx, rt, plan, results, reconcile.Safe)
 	err := changesOutcome(results, plan)
 	return err

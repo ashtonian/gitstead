@@ -29,34 +29,12 @@ func stateUpdater(cfg *config.Config, st *state.State) func(ctx context.Context,
 	return update
 }
 
-// configuredRoots are the folders gitstead is configured to work in: where
-// repos, workspaces and their caches, archives, backups, mirrors and its own
-// state go. Each holds everything of its kind, so none is ever deleted.
-func configuredRoots(cfg *config.Config, st *state.State) []string {
-	roots := []string{
-		config.ExpandHome(cfg.BaseDir), cfg.WorkspaceDefaults.Root, cfg.WorkspaceDefaults.CacheRoot,
-		cfg.Backup.ArchiveDir, cfg.Backup.PatchDir, cfg.Mirror.Dir, st.Dir(),
-	}
-	for _, o := range cfg.Overrides {
-		if o.BaseDir != "" {
-			base := config.ExpandHome(o.BaseDir)
-			roots = append(roots, base)
-		}
-	}
-	for _, w := range cfg.Workspaces {
-		if w.Root != "" {
-			roots = append(roots, w.Root)
-		}
-	}
-	return roots
-}
-
 // deletionGuard refuses the deletion of a folder that is, or holds, a
-// configured one (see configuredRoots) or one st records, as st is now.
+// configured one (config.Config.KeepDirs) or one st records, as st is now.
 func deletionGuard(cfg *config.Config, st *state.State) pathutil.Guard {
-	roots := configuredRoots(cfg, st)
+	keep := cfg.KeepDirs(st.Dir())
 	recorded := st.Paths()
-	guard := pathutil.NewGuard(roots, recorded)
+	guard := pathutil.NewGuard(keep, recorded)
 	return guard
 }
 
