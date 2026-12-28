@@ -1,21 +1,18 @@
-package reconcile
+package plan
 
 import (
 	"context"
 	"errors"
-	"fmt"
-	"path/filepath"
 	"sync"
 	"testing"
 	"testing/synctest"
-	"time"
 
 	"github.com/ashtonian/gitstead/internal/state"
 )
 
 // recordOnly is an action with no disk work that records key.
 func recordOnly(target string) Action {
-	action := Action{Kind: KindTags, Target: target, Run: func(context.Context) (Outcome, error) {
+	action := Action{Kind: "record", Target: target, Run: func(context.Context) (Outcome, error) {
 		outcome := Outcome{Record: func(st *state.State) error {
 			st.Repos[target] = &state.RepoState{}
 			return nil
@@ -26,7 +23,7 @@ func recordOnly(target string) Action {
 }
 
 func failing(target string, err error) Action {
-	action := Action{Kind: KindURL, Target: target, Run: func(context.Context) (Outcome, error) {
+	action := Action{Kind: "fail", Target: target, Run: func(context.Context) (Outcome, error) {
 		return Outcome{}, err
 	}}
 	return action
@@ -121,39 +118,4 @@ func TestApply_StopsStartingWorkWhenCancelled(t *testing.T) {
 	if len(st.Repos) != 0 {
 		t.Errorf("recorded %v after cancelling", st.Repos)
 	}
-}
-
-// BenchmarkApply_Records applies a state-only change to each of 1,000 tracked
-// repos, saved to a state file: the write cost every apply action pays.
-func BenchmarkApply_Records(b *testing.B) {
-	const n = 1000
-	st, err := state.Load(filepath.Join(b.TempDir(), "state.yaml"))
-	if err != nil {
-		b.Fatal(err)
-	}
-	var actions []Action
-	for i := range n {
-		key := fmt.Sprintf("github.com/owner/repo-%d", i)
-		st.Repos[key] = &state.RepoState{Host: "github.com", Owner: "owner", Name: fmt.Sprintf("repo-%d", i), FullName: key[len("github.com/"):],
-			LocalPath: "/Users/me/projects/" + key, CloneURL: "git@github.com:" + key + ".git", Cloned: true, Tags: []string{"work"}}
-		actions = append(actions, Action{Kind: KindTags, Target: key, Run: retag(Repo{Key: key, Tags: []string{"work", "go"}})})
-	}
-	err = st.Save()
-	if err != nil {
-		b.Fatal(err)
-	}
-	writes := 0
-	update := func(ctx context.Context, change func(*state.State) error) error {
-		writes++
-		err := st.Update(ctx, time.Minute, change)
-		return err
-	}
-	for b.Loop() {
-		for _, r := range (&Plan{Actions: actions}).Apply(context.Background(), update, 8, All) {
-			if r.Err != nil {
-				b.Fatal(r.Err)
-			}
-		}
-	}
-	b.ReportMetric(float64(writes)/float64(b.N), "writes/op")
 }

@@ -91,12 +91,12 @@ type offsitePush struct {
 // dry run.
 func (s offsiteSpec) run(ctx context.Context, path string, latest *gitops.Latest, off gitops.Offsite, last gitops.OffsiteRecord) offsitePush {
 	if s.dryRun {
-		plan, err := gitops.PlanOffsite(ctx, path, latest, off, last)
-		push := offsitePush{plan: plan, err: err}
+		planned, err := gitops.PlanOffsite(ctx, path, latest, off, last)
+		push := offsitePush{plan: planned, err: err}
 		return push
 	}
-	rec, plan, err := gitops.PushOffsite(ctx, path, latest, off, last)
-	push := offsitePush{rec: &rec, plan: plan, err: err}
+	rec, planned, err := gitops.PushOffsite(ctx, path, latest, off, last)
+	push := offsitePush{rec: &rec, plan: planned, err: err}
 	return push
 }
 
@@ -514,9 +514,9 @@ func (c *RemoteSyncCmd) Run(ctx context.Context, rt *Runtime) error {
 				fmt.Fprintf(rt.Out, "  %s: %s\n", o.job.label, describeOffsite(o.offsitePlan, c.DryRun))
 			}
 			for _, path := range slices.Sorted(maps.Keys(o.offsiteSubs)) {
-				plan := o.offsiteSubs[path].plan
-				if !plan.Empty() {
-					fmt.Fprintf(rt.Out, "  %s, submodule %s: %s\n", o.job.label, path, describeOffsite(plan, c.DryRun))
+				planned := o.offsiteSubs[path].plan
+				if !planned.Empty() {
+					fmt.Fprintf(rt.Out, "  %s, submodule %s: %s\n", o.job.label, path, describeOffsite(planned, c.DryRun))
 				}
 			}
 		}

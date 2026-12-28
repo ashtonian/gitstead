@@ -10,7 +10,7 @@ import (
 
 	"github.com/ashtonian/gitstead/internal/gitops"
 	"github.com/ashtonian/gitstead/internal/human"
-	"github.com/ashtonian/gitstead/internal/reconcile"
+	"github.com/ashtonian/gitstead/internal/plan"
 	"github.com/ashtonian/gitstead/internal/state"
 	"github.com/ashtonian/gitstead/internal/workspace"
 )
@@ -19,9 +19,9 @@ import (
 // failed or skipped, what was changed by hand and left alone, and what
 // config asks for that wasn't done.
 type changesJSON struct {
-	Changes []changeJSON        `json:"changes"`
-	Drift   []reconcile.Drift   `json:"drift,omitempty"`
-	Blocked []reconcile.Blocked `json:"blocked,omitempty"`
+	Changes []changeJSON   `json:"changes"`
+	Drift   []plan.Drift   `json:"drift,omitempty"`
+	Blocked []plan.Blocked `json:"blocked,omitempty"`
 	// Errors are failures outside any plan, such as a path adopt couldn't
 	// read.
 	Errors []targetError `json:"errors,omitempty"`
@@ -30,7 +30,7 @@ type changesJSON struct {
 // changeJSON is one change: the action as plan --json prints it, and how it
 // went.
 type changeJSON struct {
-	reconcile.Action
+	plan.Action
 	OK      bool   `json:"ok"`
 	Skipped bool   `json:"skipped,omitempty"`
 	Info    string `json:"info,omitempty"`
@@ -38,7 +38,7 @@ type changeJSON struct {
 }
 
 // noteChanges logs what applying plan did and keeps it for --json.
-func (rt *Runtime) noteChanges(ctx context.Context, plan *reconcile.Plan, results []reconcile.Result) {
+func (rt *Runtime) noteChanges(ctx context.Context, planned *plan.Plan, results []plan.Result) {
 	logResults(ctx, rt, results)
 	if rt.changes.Changes == nil {
 		rt.changes.Changes = []changeJSON{}
@@ -46,16 +46,16 @@ func (rt *Runtime) noteChanges(ctx context.Context, plan *reconcile.Plan, result
 	for _, r := range results {
 		ch := changeJSON{Action: r.Action, OK: r.Err == nil, Info: r.Info}
 		switch {
-		case errors.Is(r.Err, reconcile.ErrSkipped):
+		case errors.Is(r.Err, plan.ErrSkipped):
 			ch.Skipped = true
 		case r.Err != nil:
 			ch.Error = r.Err.Error()
 		}
 		rt.changes.Changes = append(rt.changes.Changes, ch)
 	}
-	if plan != nil {
-		rt.changes.Drift = append(rt.changes.Drift, plan.Drift...)
-		rt.changes.Blocked = append(rt.changes.Blocked, plan.Blocked...)
+	if planned != nil {
+		rt.changes.Drift = append(rt.changes.Drift, planned.Drift...)
+		rt.changes.Blocked = append(rt.changes.Blocked, planned.Blocked...)
 	}
 }
 

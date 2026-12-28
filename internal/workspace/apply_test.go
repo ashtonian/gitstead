@@ -14,6 +14,7 @@ import (
 	"github.com/ashtonian/gitstead/internal/discovery"
 	"github.com/ashtonian/gitstead/internal/gitops"
 	"github.com/ashtonian/gitstead/internal/hook"
+	"github.com/ashtonian/gitstead/internal/plan"
 	"github.com/ashtonian/gitstead/internal/reconcile"
 	"github.com/ashtonian/gitstead/internal/state"
 	"github.com/ashtonian/gitstead/internal/testenv"
@@ -97,7 +98,7 @@ func (w *world) scope() workspace.Scope {
 	return scope
 }
 
-func (w *world) plan() *reconcile.Plan {
+func (w *world) plan() *plan.Plan {
 	w.t.Helper()
 	p := w.planner().Compute(context.Background(), w.cfg, w.scope())
 	if len(p.Blocked) > 0 {
@@ -106,14 +107,14 @@ func (w *world) plan() *reconcile.Plan {
 	return p
 }
 
-func (w *world) apply(p *reconcile.Plan, include func(reconcile.Action) bool) []reconcile.Result {
+func (w *world) apply(p *plan.Plan, include func(plan.Action) bool) []plan.Result {
 	w.t.Helper()
 	results := w.applyIn(w.scope(), p, include)
 	return results
 }
 
 // applyIn applies p, a plan for scope.
-func (w *world) applyIn(scope workspace.Scope, p *reconcile.Plan, include func(reconcile.Action) bool) []reconcile.Result {
+func (w *world) applyIn(scope workspace.Scope, p *plan.Plan, include func(plan.Action) bool) []plan.Result {
 	w.t.Helper()
 	results := w.planner().Apply(context.Background(), w.cfg, p, scope, include)
 	for _, r := range results {
@@ -127,14 +128,14 @@ func (w *world) applyIn(scope workspace.Scope, p *reconcile.Plan, include func(r
 // converge applies everything and checks a second plan is empty.
 func (w *world) converge() {
 	w.t.Helper()
-	w.apply(w.plan(), reconcile.All)
+	w.apply(w.plan(), plan.All)
 	p := w.plan()
 	if !p.Empty() {
 		w.t.Fatalf("a second plan should be empty, got %+v", p)
 	}
 }
 
-func kinds(p *reconcile.Plan) string {
+func kinds(p *plan.Plan) string {
 	var out []string
 	for _, a := range p.Actions {
 		k := string(a.Kind)
@@ -147,7 +148,7 @@ func kinds(p *reconcile.Plan) string {
 	return joined
 }
 
-func assertKinds(t *testing.T, p *reconcile.Plan, want ...string) {
+func assertKinds(t *testing.T, p *plan.Plan, want ...string) {
 	t.Helper()
 	got := kinds(p)
 	if got != strings.Join(want, ",") {
@@ -199,7 +200,7 @@ func TestApply_WorktreeWorkspaceLifecycle(t *testing.T) {
 	w.cfg.Workspaces[0].Agents = 1
 	p := w.plan()
 	assertKinds(t, p, "remove-copy!")
-	results := w.apply(p, reconcile.All)
+	results := w.apply(p, plan.All)
 	if !strings.Contains(results[0].Info, "archived to") {
 		t.Errorf("removal should report the archive, got %q", results[0].Info)
 	}
@@ -219,7 +220,7 @@ func TestApply_WorktreeWorkspaceLifecycle(t *testing.T) {
 	// A new root moves the copies.
 	w.cfg.WorkspaceDefaults.Root = filepath.Join(root, "agents")
 	assertKinds(t, w.plan(), "workspace", "move-copy!")
-	w.apply(w.plan(), reconcile.All)
+	w.apply(w.plan(), plan.All)
 	moved := filepath.Join(root, "agents", "app", "agent-1")
 	mustGit(t, moved, "status", "--short")
 	_, err = os.Stat(dir)
@@ -397,7 +398,7 @@ func TestApply_RunsOnlyDisruptionsThatWereShown(t *testing.T) {
 
 	shown := w.plan() // nothing to do
 	w.cfg.Workspaces[0].Agents = 1
-	for _, r := range w.apply(shown, reconcile.All) {
+	for _, r := range w.apply(shown, plan.All) {
 		t.Errorf("unexpected action %s %s", r.Action.Kind, r.Action.Target)
 	}
 	_, err := os.Stat(filepath.Join(w.cfg.WorkspaceDefaults.Root, "app", "agent-2"))
@@ -444,7 +445,7 @@ func TestApply_FlagsWorkspaceKeepsCopiesNotYetMade(t *testing.T) {
 		t.Fatal(err)
 	}
 	w.tolerate = true
-	results := w.applyIn(flags, p, reconcile.All)
+	results := w.applyIn(flags, p, plan.All)
 	release()
 	if len(results) != 2 || results[0].Err != nil || !errors.Is(results[1].Err, gitops.ErrRepoInUse) {
 		t.Fatalf("results = %+v, want the workspace made and its copy not", results)
@@ -461,7 +462,7 @@ func TestApply_FlagsWorkspaceKeepsCopiesNotYetMade(t *testing.T) {
 	if note != "not made yet" {
 		t.Errorf("note = %q", note)
 	}
-	w.applyIn(workspace.Scope{}, again, reconcile.All)
+	w.applyIn(workspace.Scope{}, again, plan.All)
 	copyPath := w.st.Workspaces["app"].Replicas[0].Copies[0].Path
 	if !gitops.HasGitDir(copyPath) || w.st.Workspaces["app"].Replicas[0].Copies[0].CopyID == "" {
 		t.Errorf("the copy at %s wasn't made and recorded: %+v", copyPath, w.st.Workspaces["app"])
@@ -550,7 +551,7 @@ func TestApply_KeepsARunningAgentsCopy(t *testing.T) {
 	}
 	w.cfg.Workspaces[0].Agents = 1
 	w.tolerate = true
-	results := w.apply(w.plan(), reconcile.All)
+	results := w.apply(w.plan(), plan.All)
 	if len(results) != 1 || results[0].Err == nil || !strings.Contains(results[0].Err.Error(), "is running") {
 		t.Fatalf("results = %+v", results)
 	}

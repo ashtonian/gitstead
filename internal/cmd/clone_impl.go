@@ -16,6 +16,7 @@ import (
 	"github.com/ashtonian/gitstead/internal/config"
 	"github.com/ashtonian/gitstead/internal/discovery"
 	"github.com/ashtonian/gitstead/internal/human"
+	"github.com/ashtonian/gitstead/internal/plan"
 	"github.com/ashtonian/gitstead/internal/reconcile"
 	"github.com/ashtonian/gitstead/internal/repourl"
 	"github.com/ashtonian/gitstead/internal/shellutil"
@@ -89,17 +90,17 @@ func (c *CloneCmd) Run(ctx context.Context, rt *Runtime) error {
 func addByHand(ctx context.Context, rt *Runtime, cfg *config.Config, st *state.State, d reconcile.Repo, dryRun bool) error {
 	desired := map[string]reconcile.Repo{d.Key: d}
 	seen := reconcile.Observe(ctx, reconcile.RepoPaths(desired, st), 1, cfg.Sync.InspectTimeout)
-	plan := repoPlanner(cfg, st).PlanRepos(desired, st, seen, false)
+	planned := repoPlanner(cfg, st).PlanRepos(desired, st, seen, false)
 	if dryRun {
-		printPlan(rt.Out, rt.home(), plan, "all")
-		err := blockedErr(plan)
+		printPlan(rt.Out, rt.home(), planned, "all")
+		err := blockedErr(planned)
 		return err
 	}
-	printDriftAndBlocked(rt.Out, rt.home(), plan)
-	results := plan.Apply(ctx, stateUpdater(cfg, st), cfg.Concurrency, reconcile.All)
-	rt.noteChanges(ctx, plan, results)
+	printDriftAndBlocked(rt.Out, rt.home(), planned)
+	results := planned.Apply(ctx, stateUpdater(cfg, st), cfg.Concurrency, plan.All)
+	rt.noteChanges(ctx, planned, results)
 	printResults(rt.Out, rt.Err, rt.home(), results, resultsEach)
-	err := errors.Join(changesOutcome(results, plan), recordInManifest(ctx, cfg, st, d.Key))
+	err := errors.Join(changesOutcome(results, planned), recordInManifest(ctx, cfg, st, d.Key))
 	return err
 }
 
@@ -243,13 +244,13 @@ func (c *CloneCmd) cloneSelection(ctx context.Context, rt *Runtime) error {
 		}
 	}
 	seen := reconcile.Observe(ctx, reconcile.RepoPaths(desired, st), cfg.Concurrency, cfg.Sync.InspectTimeout)
-	plan := repoPlanner(cfg, st).PlanRepos(desired, st, seen, false)
-	plan.Blocked = append(plan.Blocked, blocked...)
-	printDriftAndBlocked(rt.Out, rt.home(), plan)
-	applied := plan.Apply(ctx, stateUpdater(cfg, st), cfg.Concurrency, reconcile.Safe)
-	rt.noteChanges(ctx, plan, applied)
+	planned := repoPlanner(cfg, st).PlanRepos(desired, st, seen, false)
+	planned.Blocked = append(planned.Blocked, blocked...)
+	printDriftAndBlocked(rt.Out, rt.home(), planned)
+	applied := planned.Apply(ctx, stateUpdater(cfg, st), cfg.Concurrency, plan.Safe)
+	rt.noteChanges(ctx, planned, applied)
 	printResults(rt.Out, rt.Err, rt.home(), applied, resultsEach)
-	errs := []error{changesOutcome(applied, plan)}
+	errs := []error{changesOutcome(applied, planned)}
 	if !save {
 		for _, key := range found {
 			errs = append(errs, recordInManifest(ctx, cfg, st, key))

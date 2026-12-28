@@ -10,6 +10,7 @@ import (
 	"github.com/ashtonian/gitstead/internal/config"
 	"github.com/ashtonian/gitstead/internal/discovery"
 	"github.com/ashtonian/gitstead/internal/human"
+	"github.com/ashtonian/gitstead/internal/plan"
 	"github.com/ashtonian/gitstead/internal/reconcile"
 	"github.com/ashtonian/gitstead/internal/state"
 	"github.com/ashtonian/gitstead/internal/workspace"
@@ -34,17 +35,17 @@ func (c *PlanCmd) Run(ctx context.Context, rt *Runtime) error {
 	if err != nil {
 		return err
 	}
-	plan, _, err := fullPlan(ctx, rt.Err, cfg, rt.workspacePlanner(cfg, st))
+	planned, _, err := fullPlan(ctx, rt.Err, cfg, rt.workspacePlanner(cfg, st))
 	if err != nil {
 		return err
 	}
 	if rt.JSON {
-		err = rt.Emit(plan)
+		err = rt.Emit(planned)
 		return err
 	}
-	automatic := printPlan(rt.Out, rt.home(), plan, cfg.Reconcile.Auto)
-	if len(plan.Actions) > 0 {
-		fmt.Fprintf(rt.Out, "\nsync applies %d of %d on its own (reconcile.auto: %s); `gitstead apply` makes them all.\n", automatic, len(plan.Actions), cfg.Reconcile.Auto)
+	automatic := printPlan(rt.Out, rt.home(), planned, cfg.Reconcile.Auto)
+	if len(planned.Actions) > 0 {
+		fmt.Fprintf(rt.Out, "\nsync applies %d of %d on its own (reconcile.auto: %s); `gitstead apply` makes them all.\n", automatic, len(planned.Actions), cfg.Reconcile.Auto)
 	}
 	return nil
 }
@@ -62,17 +63,17 @@ func (c *ApplyCmd) Run(ctx context.Context, rt *Runtime) error {
 	}
 
 	planner := rt.workspacePlanner(cfg, st)
-	plan, scope, err := fullPlan(ctx, rt.Err, cfg, planner)
+	planned, scope, err := fullPlan(ctx, rt.Err, cfg, planner)
 	if err != nil {
 		return err
 	}
-	printPlan(rt.Out, rt.home(), plan, "all")
-	if len(plan.Actions) == 0 {
-		rt.noteChanges(ctx, plan, nil)
-		err = rt.finishChanges(blockedErr(plan))
+	printPlan(rt.Out, rt.home(), planned, "all")
+	if len(planned.Actions) == 0 {
+		rt.noteChanges(ctx, planned, nil)
+		err = rt.finishChanges(blockedErr(planned))
 		return err
 	}
-	n := plan.Disruptive()
+	n := planned.Disruptive()
 	if n > 0 && !c.Yes {
 		if rt.JSON {
 			err = fmt.Errorf("%d changes move or remove directories; --json needs --yes to make them", n)
@@ -84,15 +85,15 @@ func (c *ApplyCmd) Run(ctx context.Context, rt *Runtime) error {
 			return nil
 		}
 	}
-	results := planner.Apply(ctx, cfg, plan, scope, reconcile.All)
-	rt.noteChanges(ctx, plan, results)
+	results := planner.Apply(ctx, cfg, planned, scope, plan.All)
+	rt.noteChanges(ctx, planned, results)
 	printResults(rt.Out, rt.Err, rt.home(), results, resultsSummary)
-	err = rt.finishChanges(changesOutcome(results, plan))
+	err = rt.finishChanges(changesOutcome(results, planned))
 	return err
 }
 
 // fullPlan discovers and plans every repo and workspace.
-func fullPlan(ctx context.Context, errOut io.Writer, cfg *config.Config, planner *workspace.Planner) (*reconcile.Plan, workspace.Scope, error) {
+func fullPlan(ctx context.Context, errOut io.Writer, cfg *config.Config, planner *workspace.Planner) (*plan.Plan, workspace.Scope, error) {
 	results, discovered, err := discovery.RunDiscovery(ctx, cfg, "", "")
 	if err != nil {
 		return nil, workspace.Scope{}, err
@@ -106,41 +107,41 @@ func fullPlan(ctx context.Context, errOut io.Writer, cfg *config.Config, planner
 		Repos:     true,
 		Discovery: reconcile.Scope{Discovered: discovered, Rules: discovery.StaleScopeOf(results, "", "")},
 	}
-	plan := planner.Compute(ctx, cfg, scope)
-	return plan, scope, nil
+	planned := planner.Compute(ctx, cfg, scope)
+	return planned, scope, nil
 }
 
 // applyAuto applies what reconcile.auto allows, prints what happened and
 // what is left, and returns the failures.
-func applyAuto(ctx context.Context, rt *Runtime, cfg *config.Config, st *state.State, plan *reconcile.Plan, include func(reconcile.Action) bool) []reconcile.Result {
-	results := plan.Apply(ctx, stateUpdater(cfg, st), cfg.Concurrency, include)
-	reportApplied(ctx, rt, plan, results, include)
+func applyAuto(ctx context.Context, rt *Runtime, cfg *config.Config, st *state.State, planned *plan.Plan, include func(plan.Action) bool) []plan.Result {
+	results := planned.Apply(ctx, stateUpdater(cfg, st), cfg.Concurrency, include)
+	reportApplied(ctx, rt, planned, results, include)
 	return results
 }
 
 // reportApplied logs and prints the results of applying what include
 // selects of plan, and what is left.
-func reportApplied(ctx context.Context, rt *Runtime, plan *reconcile.Plan, results []reconcile.Result, include func(reconcile.Action) bool) {
-	rt.noteChanges(ctx, plan, results)
+func reportApplied(ctx context.Context, rt *Runtime, planned *plan.Plan, results []plan.Result, include func(plan.Action) bool) {
+	rt.noteChanges(ctx, planned, results)
 	if rt.Quiet {
 		printResults(rt.Out, rt.Err, rt.home(), results, resultsQuiet)
 		return
 	}
 	printResults(rt.Out, rt.Err, rt.home(), results, resultsEach)
-	printPending(rt.Out, rt.home(), plan, include)
+	printPending(rt.Out, rt.home(), planned, include)
 }
 
 // changesOutcome is the outcome of applying a plan: each failed or blocked
 // change counts against the changes attempted.
-func changesOutcome(results []reconcile.Result, plan *reconcile.Plan) error {
-	err := outcomeOf(changeErrors(results, plan), len(results)+len(plan.Blocked), "changes failed or could not be made")
+func changesOutcome(results []plan.Result, planned *plan.Plan) error {
+	err := outcomeOf(changeErrors(results, planned), len(results)+len(planned.Blocked), "changes failed or could not be made")
 	return err
 }
 
 // changeErrors are why changes failed: each failed change's error, a change
 // skipped for an earlier failure of its target taking that failure's, and
 // each blocked change's reason.
-func changeErrors(results []reconcile.Result, plan *reconcile.Plan) []error {
+func changeErrors(results []plan.Result, planned *plan.Plan) []error {
 	var errs []error
 	first := map[string]error{}
 	for _, r := range results {
@@ -149,14 +150,14 @@ func changeErrors(results []reconcile.Result, plan *reconcile.Plan) []error {
 		}
 		err := r.Err
 		cause, ok := first[r.Action.Target]
-		if ok && errors.Is(err, reconcile.ErrSkipped) {
+		if ok && errors.Is(err, plan.ErrSkipped) {
 			err = cause
 		} else if !ok {
 			first[r.Action.Target] = err
 		}
 		errs = append(errs, err)
 	}
-	for _, b := range plan.Blocked {
+	for _, b := range planned.Blocked {
 		errs = append(errs, errors.New(b.Reason))
 	}
 	return errs
@@ -176,12 +177,12 @@ func (rt *Runtime) confirm(question string) bool {
 // printPlan lists the plan, marking what sync won't apply on its own under
 // reconcile.auto (pass "all" when the caller applies everything), and
 // returns how many of its actions sync applies on its own.
-func printPlan(out io.Writer, home string, p *reconcile.Plan, auto string) (automatic int) {
+func printPlan(out io.Writer, home string, p *plan.Plan, auto string) (automatic int) {
 	if p.Empty() {
 		fmt.Fprintln(out, "Nothing to change: disk and state match config.")
 		return 0
 	}
-	bySync := reconcile.AutoFilter(auto)
+	bySync := plan.AutoFilter(auto)
 	if len(p.Actions) > 0 {
 		fmt.Fprintln(out, "Changes:")
 		for _, a := range p.Actions {
@@ -206,8 +207,8 @@ func printPlan(out io.Writer, home string, p *reconcile.Plan, auto string) (auto
 
 // printPending lists what a run left for `gitstead apply`, and any drift or
 // blocked changes.
-func printPending(out io.Writer, home string, p *reconcile.Plan, applied func(reconcile.Action) bool) {
-	var pending []reconcile.Action
+func printPending(out io.Writer, home string, p *plan.Plan, applied func(plan.Action) bool) {
+	var pending []plan.Action
 	for _, a := range p.Actions {
 		if !applied(a) {
 			pending = append(pending, a)
@@ -222,7 +223,7 @@ func printPending(out io.Writer, home string, p *reconcile.Plan, applied func(re
 	printDriftAndBlocked(out, home, p)
 }
 
-func printDriftAndBlocked(out io.Writer, home string, p *reconcile.Plan) {
+func printDriftAndBlocked(out io.Writer, home string, p *plan.Plan) {
 	if len(p.Drift) > 0 {
 		fmt.Fprintln(out, "Changed by hand, left alone (reconcile.drift: overwrite restores them):")
 		for _, d := range p.Drift {
@@ -247,12 +248,12 @@ const (
 )
 
 // printResults prints how applied actions went.
-func printResults(out, errOut io.Writer, home string, results []reconcile.Result, style resultStyle) {
+func printResults(out, errOut io.Writer, home string, results []plan.Result, style resultStyle) {
 	done := 0
 	for _, r := range results {
 		line := describeAction(r.Action, home)
 		switch {
-		case errors.Is(r.Err, reconcile.ErrSkipped):
+		case errors.Is(r.Err, plan.ErrSkipped):
 			if style != resultsQuiet {
 				fmt.Fprintln(out, line+"   skipped")
 			}
@@ -275,12 +276,12 @@ func printResults(out, errOut io.Writer, home string, results []reconcile.Result
 	}
 }
 
-func blockedErr(p *reconcile.Plan) error {
+func blockedErr(p *plan.Plan) error {
 	err := outcome(len(p.Blocked), len(p.Blocked), "changes could not be made")
 	return err
 }
 
-func logResults(ctx context.Context, rt *Runtime, results []reconcile.Result) {
+func logResults(ctx context.Context, rt *Runtime, results []plan.Result) {
 	for _, r := range results {
 		if r.Err == nil {
 			rt.journal(ctx).Record(ctx, string(r.Action.Kind), r.Action.Target, strings.TrimSpace(r.Action.From+" -> "+r.Action.To))
@@ -288,7 +289,7 @@ func logResults(ctx context.Context, rt *Runtime, results []reconcile.Result) {
 	}
 }
 
-func describeAction(a reconcile.Action, home string) string {
+func describeAction(a plan.Action, home string) string {
 	symbol := "~"
 	switch a.Kind {
 	case reconcile.KindClone, reconcile.KindAdopt, workspace.KindCreateWorkspace, workspace.KindCreateCopy:

@@ -2,10 +2,10 @@ package reconcile
 
 import (
 	"context"
-	"strings"
 
 	"github.com/ashtonian/gitstead/internal/config"
 	"github.com/ashtonian/gitstead/internal/discovery"
+	"github.com/ashtonian/gitstead/internal/plan"
 	"github.com/ashtonian/gitstead/internal/state"
 )
 
@@ -18,7 +18,7 @@ type Scope struct {
 }
 
 // Compute plans every change config asks for of tracked repos within scope.
-func (pl *Planner) Compute(ctx context.Context, cfg *config.Config, st *state.State, scope Scope) *Plan {
+func (pl *Planner) Compute(ctx context.Context, cfg *config.Config, st *state.State, scope Scope) *plan.Plan {
 	desired, blocked := Repos(cfg, st, scope.Discovered, scope.Rules)
 	seen := Observe(ctx, RepoPaths(desired, st), cfg.Concurrency, cfg.Sync.InspectTimeout)
 	p := pl.PlanRepos(desired, st, seen, cfg.Reconcile.Drift == "overwrite")
@@ -48,22 +48,4 @@ func Projected(st *state.State, desired map[string]Repo) *state.State {
 		}
 	}
 	return projected
-}
-
-// AutoFilter returns the actions reconcile.auto lets sync apply on its own.
-func AutoFilter(auto string) func(Action) bool {
-	switch auto {
-	case "all":
-		return All
-	case "none":
-		return None
-	default:
-		return Safe
-	}
-}
-
-// Identity distinguishes actions that make the same change.
-func (a Action) Identity() string {
-	identity := strings.Join([]string{string(a.Kind), a.Target, a.Field, a.From, a.To}, "\x00")
-	return identity
 }

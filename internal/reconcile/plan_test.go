@@ -1,7 +1,6 @@
 package reconcile
 
 import (
-	"encoding/json"
 	"errors"
 	"fmt"
 	"slices"
@@ -11,6 +10,7 @@ import (
 	"github.com/ashtonian/gitstead/internal/config"
 	"github.com/ashtonian/gitstead/internal/discovery"
 	"github.com/ashtonian/gitstead/internal/hook"
+	"github.com/ashtonian/gitstead/internal/plan"
 	"github.com/ashtonian/gitstead/internal/state"
 )
 
@@ -65,7 +65,7 @@ func seenAt(copies ...Copy) Seen {
 }
 
 // lines renders a plan as one line per action, drift and blocked entry.
-func lines(p *Plan) []string {
+func lines(p *plan.Plan) []string {
 	var out []string
 	for _, a := range p.Actions {
 		l := fmt.Sprintf("%s %s", a.Kind, a.Target)
@@ -261,17 +261,6 @@ func TestRepos_HandAddedKeepsRuleTagsUnlessItsRuleMissedIt(t *testing.T) {
 				t.Errorf("a hand-added repo keeps its path and URL: %+v", d)
 			}
 		})
-	}
-}
-
-func TestPlan_JSONHasEmptyLists(t *testing.T) {
-	data, err := json.Marshal(&Plan{})
-	if err != nil {
-		t.Fatal(err)
-	}
-	got := string(data)
-	if got != `{"actions":[],"drift":[],"blocked":[]}` {
-		t.Errorf("empty plan JSON = %s", got)
 	}
 }
 

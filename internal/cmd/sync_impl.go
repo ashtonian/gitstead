@@ -18,6 +18,7 @@ import (
 	"github.com/ashtonian/gitstead/internal/human"
 	"github.com/ashtonian/gitstead/internal/logfile"
 	"github.com/ashtonian/gitstead/internal/notify"
+	"github.com/ashtonian/gitstead/internal/plan"
 	"github.com/ashtonian/gitstead/internal/reconcile"
 	"github.com/ashtonian/gitstead/internal/scheduler"
 	"github.com/ashtonian/gitstead/internal/state"
@@ -87,9 +88,9 @@ func (c *SyncCmd) Run(ctx context.Context, rt *Runtime) error {
 			}
 		}
 	}
-	plan := repoPlanner(cfg, st).Compute(ctx, cfg, st, scope)
-	changes := applyAuto(ctx, rt, cfg, st, plan, reconcile.AutoFilter(cfg.Reconcile.Auto))
-	changeErrs, changesTried := changeErrors(changes, plan), len(changes)+len(plan.Blocked)
+	planned := repoPlanner(cfg, st).Compute(ctx, cfg, st, scope)
+	changes := applyAuto(ctx, rt, cfg, st, planned, plan.AutoFilter(cfg.Reconcile.Auto))
+	changeErrs, changesTried := changeErrors(changes, planned), len(changes)+len(planned.Blocked)
 
 	// Judge staleness only if every rule succeeded. On a partial failure the
 	// discovered set is incomplete, and marking the missing repos stale (or

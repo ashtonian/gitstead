@@ -14,6 +14,7 @@ import (
 	"github.com/ashtonian/gitstead/internal/discovery"
 	"github.com/ashtonian/gitstead/internal/gitops"
 	"github.com/ashtonian/gitstead/internal/hook"
+	"github.com/ashtonian/gitstead/internal/plan"
 	"github.com/ashtonian/gitstead/internal/reconcile"
 	"github.com/ashtonian/gitstead/internal/state"
 	"github.com/ashtonian/gitstead/internal/testenv"
@@ -81,7 +82,7 @@ func (w *world) update(ctx context.Context, change func(*state.State) error) err
 	return err
 }
 
-func (w *world) plan() *reconcile.Plan {
+func (w *world) plan() *plan.Plan {
 	w.t.Helper()
 	ctx := context.Background()
 	results, discovered := []discovery.DiscoverResult(nil), w.found
@@ -101,7 +102,7 @@ func (w *world) plan() *reconcile.Plan {
 	return p
 }
 
-func (w *world) apply(p *reconcile.Plan, include func(reconcile.Action) bool) []reconcile.Result {
+func (w *world) apply(p *plan.Plan, include func(plan.Action) bool) []plan.Result {
 	w.t.Helper()
 	results := p.Apply(context.Background(), w.update, w.cfg.Concurrency, include)
 	for _, r := range results {
@@ -127,14 +128,14 @@ func (w *world) edit(change func(*state.State)) {
 // converge applies everything and checks a second plan is empty.
 func (w *world) converge() {
 	w.t.Helper()
-	w.apply(w.plan(), reconcile.All)
+	w.apply(w.plan(), plan.All)
 	p := w.plan()
 	if !p.Empty() {
 		w.t.Fatalf("a second plan should be empty, got %+v", p)
 	}
 }
 
-func kinds(p *reconcile.Plan) []string {
+func kinds(p *plan.Plan) []string {
 	var out []string
 	for _, a := range p.Actions {
 		k := string(a.Kind)
@@ -146,7 +147,7 @@ func kinds(p *reconcile.Plan) []string {
 	return out
 }
 
-func assertKinds(t *testing.T, p *reconcile.Plan, want ...string) {
+func assertKinds(t *testing.T, p *plan.Plan, want ...string) {
 	t.Helper()
 	got := strings.Join(kinds(p), ",")
 	if got != strings.Join(want, ",") {
@@ -185,7 +186,7 @@ func TestApply_RepoLifecycle(t *testing.T) {
 	newPath := filepath.Join(w.cfg.BaseDir, "app")
 	p = w.plan()
 	assertKinds(t, p, "move!")
-	w.apply(p, reconcile.Safe)
+	w.apply(p, plan.Safe)
 	_, err := os.Stat(clonePath)
 	if err != nil {
 		t.Fatal("a safe-only apply must not move anything")
@@ -302,7 +303,7 @@ func TestApply_AdoptKeepsConfigSetByHand(t *testing.T) {
 	mustGit(t, clonePath, "config", "core.sshCommand", "ssh -i /keys/mine")
 
 	assertKinds(t, w.plan(), "adopt")
-	w.apply(w.plan(), reconcile.All)
+	w.apply(w.plan(), plan.All)
 	got := mustGit(t, clonePath, "config", "--local", "core.sshCommand")
 	if got != "ssh -i /keys/mine" {
 		t.Errorf("core.sshCommand = %q, want the value set by hand", got)
@@ -433,7 +434,7 @@ func TestApply_KeepsConcurrentWrites(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	w.apply(p, reconcile.All)
+	w.apply(p, plan.All)
 
 	fresh, err := state.Load(filepath.Join(root, "state.yaml"))
 	if err != nil {
@@ -488,7 +489,7 @@ func TestApply_CloneWithAnUnreachableSubmoduleIsRecorded(t *testing.T) {
 	w := newWorld(t, root)
 	w.cfg.Clone.Submodules = true
 	w.cfg.Repos = []config.ManualRepo{{URL: remote}}
-	results := w.plan().Apply(context.Background(), w.update, w.cfg.Concurrency, reconcile.All)
+	results := w.plan().Apply(context.Background(), w.update, w.cfg.Concurrency, plan.All)
 	var sub *gitops.SubmoduleError
 	if len(results) != 1 || !errors.As(results[0].Err, &sub) {
 		t.Fatalf("want one result failing on the submodule, got %+v", results)
@@ -539,7 +540,7 @@ func TestApply_FailingPostCloneIsRecorded(t *testing.T) {
 	w := newWorld(t, root)
 	w.cfg.Hooks.PostClone = []string{"echo nope >&2; exit 4"}
 	w.cfg.Repos = []config.ManualRepo{{URL: remote}}
-	results := w.plan().Apply(context.Background(), w.update, 1, reconcile.All)
+	results := w.plan().Apply(context.Background(), w.update, 1, plan.All)
 	var hookErr *hook.Error
 	if len(results) != 1 || !errors.As(results[0].Err, &hookErr) || !strings.Contains(hookErr.Tail, "nope") {
 		t.Fatalf("want the hook's failure, got %+v", results)

@@ -48,6 +48,7 @@ var layerOf = map[string]layer{
 	"internal/logfile":   foundation,
 	"internal/notify":    foundation,
 	"internal/oplog":     foundation,
+	"internal/plan":      foundation,
 	"internal/scheduler": foundation,
 	"internal/state":     foundation,
 

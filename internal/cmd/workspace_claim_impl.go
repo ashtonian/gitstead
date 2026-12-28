@@ -18,7 +18,7 @@ import (
 	"github.com/ashtonian/gitstead/internal/gitops"
 	"github.com/ashtonian/gitstead/internal/hook"
 	"github.com/ashtonian/gitstead/internal/pathutil"
-	"github.com/ashtonian/gitstead/internal/reconcile"
+	"github.com/ashtonian/gitstead/internal/plan"
 	"github.com/ashtonian/gitstead/internal/state"
 	"github.com/ashtonian/gitstead/internal/workspace"
 )
@@ -530,22 +530,22 @@ func makeReplica(ctx context.Context, rt *Runtime, cfg *config.Config, st *state
 		Grow: map[string][]string{name: {agent}},
 	}
 	prefix := name + "/" + agent
-	include := func(a reconcile.Action) bool {
+	include := func(a plan.Action) bool {
 		mine := a.Target == prefix || strings.HasPrefix(a.Target, prefix+"/")
-		included := mine && reconcile.Safe(a)
+		included := mine && plan.Safe(a)
 		return included
 	}
 	planner := rt.workspacePlanner(cfg, st)
-	plan := planner.Compute(ctx, cfg, scope)
-	results := planner.Apply(ctx, cfg, plan, scope, include)
-	rt.noteChanges(ctx, plan, results)
+	planned := planner.Compute(ctx, cfg, scope)
+	results := planner.Apply(ctx, cfg, planned, scope, include)
+	rt.noteChanges(ctx, planned, results)
 	var errs []error
 	for _, r := range results {
 		if r.Err != nil && include(r.Action) {
 			errs = append(errs, fmt.Errorf("%s: %w", r.Action.Target, r.Err))
 		}
 	}
-	for _, b := range plan.Blocked {
+	for _, b := range planned.Blocked {
 		if b.Target == prefix || strings.HasPrefix(b.Target, prefix+"/") {
 			errs = append(errs, fmt.Errorf("%s: %s", b.Target, b.Reason))
 		}

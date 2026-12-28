@@ -12,6 +12,7 @@ import (
 	"github.com/ashtonian/gitstead/internal/discovery"
 	"github.com/ashtonian/gitstead/internal/gitops"
 	"github.com/ashtonian/gitstead/internal/pathtemplate"
+	"github.com/ashtonian/gitstead/internal/plan"
 	"github.com/ashtonian/gitstead/internal/repourl"
 	"github.com/ashtonian/gitstead/internal/shellutil"
 	"github.com/ashtonian/gitstead/internal/state"
@@ -136,9 +137,9 @@ func (r *Repo) access(cfg *config.Config) {
 // Repos returns what config wants for every repo this run can judge: those
 // discovery found, and those added by hand. scope tells which rules ran: a
 // hand-added repo loses a rule's tags only when that rule ran and missed it.
-func Repos(cfg *config.Config, st *state.State, discovered map[string]discovery.Repo, scope discovery.StaleScope) (map[string]Repo, []Blocked) {
+func Repos(cfg *config.Config, st *state.State, discovered map[string]discovery.Repo, scope discovery.StaleScope) (map[string]Repo, []plan.Blocked) {
 	out := map[string]Repo{}
-	var blocked []Blocked
+	var blocked []plan.Blocked
 
 	for key, found := range discovered {
 		found := found
@@ -158,7 +159,7 @@ func Repos(cfg *config.Config, st *state.State, discovered map[string]discovery.
 				var err error
 				path, err = TemplatePath(cfg, key, found.Host, found.Owner, found.Name, found.FullName)
 				if err != nil {
-					blocked = append(blocked, Blocked{Target: key, Reason: err.Error()})
+					blocked = append(blocked, plan.Blocked{Target: key, Reason: err.Error()})
 					continue
 				}
 			}
@@ -207,7 +208,7 @@ func Repos(cfg *config.Config, st *state.State, discovered map[string]discovery.
 			if applied != nil && applied.LocalPath == path {
 				continue // already there; the others are blocked
 			}
-			blocked = append(blocked, Blocked{Target: key, Reason: fmt.Sprintf("path %s is also wanted by %v; fix path_template or an override", path, keys)})
+			blocked = append(blocked, plan.Blocked{Target: key, Reason: fmt.Sprintf("path %s is also wanted by %v; fix path_template or an override", path, keys)})
 			delete(out, key)
 		}
 	}

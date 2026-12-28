@@ -11,6 +11,7 @@ import (
 
 	"github.com/ashtonian/gitstead/internal/config"
 	"github.com/ashtonian/gitstead/internal/gitops"
+	"github.com/ashtonian/gitstead/internal/plan"
 	"github.com/ashtonian/gitstead/internal/reconcile"
 	"github.com/ashtonian/gitstead/internal/repourl"
 	"github.com/ashtonian/gitstead/internal/state"
@@ -18,17 +19,17 @@ import (
 
 // Kinds of workspace actions.
 const (
-	KindCreateWorkspace reconcile.Kind = "create-workspace" // record a declared workspace
-	KindWorkspace       reconcile.Kind = "workspace"        // update a workspace's recorded settings
-	KindCreateCopy      reconcile.Kind = "create-copy"      // make, or make again, an agent's copy of a repo
-	KindCopy            reconcile.Kind = "copy"             // record which repo a copy is of
-	KindMoveCopy        reconcile.Kind = "move-copy"        // move a copy to its desired path
-	KindRemoveCopy      reconcile.Kind = "remove-copy"      // archive and remove a copy no longer wanted
-	KindForgetCopy      reconcile.Kind = "forget-copy"      // drop a copy that is already gone from disk
-	KindRemoveWorkspace reconcile.Kind = "remove-workspace" // archive and remove a workspace no longer declared
-	KindCopyURL         reconcile.Kind = "copy-url"         // change a clone's origin URL
-	KindCopyConfig      reconcile.Kind = "copy-config"      // set or unset a clone's managed git config key
-	KindCopySource      reconcile.Kind = "copy-source"      // point a clone at its repo's moved clone
+	KindCreateWorkspace plan.Kind = "create-workspace" // record a declared workspace
+	KindWorkspace       plan.Kind = "workspace"        // update a workspace's recorded settings
+	KindCreateCopy      plan.Kind = "create-copy"      // make, or make again, an agent's copy of a repo
+	KindCopy            plan.Kind = "copy"             // record which repo a copy is of
+	KindMoveCopy        plan.Kind = "move-copy"        // move a copy to its desired path
+	KindRemoveCopy      plan.Kind = "remove-copy"      // archive and remove a copy no longer wanted
+	KindForgetCopy      plan.Kind = "forget-copy"      // drop a copy that is already gone from disk
+	KindRemoveWorkspace plan.Kind = "remove-workspace" // archive and remove a workspace no longer declared
+	KindCopyURL         plan.Kind = "copy-url"         // change a clone's origin URL
+	KindCopyConfig      plan.Kind = "copy-config"      // set or unset a clone's managed git config key
+	KindCopySource      plan.Kind = "copy-source"      // point a clone at its repo's moved clone
 )
 
 // Scope selects what Compute plans.
@@ -55,9 +56,9 @@ func (s Scope) covers(name string) bool {
 // tracked repos. Repos a workspace names by path or URL that aren't tracked
 // yet are tracked first, adopted where they are or cloned. Workspace actions
 // are serial, after the repo actions; see Apply.
-func (pl *Planner) Compute(ctx context.Context, cfg *config.Config, scope Scope) *reconcile.Plan {
+func (pl *Planner) Compute(ctx context.Context, cfg *config.Config, scope Scope) *plan.Plan {
 	desired := map[string]reconcile.Repo{}
-	var blocked []reconcile.Blocked
+	var blocked []plan.Blocked
 	if scope.Repos {
 		desired, blocked = reconcile.Repos(cfg, pl.st, scope.Discovery.Discovered, scope.Discovery.Rules)
 	}
@@ -80,7 +81,7 @@ func (pl *Planner) Compute(ctx context.Context, cfg *config.Config, scope Scope)
 // then, because workspaces are made from repos, a workspace plan made afresh
 // against the updated state. A disruptive workspace action of the fresh plan
 // runs only if p had it too, so nothing disruptive runs that wasn't shown.
-func (pl *Planner) Apply(ctx context.Context, cfg *config.Config, p *reconcile.Plan, scope Scope, include func(reconcile.Action) bool) []reconcile.Result {
+func (pl *Planner) Apply(ctx context.Context, cfg *config.Config, p *plan.Plan, scope Scope, include func(plan.Action) bool) []plan.Result {
 	repos, serial := p.Split()
 	shown := map[string]bool{}
 	for _, a := range serial.Actions {
@@ -90,7 +91,7 @@ func (pl *Planner) Apply(ctx context.Context, cfg *config.Config, p *reconcile.P
 	}
 	results := repos.Apply(ctx, pl.update, cfg.Concurrency, include)
 	_, fresh := pl.Compute(ctx, cfg, Scope{Only: scope.Only, Extra: scope.Extra, Grow: scope.Grow}).Split()
-	applied := fresh.Apply(ctx, pl.update, cfg.Concurrency, func(a reconcile.Action) bool {
+	applied := fresh.Apply(ctx, pl.update, cfg.Concurrency, func(a plan.Action) bool {
 		applies := include(a) && (!a.Disruptive || shown[a.Identity()])
 		return applies
 	})
@@ -120,8 +121,8 @@ func declarations(cfg *config.Config, scope Scope) []declaration {
 // trackReferenced adds to desired each repo the declarations name by path or
 // URL that isn't tracked: adopted at its path, or cloned where config puts
 // it.
-func trackReferenced(ctx context.Context, cfg *config.Config, st *state.State, desired map[string]reconcile.Repo, decls []declaration) []reconcile.Blocked {
-	var blocked []reconcile.Blocked
+func trackReferenced(ctx context.Context, cfg *config.Config, st *state.State, desired map[string]reconcile.Repo, decls []declaration) []plan.Blocked {
+	var blocked []plan.Blocked
 	paths := map[string]string{} // untracked path -> the workspace naming it
 	for _, d := range decls {
 		for _, entry := range d.Repos {
@@ -141,7 +142,7 @@ func trackReferenced(ctx context.Context, cfg *config.Config, st *state.State, d
 				}
 				path, err := reconcile.TemplatePath(cfg, ref.Key, ref.ID.Host, ref.ID.Owner, ref.ID.Name, ref.ID.FullName)
 				if err != nil {
-					blocked = append(blocked, reconcile.Blocked{Target: d.Name, Reason: err.Error()})
+					blocked = append(blocked, plan.Blocked{Target: d.Name, Reason: err.Error()})
 					continue
 				}
 				desired[ref.Key] = reconcile.HandAdded(cfg, ref.ID, path, nil)
@@ -152,23 +153,23 @@ func trackReferenced(ctx context.Context, cfg *config.Config, st *state.State, d
 	for _, path := range slices.Sorted(maps.Keys(paths)) {
 		c := seen.At(path)
 		if !c.IsRepo || c.Err != nil {
-			blocked = append(blocked, reconcile.Blocked{Target: paths[path], Reason: path + " is not a readable git repository"})
+			blocked = append(blocked, plan.Blocked{Target: paths[path], Reason: path + " is not a readable git repository"})
 			continue
 		}
 		id, err := repourl.Parse(c.Origin)
 		if err != nil {
-			blocked = append(blocked, reconcile.Blocked{Target: paths[path], Reason: path + " has no origin remote gitstead can track it by"})
+			blocked = append(blocked, plan.Blocked{Target: paths[path], Reason: path + " has no origin remote gitstead can track it by"})
 			continue
 		}
 		key := id.Key()
 		r := st.Repos[key]
 		if r != nil {
-			blocked = append(blocked, reconcile.Blocked{Target: paths[path], Reason: fmt.Sprintf("%s is a clone of %s, which gitstead tracks at %s", path, key, r.LocalPath)})
+			blocked = append(blocked, plan.Blocked{Target: paths[path], Reason: fmt.Sprintf("%s is a clone of %s, which gitstead tracks at %s", path, key, r.LocalPath)})
 			continue
 		}
 		d, ok := desired[key]
 		if ok && d.Path != path {
-			blocked = append(blocked, reconcile.Blocked{Target: paths[path], Reason: fmt.Sprintf("%s is a clone of %s, which belongs at %s", path, key, d.Path)})
+			blocked = append(blocked, plan.Blocked{Target: paths[path], Reason: fmt.Sprintf("%s is a clone of %s, which belongs at %s", path, key, d.Path)})
 			continue
 		}
 		desired[key] = reconcile.HandAdded(cfg, id, path, nil)
@@ -181,13 +182,13 @@ func trackReferenced(ctx context.Context, cfg *config.Config, st *state.State, d
 // declaration, kept as they are. A workspace whose declaration can't be resolved maps to nil, which
 // the plan leaves alone; a recorded workspace that was declared and no
 // longer is is absent, which the plan removes.
-func Desired(cfg *config.Config, st *state.State, decls []declaration, covers func(string) bool, grow map[string][]string) (map[string]*Spec, []reconcile.Blocked) {
+func Desired(cfg *config.Config, st *state.State, decls []declaration, covers func(string) bool, grow map[string][]string) (map[string]*Spec, []plan.Blocked) {
 	out := map[string]*Spec{}
-	var blocked []reconcile.Blocked
+	var blocked []plan.Blocked
 	for _, d := range decls {
 		spec, err := Resolve(cfg, st, d.Workspace, grow[d.Name])
 		if err != nil {
-			blocked = append(blocked, reconcile.Blocked{Target: d.Name, Reason: err.Error()})
+			blocked = append(blocked, plan.Blocked{Target: d.Name, Reason: err.Error()})
 			out[d.Name] = nil
 			continue
 		}
@@ -231,8 +232,8 @@ func Paths(specs map[string]*Spec, st *state.State) []string {
 // Plan compares what specs want of each workspace covers accepts with what
 // st records and seen found on disk; cacheDir says where a workspace's
 // agents' shared cache is, which removing it deletes.
-func (pl *Planner) Plan(specs map[string]*Spec, st *state.State, seen reconcile.Seen, covers func(string) bool, overwrite bool, cacheDir func(workspace string) string) *reconcile.Plan {
-	p := &reconcile.Plan{}
+func (pl *Planner) Plan(specs map[string]*Spec, st *state.State, seen reconcile.Seen, covers func(string) bool, overwrite bool, cacheDir func(workspace string) string) *plan.Plan {
+	p := &plan.Plan{}
 	names := map[string]bool{}
 	for name := range specs {
 		names[name] = true
@@ -254,10 +255,10 @@ func (pl *Planner) Plan(specs map[string]*Spec, st *state.State, seen reconcile.
 			for _, r := range ws.Replicas {
 				n += len(r.Copies)
 			}
-			d.add(reconcile.Action{Kind: KindRemoveWorkspace, Target: name, From: ws.Dir, Disruptive: true,
+			d.add(plan.Action{Kind: KindRemoveWorkspace, Target: name, From: ws.Dir, Disruptive: true,
 				Note: fmt.Sprintf("no longer declared; %d copies archived and removed", n), Run: pl.removeWorkspace(name, cacheDir(name))})
 		case ws == nil:
-			d.add(reconcile.Action{Kind: KindCreateWorkspace, Target: name, To: spec.Dir,
+			d.add(plan.Action{Kind: KindCreateWorkspace, Target: name, To: spec.Dir,
 				Note: fmt.Sprintf("%s, %d agent(s)", spec.Isolation, len(spec.Replicas)), Run: pl.createWorkspace(spec)})
 			for _, r := range spec.Replicas {
 				for _, c := range r.Copies {
@@ -274,18 +275,18 @@ func (pl *Planner) Plan(specs map[string]*Spec, st *state.State, seen reconcile.
 // draft is a workspace's part of a plan being made.
 type draft struct {
 	planner   *Planner
-	p         *reconcile.Plan
+	p         *plan.Plan
 	seen      reconcile.Seen
 	overwrite bool
 }
 
-func (d *draft) add(a reconcile.Action) {
+func (d *draft) add(a plan.Action) {
 	a.Serial = true
 	d.p.Actions = append(d.p.Actions, a)
 }
 
 func (d *draft) block(target, reason string) {
-	d.p.Blocked = append(d.p.Blocked, reconcile.Blocked{Target: target, Reason: reason})
+	d.p.Blocked = append(d.p.Blocked, plan.Blocked{Target: target, Reason: reason})
 }
 
 func (d *draft) workspace(spec *Spec, ws *state.WorkspaceState) {
@@ -295,7 +296,7 @@ func (d *draft) workspace(spec *Spec, ws *state.WorkspaceState) {
 	}
 	changed := settingsChanged(ws, spec)
 	if len(changed) > 0 {
-		a := reconcile.Action{Kind: KindWorkspace, Target: spec.Name, Note: strings.Join(changed, ", "), Run: updateWorkspace(spec)}
+		a := plan.Action{Kind: KindWorkspace, Target: spec.Name, Note: strings.Join(changed, ", "), Run: updateWorkspace(spec)}
 		if ws.Dir != spec.Dir {
 			a.From, a.To = ws.Dir, spec.Dir
 		}
@@ -348,11 +349,11 @@ func (d *draft) workspace(spec *Spec, ws *state.WorkspaceState) {
 			}
 			target := copyTarget(spec.Name, rr.Agent, rr.Path, rc.Path)
 			if !d.seen.At(rc.Path).Exists {
-				d.add(reconcile.Action{Kind: KindForgetCopy, Target: target, From: rc.Path,
+				d.add(plan.Action{Kind: KindForgetCopy, Target: target, From: rc.Path,
 					Note: "no longer wanted and gone from disk", Run: forgetCopy(spec.Name, rr.Agent, rc.Path)})
 				continue
 			}
-			d.add(reconcile.Action{Kind: KindRemoveCopy, Target: target, From: rc.Path, Disruptive: true,
+			d.add(plan.Action{Kind: KindRemoveCopy, Target: target, From: rc.Path, Disruptive: true,
 				Note: "no longer wanted; unique work and kept ignored files archived first", Run: d.planner.removeCopy(spec.Name, rr.Agent, rc.Path)})
 		}
 	}
@@ -363,7 +364,7 @@ func (d *draft) copy(spec *Spec, r Replica, c Copy, rec *state.CopyState) {
 	target := copyTarget(spec.Name, r.Agent, r.Path, c.Path)
 	here := d.seen.At(c.Path)
 	create := func(note, replaces string) {
-		d.add(reconcile.Action{Kind: KindCreateCopy, Target: target, To: c.Path, Note: note, Run: d.planner.createCopy(spec, r, c, replaces)})
+		d.add(plan.Action{Kind: KindCreateCopy, Target: target, To: c.Path, Note: note, Run: d.planner.createCopy(spec, r, c, replaces)})
 	}
 	if spec.Isolation != config.IsolationWorktree && !here.Exists && partial(d.seen.At(c.Source)) {
 		d.block(target, fmt.Sprintf("the repo's clone at %s is partial; only worktree copies can be made from it", c.Source))
@@ -373,7 +374,7 @@ func (d *draft) copy(spec *Spec, r Replica, c Copy, rec *state.CopyState) {
 	case rec == nil && !here.Exists:
 		create("", "")
 	case rec == nil && d.isCopy(spec, here, c, ""):
-		d.add(reconcile.Action{Kind: KindCreateCopy, Target: target, To: c.Path, Note: "already there; recording it", Run: recordCopy(spec, r, c)})
+		d.add(plan.Action{Kind: KindCreateCopy, Target: target, To: c.Path, Note: "already there; recording it", Run: recordCopy(spec, r, c)})
 	case rec == nil:
 		d.block(target, reconcile.Occupied(c.Path, here))
 	case rec.Path != c.Path:
@@ -382,14 +383,14 @@ func (d *draft) copy(spec *Spec, r Replica, c Copy, rec *state.CopyState) {
 		case within(rec.Path, c.Path) || within(c.Path, rec.Path):
 			d.block(target, fmt.Sprintf("its copy would move from %s into %s; remove the copy (gitstead ws rm) to make it again", rec.Path, c.Path))
 		case !old.Exists && d.isCopy(spec, here, c, rec.CopyID):
-			d.add(reconcile.Action{Kind: KindMoveCopy, Target: target, From: rec.Path, To: c.Path, Note: "already moved; recording it",
+			d.add(plan.Action{Kind: KindMoveCopy, Target: target, From: rec.Path, To: c.Path, Note: "already moved; recording it",
 				Run: recordCopyMove(spec.Name, r, rec.Path, c.Path)})
 		case here.Exists:
 			d.block(target, "cannot move from "+rec.Path+": "+reconcile.Occupied(c.Path, here))
 		case !old.Exists:
 			create("gone from disk; creating it again", rec.Path)
 		default:
-			d.add(reconcile.Action{Kind: KindMoveCopy, Target: target, From: rec.Path, To: c.Path, Disruptive: true,
+			d.add(plan.Action{Kind: KindMoveCopy, Target: target, From: rec.Path, To: c.Path, Disruptive: true,
 				Run: d.planner.moveCopy(spec, r, *rec, c)})
 		}
 	case !here.Exists && rec.Pending:
@@ -410,7 +411,7 @@ func (d *draft) existing(spec *Spec, r Replica, c Copy, rec *state.CopyState, he
 			d.block(target, fmt.Sprintf("%s isn't a copy of %s", c.Path, c.Repo))
 			return
 		}
-		d.add(reconcile.Action{Kind: KindCopy, Target: target, To: c.Repo, Note: "recording its repo",
+		d.add(plan.Action{Kind: KindCopy, Target: target, To: c.Repo, Note: "recording its repo",
 			Run: recordCopyRepo(spec.Name, r.Agent, c.Path, c.Repo)})
 	}
 	if spec.Isolation == config.IsolationWorktree {
@@ -419,11 +420,11 @@ func (d *draft) existing(spec *Spec, r Replica, c Copy, rec *state.CopyState, he
 	d.copyURL(spec.Name, r.Agent, target, rec, c, here)
 	src := here.Config["remote."+gitops.SourceRemote+".url"]
 	if c.Source != "" && src != "" && src != c.Source {
-		d.add(reconcile.Action{Kind: KindCopySource, Target: target, From: src, To: c.Source, Run: repointCopy(c.Path, src, c.Source)})
+		d.add(plan.Action{Kind: KindCopySource, Target: target, From: src, To: c.Source, Run: repointCopy(c.Path, src, c.Source)})
 	}
 	name, agent, path := spec.Name, r.Agent, c.Path
 	d.p.Actions = append(d.p.Actions, reconcile.PlanConfig(d.p, KindCopyConfig, target, c.Config, rec.ManagedConfig, here.Config, d.overwrite, true,
-		func(k, v string, unset, recordOnly bool) reconcile.RunFunc {
+		func(k, v string, unset, recordOnly bool) plan.RunFunc {
 			run := setCopyConfig(name, agent, path, k, v, unset, recordOnly)
 			return run
 		})...)
@@ -432,7 +433,7 @@ func (d *draft) existing(spec *Spec, r Replica, c Copy, rec *state.CopyState, he
 func (d *draft) copyURL(name, agent, target string, rec *state.CopyState, c Copy, here reconcile.Copy) {
 	want, recorded, have := c.URL, rec.URL, here.Origin
 	set := func(from, note string) {
-		d.add(reconcile.Action{Kind: KindCopyURL, Target: target, From: from, To: want, Note: note, Run: setCopyURL(name, agent, c.Path, want)})
+		d.add(plan.Action{Kind: KindCopyURL, Target: target, From: from, To: want, Note: note, Run: setCopyURL(name, agent, c.Path, want)})
 	}
 	switch {
 	case want == "" || have == want && recorded == want:
@@ -443,7 +444,7 @@ func (d *draft) copyURL(name, agent, target string, rec *state.CopyState, c Copy
 	case d.overwrite:
 		set(have, "changed by hand; restoring")
 	default:
-		d.p.Drift = append(d.p.Drift, reconcile.Drift{Target: target, What: "origin URL", Recorded: recorded, Found: reconcile.OrUnset(have), Wanted: want})
+		d.p.Drift = append(d.p.Drift, plan.Drift{Target: target, What: "origin URL", Recorded: recorded, Found: reconcile.OrUnset(have), Wanted: want})
 	}
 }
 

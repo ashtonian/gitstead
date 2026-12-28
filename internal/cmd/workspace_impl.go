@@ -18,7 +18,7 @@ import (
 	"github.com/ashtonian/gitstead/internal/gitops"
 	"github.com/ashtonian/gitstead/internal/human"
 	"github.com/ashtonian/gitstead/internal/pathutil"
-	"github.com/ashtonian/gitstead/internal/reconcile"
+	"github.com/ashtonian/gitstead/internal/plan"
 	"github.com/ashtonian/gitstead/internal/repourl"
 	"github.com/ashtonian/gitstead/internal/state"
 	"github.com/ashtonian/gitstead/internal/workspace"
@@ -204,16 +204,16 @@ func ensureWorkspaces(ctx context.Context, rt *Runtime, cfg *config.Config, st *
 		}
 	}
 	planner := rt.workspacePlanner(cfg, st)
-	plan := planner.Compute(ctx, cfg, scope)
-	if plan.Empty() {
+	planned := planner.Compute(ctx, cfg, scope)
+	if planned.Empty() {
 		if sayIfNothing && !rt.Quiet {
 			fmt.Fprintln(rt.Out, "Workspaces match config.")
 		}
 		return nil
 	}
-	results := planner.Apply(ctx, cfg, plan, scope, reconcile.Safe)
-	reportApplied(ctx, rt, plan, results, reconcile.Safe)
-	err := changesOutcome(results, plan)
+	results := planner.Apply(ctx, cfg, planned, scope, plan.Safe)
+	reportApplied(ctx, rt, planned, results, plan.Safe)
+	err := changesOutcome(results, planned)
 	return err
 }
 

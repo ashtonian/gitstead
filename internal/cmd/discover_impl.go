@@ -11,6 +11,7 @@ import (
 	"github.com/ashtonian/gitstead/internal/config"
 	"github.com/ashtonian/gitstead/internal/discovery"
 	"github.com/ashtonian/gitstead/internal/human"
+	"github.com/ashtonian/gitstead/internal/plan"
 	"github.com/ashtonian/gitstead/internal/reconcile"
 	"github.com/ashtonian/gitstead/internal/scheduler"
 	"github.com/ashtonian/gitstead/internal/state"
@@ -60,15 +61,15 @@ func (c *DiscoverCmd) Run(ctx context.Context, rt *Runtime) error {
 	// Bring repos in line before judging staleness, so a renamed repo is
 	// rekeyed rather than marked stale under its old name.
 	scope := discovery.StaleScopeOf(results, c.Rule, c.Tag)
-	plan := repoPlanner(cfg, st).Compute(ctx, cfg, st, reconcile.Scope{Discovered: discovered, Rules: scope})
+	planned := repoPlanner(cfg, st).Compute(ctx, cfg, st, reconcile.Scope{Discovered: discovered, Rules: scope})
 	var applyErr error
 	safe := 0
 	if c.Apply {
-		applyErr = changesOutcome(applyAuto(ctx, rt, cfg, st, plan, reconcile.Safe), plan)
+		applyErr = changesOutcome(applyAuto(ctx, rt, cfg, st, planned, plan.Safe), planned)
 		doc.Changes = &rt.changes
 	} else {
-		safe = printPlan(rt.Out, rt.home(), plan, "safe")
-		doc.Plan = plan
+		safe = printPlan(rt.Out, rt.home(), planned, "safe")
+		doc.Plan = planned
 	}
 
 	// Detect stale — but only on a fully successful run. If any rule failed,
@@ -112,7 +113,7 @@ func (c *DiscoverCmd) Run(ctx context.Context, rt *Runtime) error {
 
 	if !c.Apply {
 		others, err := unmanagedHere(rt, st, "")
-		printPreviewNext(rt.Out, cfg, st, others, plan, safe)
+		printPreviewNext(rt.Out, cfg, st, others, planned, safe)
 		if err != nil {
 			fmt.Fprintf(rt.Out, "(Looking for a background sync another tool installed: %v)\n", err)
 		}
@@ -127,7 +128,7 @@ func (c *DiscoverCmd) Run(ctx context.Context, rt *Runtime) error {
 // printPreviewNext says that a preview changed nothing, what would make its
 // changes, and whether anything will without being asked: a background sync
 // applies what reconcile.auto allows, gitstead's or one others installed.
-func printPreviewNext(out io.Writer, cfg *config.Config, st *state.State, others []scheduler.Definition, p *reconcile.Plan, safe int) {
+func printPreviewNext(out io.Writer, cfg *config.Config, st *state.State, others []scheduler.Definition, p *plan.Plan, safe int) {
 	if len(p.Actions) == 0 {
 		return
 	}
@@ -157,7 +158,7 @@ func printPreviewNext(out io.Writer, cfg *config.Config, st *state.State, others
 	for _, other := range others {
 		every = append(every, other.Job()+", another tool's")
 	}
-	auto := reconcile.AutoFilter(cfg.Reconcile.Auto)
+	auto := plan.AutoFilter(cfg.Reconcile.Auto)
 	bySync := 0
 	for _, a := range p.Actions {
 		if !a.Disruptive && !a.Serial && auto(a) {
@@ -171,13 +172,13 @@ func printPreviewNext(out io.Writer, cfg *config.Config, st *state.State, others
 // discoverJSON is what discover --json prints: what each rule found, the
 // plan, or with --apply what it changed, and what went stale.
 type discoverJSON struct {
-	Rules    []ruleJSON      `json:"rules"`
-	Repos    []string        `json:"repos"`
-	New      int             `json:"new"`
-	Existing int             `json:"existing"`
-	Plan     *reconcile.Plan `json:"plan,omitempty"`
-	Changes  *changesJSON    `json:"changes,omitempty"`
-	Stale    staleJSON       `json:"stale"`
+	Rules    []ruleJSON   `json:"rules"`
+	Repos    []string     `json:"repos"`
+	New      int          `json:"new"`
+	Existing int          `json:"existing"`
+	Plan     *plan.Plan   `json:"plan,omitempty"`
+	Changes  *changesJSON `json:"changes,omitempty"`
+	Stale    staleJSON    `json:"stale"`
 }
 
 type ruleJSON struct {

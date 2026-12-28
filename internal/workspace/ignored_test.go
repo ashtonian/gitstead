@@ -10,7 +10,7 @@ import (
 
 	"github.com/ashtonian/gitstead/internal/config"
 	"github.com/ashtonian/gitstead/internal/gitops"
-	"github.com/ashtonian/gitstead/internal/reconcile"
+	"github.com/ashtonian/gitstead/internal/plan"
 	"github.com/ashtonian/gitstead/internal/workspace"
 )
 
@@ -76,7 +76,7 @@ func TestApply_ReportsAnIgnoredFileItCannotCarry(t *testing.T) {
 	}
 	w.cfg.Workspaces = []config.Workspace{{Name: "app", Repos: []string{ignoringApp}, Agents: 1}}
 	w.tolerate = true
-	results := w.apply(w.plan(), reconcile.All)
+	results := w.apply(w.plan(), plan.All)
 	var said string
 	for _, r := range results {
 		if r.Err != nil {
@@ -169,7 +169,7 @@ func TestApply_RemovalKeepsIgnoredFilesAsConfigured(t *testing.T) {
 	writeFile(t, filepath.Join(path, ".env"), "MINE=1\n")
 	writeFile(t, filepath.Join(path, "debug.log"), "log\n")
 	w.cfg.Workspaces = nil
-	results := w.apply(w.plan(), reconcile.All)
+	results := w.apply(w.plan(), plan.All)
 	if len(results) != 1 || !strings.Contains(results[0].Info, "1 ignored file archived to") || !strings.Contains(results[0].Info, "deleted 2 ignored files") {
 		t.Fatalf("results = %+v, want what was deleted and what was kept", results)
 	}

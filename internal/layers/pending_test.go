@@ -77,7 +77,7 @@ var pending = map[string][]string{
 		"discovery.AnyFailed",
 		"discovery.RunDiscovery",
 		"discovery.StaleScopeOf",
-		"reconcile.AutoFilter",
+		"plan.AutoFilter",
 	},
 	"internal/cmd/doctor_impl.go": {
 		".ReleaseLock",
@@ -193,7 +193,7 @@ var pending = map[string][]string{
 	"internal/cmd/reconcile_impl.go": {
 		"discovery.RunDiscovery",
 		"discovery.StaleScopeOf",
-		"reconcile.AutoFilter",
+		"plan.AutoFilter",
 	},
 	"internal/cmd/remaining_impl.go": {
 		".Update",
@@ -262,7 +262,7 @@ var pending = map[string][]string{
 		"logfile.Rotate",
 		"logfile.Rotated",
 		"notify.Send",
-		"reconcile.AutoFilter",
+		"plan.AutoFilter",
 		"workspace.HookName",
 	},
 	"internal/cmd/synchealth.go": {
@@ -288,7 +288,7 @@ var pending = map[string][]string{
 		"agent.LeasePath",
 		"agent.Unclaim",
 		"pathutil.Below",
-		"reconcile.Safe",
+		"plan.Safe",
 		"workspace.FromState",
 		"workspace.OfAgent",
 		"workspace.Pick",

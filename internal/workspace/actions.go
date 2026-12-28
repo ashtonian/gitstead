@@ -12,6 +12,7 @@ import (
 	"github.com/ashtonian/gitstead/internal/ctxutil"
 	"github.com/ashtonian/gitstead/internal/gitops"
 	"github.com/ashtonian/gitstead/internal/pathutil"
+	"github.com/ashtonian/gitstead/internal/plan"
 	"github.com/ashtonian/gitstead/internal/reconcile"
 	"github.com/ashtonian/gitstead/internal/state"
 )
@@ -44,8 +45,8 @@ func currentSource(st *state.State, c Copy) string {
 	return c.Source
 }
 
-func (pl *Planner) createWorkspace(spec *Spec) reconcile.RunFunc {
-	run := func(context.Context) (reconcile.Outcome, error) {
+func (pl *Planner) createWorkspace(spec *Spec) plan.RunFunc {
+	run := func(context.Context) (plan.Outcome, error) {
 		created := pl.opts.Now()
 		ws := &state.WorkspaceState{
 			Name: spec.Name, Dir: spec.Dir, Isolation: spec.Isolation, BaseRef: spec.BaseRef,
@@ -54,7 +55,7 @@ func (pl *Planner) createWorkspace(spec *Spec) reconcile.RunFunc {
 		if spec.Folder != "" {
 			err := os.MkdirAll(spec.Folder, 0o755)
 			if err != nil {
-				return reconcile.Outcome{}, err
+				return plan.Outcome{}, err
 			}
 		}
 		switch {
@@ -82,13 +83,13 @@ func (pl *Planner) createWorkspace(spec *Spec) reconcile.RunFunc {
 			st.Workspaces[spec.Name] = ws
 			return nil
 		}
-		out := reconcile.Outcome{Record: record}
+		out := plan.Outcome{Record: record}
 		return out, nil
 	}
 	return run
 }
 
-func updateWorkspace(spec *Spec) reconcile.RunFunc {
+func updateWorkspace(spec *Spec) plan.RunFunc {
 	record := func(st *state.State) error {
 		ws, err := recorded(st, spec.Name)
 		if err != nil {
@@ -111,8 +112,8 @@ func updateWorkspace(spec *Spec) reconcile.RunFunc {
 		}
 		return nil
 	}
-	run := func(context.Context) (reconcile.Outcome, error) {
-		out := reconcile.Outcome{Record: record}
+	run := func(context.Context) (plan.Outcome, error) {
+		out := plan.Outcome{Record: record}
 		return out, nil
 	}
 	return run
@@ -121,11 +122,11 @@ func updateWorkspace(spec *Spec) reconcile.RunFunc {
 // createCopy makes copy c, outside the state lock, and records it; replaces
 // is the path of the record it replaces, when the copy was recorded
 // elsewhere.
-func (pl *Planner) createCopy(spec *Spec, r Replica, c Copy, replaces string) reconcile.RunFunc {
-	run := func(ctx context.Context) (reconcile.Outcome, error) {
+func (pl *Planner) createCopy(spec *Spec, r Replica, c Copy, replaces string) plan.RunFunc {
+	run := func(ctx context.Context) (plan.Outcome, error) {
 		_, err := recorded(pl.st, spec.Name)
 		if err != nil {
-			return reconcile.Outcome{}, err
+			return plan.Outcome{}, err
 		}
 		c.Source = currentSource(pl.st, c)
 		// Held until the copy is recorded: the repo is neither deleted nor
@@ -135,7 +136,7 @@ func (pl *Planner) createCopy(spec *Spec, r Replica, c Copy, replaces string) re
 		if gitops.HasGitDir(c.Source) {
 			release, err = gitops.LockRepo(ctx, c.Source, false, pl.opts.Timeouts.LockWait)
 			if err != nil {
-				return reconcile.Outcome{}, err
+				return plan.Outcome{}, err
 			}
 		}
 		cctx, cancel := ctxutil.WithTimeout(ctx, pl.opts.Timeouts.Clone)
@@ -149,12 +150,12 @@ func (pl *Planner) createCopy(spec *Spec, r Replica, c Copy, replaces string) re
 			partly, err = err, nil
 		}
 		if err != nil {
-			held := reconcile.Outcome{Release: release}
+			held := plan.Outcome{Release: release}
 			return held, err
 		}
 		cs, err := copyState(ctx, spec.Isolation, c)
 		record := recordCopyState(spec.Name, r, cs, replaces)
-		out := reconcile.Outcome{Record: record, Release: release}
+		out := plan.Outcome{Record: record, Release: release}
 		if err != nil || len(c.PostCreate) == 0 {
 			joined := errors.Join(partly, err)
 			return out, joined
@@ -188,11 +189,11 @@ func madeInPart(err error) bool {
 }
 
 // recordCopy records copy c, found already made.
-func recordCopy(spec *Spec, r Replica, c Copy) reconcile.RunFunc {
-	run := func(ctx context.Context) (reconcile.Outcome, error) {
+func recordCopy(spec *Spec, r Replica, c Copy) plan.RunFunc {
+	run := func(ctx context.Context) (plan.Outcome, error) {
 		cs, err := copyState(ctx, spec.Isolation, c)
 		record := recordCopyState(spec.Name, r, cs, "")
-		out := reconcile.Outcome{Record: record}
+		out := plan.Outcome{Record: record}
 		return out, err
 	}
 	return run
@@ -242,7 +243,7 @@ func recordCopyState(name string, r Replica, cs state.CopyState, replaces string
 	return record
 }
 
-func recordCopyRepo(name, agent, path, repo string) reconcile.RunFunc {
+func recordCopyRepo(name, agent, path, repo string) plan.RunFunc {
 	record := func(st *state.State) error {
 		c, err := recordedCopy(st, name, agent, path)
 		if err == nil {
@@ -250,8 +251,8 @@ func recordCopyRepo(name, agent, path, repo string) reconcile.RunFunc {
 		}
 		return err
 	}
-	run := func(context.Context) (reconcile.Outcome, error) {
-		out := reconcile.Outcome{Record: record}
+	run := func(context.Context) (plan.Outcome, error) {
+		out := plan.Outcome{Record: record}
 		return out, nil
 	}
 	return run
@@ -259,8 +260,8 @@ func recordCopyRepo(name, agent, path, repo string) reconcile.RunFunc {
 
 // moveCopy moves a copy as it is recorded, under the state lock, as a repo's
 // move is.
-func (pl *Planner) moveCopy(spec *Spec, r Replica, rec state.CopyState, c Copy) reconcile.RunFunc {
-	run := func(ctx context.Context) (reconcile.Outcome, error) {
+func (pl *Planner) moveCopy(spec *Spec, r Replica, rec state.CopyState, c Copy) plan.RunFunc {
+	run := func(ctx context.Context) (plan.Outcome, error) {
 		source := currentSource(pl.st, c)
 		from := Copy{Repo: rec.Repo, Path: rec.Path, Source: source}
 		record := func(st *state.State) error {
@@ -279,19 +280,19 @@ func (pl *Planner) moveCopy(spec *Spec, r Replica, rec state.CopyState, c Copy) 
 			pathutil.RemoveEmptyParents(rec.Path, pl.opts.KeepDirs)
 			return "", nil
 		}
-		out := reconcile.Outcome{Record: record, After: after}
+		out := plan.Outcome{Record: record, After: after}
 		return out, nil
 	}
 	return run
 }
 
-func recordCopyMove(name string, r Replica, from, to string) reconcile.RunFunc {
+func recordCopyMove(name string, r Replica, from, to string) plan.RunFunc {
 	record := func(st *state.State) error {
 		err := movedCopy(st, name, r, from, to)
 		return err
 	}
-	run := func(context.Context) (reconcile.Outcome, error) {
-		out := reconcile.Outcome{Record: record}
+	run := func(context.Context) (plan.Outcome, error) {
+		out := plan.Outcome{Record: record}
 		return out, nil
 	}
 	return run
@@ -308,7 +309,7 @@ func movedCopy(st *state.State, name string, r Replica, from, to string) error {
 	return nil
 }
 
-func setCopyURL(name, agent, path, url string) reconcile.RunFunc {
+func setCopyURL(name, agent, path, url string) plan.RunFunc {
 	record := func(st *state.State) error {
 		c, err := recordedCopy(st, name, agent, path)
 		if err == nil {
@@ -316,21 +317,21 @@ func setCopyURL(name, agent, path, url string) reconcile.RunFunc {
 		}
 		return err
 	}
-	run := func(ctx context.Context) (reconcile.Outcome, error) {
+	run := func(ctx context.Context) (plan.Outcome, error) {
 		have, err := gitops.Git(ctx, path, "remote", "get-url", "origin")
 		if err != nil || have != url {
 			err = gitops.SetOriginURL(ctx, path, url)
 			if err != nil {
-				return reconcile.Outcome{}, err
+				return plan.Outcome{}, err
 			}
 		}
-		out := reconcile.Outcome{Record: record}
+		out := plan.Outcome{Record: record}
 		return out, nil
 	}
 	return run
 }
 
-func setCopyConfig(name, agent, path, key, value string, unset, recordOnly bool) reconcile.RunFunc {
+func setCopyConfig(name, agent, path, key, value string, unset, recordOnly bool) plan.RunFunc {
 	record := func(st *state.State) error {
 		c, err := recordedCopy(st, name, agent, path)
 		if err == nil {
@@ -338,31 +339,31 @@ func setCopyConfig(name, agent, path, key, value string, unset, recordOnly bool)
 		}
 		return err
 	}
-	run := func(ctx context.Context) (reconcile.Outcome, error) {
+	run := func(ctx context.Context) (plan.Outcome, error) {
 		if !recordOnly {
 			err := reconcile.WriteConfig(ctx, path, key, value, unset)
 			if err != nil {
-				return reconcile.Outcome{}, err
+				return plan.Outcome{}, err
 			}
 		}
-		out := reconcile.Outcome{Record: record}
+		out := plan.Outcome{Record: record}
 		return out, nil
 	}
 	return run
 }
 
-func repointCopy(path, from, to string) reconcile.RunFunc {
-	run := func(ctx context.Context) (reconcile.Outcome, error) {
+func repointCopy(path, from, to string) plan.RunFunc {
+	run := func(ctx context.Context) (plan.Outcome, error) {
 		err := gitops.RepointSource(ctx, path, from, to)
-		return reconcile.Outcome{}, err
+		return plan.Outcome{}, err
 	}
 	return run
 }
 
-func forgetCopy(name, agent, path string) reconcile.RunFunc {
+func forgetCopy(name, agent, path string) plan.RunFunc {
 	record := dropCopy(name, agent, path)
-	run := func(context.Context) (reconcile.Outcome, error) {
-		out := reconcile.Outcome{Record: record}
+	run := func(context.Context) (plan.Outcome, error) {
+		out := plan.Outcome{Record: record}
 		return out, nil
 	}
 	return run
@@ -398,18 +399,18 @@ func DropCopies(ws *state.WorkspaceState, agent string, paths ...string) {
 
 // removeCopy retires a copy (see Retire), outside the state lock; on any
 // failure it stays on disk and in state.
-func (pl *Planner) removeCopy(name, agent, path string) reconcile.RunFunc {
-	run := func(ctx context.Context) (reconcile.Outcome, error) {
+func (pl *Planner) removeCopy(name, agent, path string) plan.RunFunc {
+	run := func(ctx context.Context) (plan.Outcome, error) {
 		ws, err := recorded(pl.st, name)
 		if err != nil {
-			return reconcile.Outcome{}, err
+			return plan.Outcome{}, err
 		}
 		spec := pl.recordedSpec(ws)
 		opts := pl.retireOptions()
 		paths := []string{path}
 		r := Retire(ctx, spec, ws, agent, paths, opts)
 		if len(r.Kept) > 0 {
-			return reconcile.Outcome{}, r.Kept[0].Err
+			return plan.Outcome{}, r.Kept[0].Err
 		}
 		retired := map[string]Retired{agent: r}
 		out := pl.retiredOutcome(name, retired)
@@ -420,11 +421,11 @@ func (pl *Planner) removeCopy(name, agent, path string) reconcile.RunFunc {
 
 // removeWorkspace retires every copy of workspace name and, once none is
 // left, forgets it and deletes the cache its agents shared at cacheDir.
-func (pl *Planner) removeWorkspace(name, cacheDir string) reconcile.RunFunc {
-	run := func(ctx context.Context) (reconcile.Outcome, error) {
+func (pl *Planner) removeWorkspace(name, cacheDir string) plan.RunFunc {
+	run := func(ctx context.Context) (plan.Outcome, error) {
 		ws, err := recorded(pl.st, name)
 		if err != nil {
-			return reconcile.Outcome{}, err
+			return plan.Outcome{}, err
 		}
 		spec := pl.recordedSpec(ws)
 		opts := pl.retireOptions()
@@ -487,7 +488,7 @@ func (pl *Planner) retireOptions() RetireOptions {
 
 // retiredOutcome records retirements: the copies dropped, their tombstones
 // and archives; then tidies the directories and leases they left.
-func (pl *Planner) retiredOutcome(name string, retired map[string]Retired) reconcile.Outcome {
+func (pl *Planner) retiredOutcome(name string, retired map[string]Retired) plan.Outcome {
 	var infos []string
 	for _, r := range retired {
 		for _, a := range r.Archives {
@@ -527,7 +528,7 @@ func (pl *Planner) retiredOutcome(name string, retired map[string]Retired) recon
 		return "", nil
 	}
 	info := strings.Join(infos, "; ")
-	out := reconcile.Outcome{Info: info, Record: record, After: after}
+	out := plan.Outcome{Info: info, Record: record, After: after}
 	return out
 }
 

@@ -18,6 +18,7 @@ import (
 	"github.com/ashtonian/gitstead/internal/config"
 	"github.com/ashtonian/gitstead/internal/gitops"
 	"github.com/ashtonian/gitstead/internal/launch"
+	"github.com/ashtonian/gitstead/internal/plan"
 	"github.com/ashtonian/gitstead/internal/reconcile"
 	"github.com/ashtonian/gitstead/internal/shellutil"
 	"github.com/ashtonian/gitstead/internal/state"
@@ -89,7 +90,7 @@ func (c *FleetOpenCmd) Run(ctx context.Context, rt *Runtime) error {
 	}
 	var openings []opening
 	for _, part := range parts {
-		plan, err := c.plan(ctx, rt, cfg, st, f, part)
+		planned, err := c.plan(ctx, rt, cfg, st, f, part)
 		if err != nil {
 			return err
 		}
@@ -97,7 +98,7 @@ func (c *FleetOpenCmd) Run(ctx context.Context, rt *Runtime) error {
 		if err != nil {
 			return err
 		}
-		openings = append(openings, opening{group: part.Name, plan: plan, launcher: l})
+		openings = append(openings, opening{group: part.Name, plan: planned, launcher: l})
 	}
 	if c.Print {
 		err = printOpenings(rt, openings)
@@ -112,8 +113,8 @@ func (c *FleetOpenCmd) Run(ctx context.Context, rt *Runtime) error {
 func (c *FleetOpenCmd) plan(ctx context.Context, rt *Runtime, cfg *config.Config, st *state.State, f *config.Fleet, part config.FleetGroup) (launch.Plan, error) {
 	agent := cmp.Or(c.Agent, part.Agent)
 	if f.Host == "" {
-		plan, err := fleetPlan(ctx, rt, cfg, st, f.PlanName(part), part.Workspaces, agent, c.Cmd, c.Fresh)
-		return plan, err
+		planned, err := fleetPlan(ctx, rt, cfg, st, f.PlanName(part), part.Workspaces, agent, c.Cmd, c.Fresh)
+		return planned, err
 	}
 	// The flags that shape the plan, for the host's gitstead.
 	var args []string
@@ -129,8 +130,8 @@ func (c *FleetOpenCmd) plan(ctx context.Context, rt *Runtime, cfg *config.Config
 	if c.Fresh {
 		args = append(args, "--fresh")
 	}
-	plan, err := launch.RemotePlan(ctx, f.Host, f.RemoteCommand, f.Name, args...)
-	return plan, err
+	planned, err := launch.RemotePlan(ctx, f.Host, f.RemoteCommand, f.Name, args...)
+	return planned, err
 }
 
 // open opens each part. A tmux launcher attaching takes over this terminal,
@@ -248,13 +249,13 @@ func ensureFleet(ctx context.Context, rt *Runtime, cfg *config.Config, st *state
 		return named
 	}}
 	planner := rt.workspacePlanner(cfg, st)
-	plan := planner.Compute(ctx, cfg, scope)
-	if plan.Empty() {
+	planned := planner.Compute(ctx, cfg, scope)
+	if planned.Empty() {
 		return nil
 	}
-	results := planner.Apply(ctx, cfg, plan, scope, reconcile.Safe)
-	reportApplied(ctx, rt, plan, results, reconcile.Safe)
-	err := changesOutcome(results, plan)
+	results := planner.Apply(ctx, cfg, planned, scope, plan.Safe)
+	reportApplied(ctx, rt, planned, results, plan.Safe)
+	err := changesOutcome(results, planned)
 	return err
 }
 
@@ -279,10 +280,10 @@ func fleetPlan(ctx context.Context, rt *Runtime, cfg *config.Config, st *state.S
 	if err != nil {
 		return launch.Plan{}, err
 	}
-	plan, err := launch.Build(cfg, st, launch.Request{
+	planned, err := launch.Build(cfg, st, launch.Request{
 		Fleet: fleet, Workspaces: names, Agent: agent, Command: command, Fresh: fresh, Self: self,
 	})
-	return plan, err
+	return planned, err
 }
 
 // checkSigning makes a test signature for each account with signing.mode
@@ -364,9 +365,9 @@ func projectsInUse(st *state.State, fleet string) map[string]bool {
 
 // openPlan opens plan with launcher l and records what it left. A tmux
 // launcher that attaches replaces this process, so nothing after it runs.
-func openPlan(ctx context.Context, rt *Runtime, cfg *config.Config, st *state.State, plan launch.Plan, l launch.Launcher, flags launchFlags) (openedJSON, error) {
-	opened := openedJSON{Fleet: plan.Fleet, Launcher: l.Name(), Agents: plan.Agents()}
-	if plan.Agents() == 0 {
+func openPlan(ctx context.Context, rt *Runtime, cfg *config.Config, st *state.State, planned launch.Plan, l launch.Launcher, flags launchFlags) (openedJSON, error) {
+	opened := openedJSON{Fleet: planned.Fleet, Launcher: l.Name(), Agents: planned.Agents()}
+	if planned.Agents() == 0 {
 		err := errors.New("nothing to open: the workspaces have no agents")
 		return opened, err
 	}
@@ -376,39 +377,39 @@ func openPlan(ctx context.Context, rt *Runtime, cfg *config.Config, st *state.St
 		// Under --json stdout isn't a terminal to attach.
 		l.NoAttach = flags.NoAttach || rt.JSON
 	case *launch.Muxy:
-		fs := st.Fleets[plan.Fleet]
+		fs := st.Fleets[planned.Fleet]
 		if fs != nil {
 			l.Recorded = fs.MuxyProjects
 		}
-		l.InUse = projectsInUse(st, plan.Fleet)
+		l.InUse = projectsInUse(st, planned.Fleet)
 		muxy = l
 	}
 	// A tmux attach replaces this process, so record before opening.
 	record := func() error {
 		err := st.Update(ctx, cfg.LockTimeout, func(st *state.State) error {
-			fs := &state.FleetState{Name: plan.Fleet, Launcher: l.Name(), Opened: rt.Now()}
-			old := st.Fleets[plan.Fleet]
+			fs := &state.FleetState{Name: planned.Fleet, Launcher: l.Name(), Opened: rt.Now()}
+			old := st.Fleets[planned.Fleet]
 			switch {
 			case muxy != nil:
 				fs.MuxyProjects = muxy.Projects
 			case old != nil:
 				fs.MuxyProjects = old.MuxyProjects
 			}
-			st.Fleets[plan.Fleet] = fs
+			st.Fleets[planned.Fleet] = fs
 			return nil
 		})
 		return err
 	}
-	rt.journal(ctx).Record(ctx, "fleet_open", plan.Fleet, l.Name())
+	rt.journal(ctx).Record(ctx, "fleet_open", planned.Fleet, l.Name())
 	if muxy == nil {
 		err := record()
 		if err != nil {
 			return opened, err
 		}
-		err = l.Open(ctx, plan)
+		err = l.Open(ctx, planned)
 		return opened, err
 	}
-	err := l.Open(ctx, plan)
+	err := l.Open(ctx, planned)
 	if err != nil {
 		if len(muxy.Projects) > 0 {
 			_ = record()
@@ -420,19 +421,19 @@ func openPlan(ctx context.Context, rt *Runtime, cfg *config.Config, st *state.St
 }
 
 // printLaunch prints what the launcher would do.
-func printLaunch(out io.Writer, l launch.Launcher, plan launch.Plan) error {
+func printLaunch(out io.Writer, l launch.Launcher, planned launch.Plan) error {
 	p, ok := l.(interface {
 		Print(launch.Plan) (string, error)
 	})
 	if ok {
-		steps, err := p.Print(plan)
+		steps, err := p.Print(planned)
 		if err != nil {
 			return err
 		}
 		fmt.Fprint(out, steps)
 		return nil
 	}
-	err := printIndentedJSON(out, plan)
+	err := printIndentedJSON(out, planned)
 	return err
 }
 
@@ -476,15 +477,15 @@ func (c *FleetPlanCmd) Run(ctx context.Context, rt *Runtime) error {
 	}
 	fmt.Fprintln(tw, "WORKSPACE\tAGENT\tSTATE\tPROFILE\tDIR")
 	for _, part := range parts {
-		plan, err := fleetPlan(ctx, rt, cfg, st, f.PlanName(part), part.Workspaces, cmp.Or(c.Agent, part.Agent), c.Cmd, c.Fresh)
+		planned, err := fleetPlan(ctx, rt, cfg, st, f.PlanName(part), part.Workspaces, cmp.Or(c.Agent, part.Agent), c.Cmd, c.Fresh)
 		if err != nil {
 			return err
 		}
 		if rt.JSON {
-			err = rt.Emit(plan)
+			err = rt.Emit(planned)
 			return err
 		}
-		for _, ws := range plan.Workspaces {
+		for _, ws := range planned.Workspaces {
 			for _, a := range ws.Agents {
 				if grouped {
 					fmt.Fprintf(tw, "%s\t", part.Name)
