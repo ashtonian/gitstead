@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/ashtonian/gitstead/internal/config"
+	"github.com/ashtonian/gitstead/internal/human"
 	"github.com/ashtonian/gitstead/internal/pathtemplate"
 	"github.com/ashtonian/gitstead/internal/repourl"
 	"github.com/ashtonian/gitstead/internal/scheduler"
@@ -266,7 +267,7 @@ func (w Workspaces) validate() error {
 func Defaults(det Detected, existing *config.Config, home string) Answers {
 	a := Answers{
 		BaseDir: "~/repos", Layout: "host/owner/name",
-		Backups: true, Schedule: true, ScheduleInterval: scheduler.FormatInterval(DefaultScheduleInterval), Linger: true,
+		Backups: true, Schedule: true, ScheduleInterval: human.Interval(DefaultScheduleInterval), Linger: true,
 		ReconcileAuto: "safe", Cleanup: "mark_stale",
 	}
 	if existing != nil {
@@ -283,7 +284,7 @@ func Defaults(det Detected, existing *config.Config, home string) Answers {
 		a.Schedule = det.Schedule != nil
 	}
 	if det.Schedule != nil {
-		a.ScheduleInterval = scheduler.FormatInterval(det.Schedule.Interval)
+		a.ScheduleInterval = human.Interval(det.Schedule.Interval)
 	}
 	if det.OtherSchedule != "" {
 		a.Schedule = false

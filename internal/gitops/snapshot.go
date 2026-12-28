@@ -11,6 +11,8 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+
+	"github.com/ashtonian/gitstead/internal/human"
 )
 
 // snapshotIdent authors snapshot commits. A fixed identity keeps snapshots
@@ -194,10 +196,10 @@ func untrackedSnapshotTree(ctx context.Context, repoPath string, listEnv []strin
 			skipped = append(skipped, SkippedFile{Path: path, Reason: "not a regular file or symlink"})
 			continue
 		case limits.MaxFileBytes > 0 && size > limits.MaxFileBytes:
-			skipped = append(skipped, SkippedFile{Path: path, Reason: fmt.Sprintf("%s is over the %s file limit", FormatBytes(size), FormatBytes(limits.MaxFileBytes))})
+			skipped = append(skipped, SkippedFile{Path: path, Reason: fmt.Sprintf("%s is over the %s file limit", human.Bytes(size), human.Bytes(limits.MaxFileBytes))})
 			continue
 		case limits.MaxTotalBytes > 0 && total+size > limits.MaxTotalBytes:
-			skipped = append(skipped, SkippedFile{Path: path, Reason: fmt.Sprintf("untracked files are over the %s total limit", FormatBytes(limits.MaxTotalBytes))})
+			skipped = append(skipped, SkippedFile{Path: path, Reason: fmt.Sprintf("untracked files are over the %s total limit", human.Bytes(limits.MaxTotalBytes))})
 			continue
 		default:
 			// One unreadable file must not fail the backup of everything else.
@@ -386,19 +388,4 @@ func checkReadable(path string) error {
 	}
 	err = f.Close()
 	return err
-}
-
-// FormatBytes is n bytes as people read a size: 3.2 GiB, 12.5 MiB, 900 bytes.
-func FormatBytes(n int64) string {
-	const mib, gib = 1 << 20, 1 << 30
-	switch {
-	case n >= gib:
-		size := fmt.Sprintf("%.1f GiB", float64(n)/gib)
-		return size
-	case n >= mib:
-		size := fmt.Sprintf("%.1f MiB", float64(n)/mib)
-		return size
-	}
-	size := fmt.Sprintf("%d bytes", n)
-	return size
 }

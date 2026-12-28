@@ -61,6 +61,7 @@ var stateMethods = []string{"ReleaseLock", "Reload", "RunLock", "Save", "Update"
 // call any of them.
 var purePackages = map[string]string{
 	"internal/ctxutil":      "derives contexts and words their errors",
+	"internal/human":        "writes values as people read them",
 	"internal/pathtemplate": "resolves a template to a string",
 	"internal/repourl":      "parses and prints remote URLs",
 	"internal/shellutil":    "quotes strings",

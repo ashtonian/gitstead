@@ -9,6 +9,7 @@ import (
 	"slices"
 
 	"github.com/ashtonian/gitstead/internal/hook"
+	"github.com/ashtonian/gitstead/internal/human"
 	"github.com/ashtonian/gitstead/internal/reconcile"
 	"github.com/ashtonian/gitstead/internal/workspace"
 )
@@ -54,7 +55,7 @@ func (c *HooksPostCloneCmd) Run(ctx context.Context, rt *Runtime) error {
 			continue
 		}
 		if !onDisk(repo.LocalPath) {
-			fmt.Fprintf(rt.Err, "%s: not cloned at %s; skipped\n", key, tildify(repo.LocalPath))
+			fmt.Fprintf(rt.Err, "%s: not cloned at %s; skipped\n", key, rt.tildify(repo.LocalPath))
 			continue
 		}
 		ran++
@@ -85,7 +86,7 @@ type hookRunJSON struct {
 }
 
 func hookResult(target, path string, err error) hookRunJSON {
-	r := hookRunJSON{Target: target, Path: path, OK: err == nil, Error: errString(err)}
+	r := hookRunJSON{Target: target, Path: path, OK: err == nil, Error: human.ErrText(err)}
 	var hookErr *hook.Error
 	if errors.As(err, &hookErr) {
 		r.Command, r.Log = hookErr.Command, hookErr.Log
@@ -126,7 +127,7 @@ func (c *HooksPostCreateCmd) Run(ctx context.Context, rt *Runtime) error {
 		}
 		label := l.Label(spec)
 		if !onDisk(l.Path) {
-			fmt.Fprintf(rt.Err, "%s: no copy at %s; skipped\n", label, tildify(l.Path))
+			fmt.Fprintf(rt.Err, "%s: no copy at %s; skipped\n", label, rt.tildify(l.Path))
 			continue
 		}
 		ran++

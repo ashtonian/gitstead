@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"github.com/ashtonian/gitstead/internal/config"
+	"github.com/ashtonian/gitstead/internal/human"
 	"github.com/ashtonian/gitstead/internal/scheduler"
 	"github.com/ashtonian/gitstead/internal/state"
 )
@@ -62,7 +63,7 @@ func (c *InstallAgentCmd) Run(ctx context.Context, rt *Runtime) error {
 		err = rt.finish(scheduleList(st), listSchedules(rt.Out, st))
 		return err
 	case c.Uninstall:
-		doc, err := c.uninstall(ctx, rt.Out, cfg, st, host)
+		doc, err := c.uninstall(ctx, rt.Out, rt.home(), cfg, st, host)
 		err = rt.finish(doc, err)
 		return err
 	}
@@ -114,7 +115,7 @@ func (c *InstallAgentCmd) install(ctx context.Context, rt *Runtime, cfg *config.
 		return doc, err
 	}
 	if len(others) > 0 && !c.Force {
-		err = &unmanagedError{defs: others, force: "replaces"}
+		err = &unmanagedError{defs: others, where: definitionsWhere(others, rt.home()), force: "replaces"}
 		return doc, err
 	}
 	for _, other := range others {
@@ -255,7 +256,7 @@ func (c *InstallAgentCmd) afterInstall(s scheduler.Schedule, host scheduler.Host
 	return nil
 }
 
-func (c *InstallAgentCmd) uninstall(ctx context.Context, out io.Writer, cfg *config.Config, st *state.State, host scheduler.Host) (scheduleJSON, error) {
+func (c *InstallAgentCmd) uninstall(ctx context.Context, out io.Writer, home string, cfg *config.Config, st *state.State, host scheduler.Host) (scheduleJSON, error) {
 	s := scheduler.Schedule{Name: c.Name, Kind: scheduler.Kind(c.Kind), Daemon: c.Daemon}
 	rec := st.Schedules[c.Name]
 	if rec != nil {
@@ -276,7 +277,7 @@ func (c *InstallAgentCmd) uninstall(ctx context.Context, out io.Writer, cfg *con
 		})
 		if len(others) > 0 {
 			doc := scheduleJSON{Name: s.Name, Kind: string(s.Kind), Actions: []string{}}
-			err = &unmanagedError{defs: others, force: "removes"}
+			err = &unmanagedError{defs: others, where: definitionsWhere(others, home), force: "removes"}
 			return doc, err
 		}
 	}
@@ -324,11 +325,11 @@ func unmanagedHere(rt *Runtime, st *state.State, name string) ([]scheduler.Defin
 }
 
 // definitionsWhere is where the definitions are, for a message.
-func definitionsWhere(defs []scheduler.Definition) string {
+func definitionsWhere(defs []scheduler.Definition, home string) string {
 	var where []string
 	for _, d := range defs {
 		for _, w := range d.Where {
-			where = append(where, tildify(w))
+			where = append(where, human.Tildify(w, home))
 		}
 	}
 	joined := strings.Join(where, ", ")
@@ -339,12 +340,13 @@ func definitionsWhere(defs []scheduler.Definition) string {
 // installed one of the name, and manages it.
 type unmanagedError struct {
 	defs  []scheduler.Definition // one schedule's
+	where string                 // where they are, for the message
 	force string                 // what --force does to it
 }
 
 func (e *unmanagedError) Error() string {
 	note := fmt.Sprintf("background sync %s is installed by another tool (%s), which manages it: gitstead has no record of installing it, so it leaves it alone; --force %s it",
-		e.defs[0].Job(), definitionsWhere(e.defs), e.force)
+		e.defs[0].Job(), e.where, e.force)
 	return note
 }
 

@@ -310,7 +310,7 @@ func (c *ManifestSaveCmd) Run(ctx context.Context, rt *Runtime) error {
 	if err != nil {
 		return err
 	}
-	fmt.Fprintf(rt.Out, "Saved %d repos in %s\n", len(entries), tildify(cfg.Manifest))
+	fmt.Fprintf(rt.Out, "Saved %d repos in %s\n", len(entries), rt.tildify(cfg.Manifest))
 	doc.Saved = true
 	err = rt.finish(doc, nil)
 	return err

@@ -50,7 +50,7 @@ func (f targetFlags) resolve(ctx context.Context, rt *Runtime) (jump.Target, err
 	}
 	var options []string
 	for _, m := range best {
-		option := fmt.Sprintf("%s  %s", m.Label, tildify(m.Path))
+		option := fmt.Sprintf("%s  %s", m.Label, rt.tildify(m.Path))
 		options = append(options, option)
 	}
 	chosen, err := pick(ctx, "Which one?", "", options)

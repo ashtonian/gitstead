@@ -9,6 +9,7 @@ import (
 
 	"github.com/ashtonian/gitstead/internal/forge"
 	"github.com/ashtonian/gitstead/internal/gitops"
+	"github.com/ashtonian/gitstead/internal/human"
 	"github.com/ashtonian/gitstead/internal/state"
 	"github.com/ashtonian/gitstead/internal/workspace"
 )
@@ -153,7 +154,7 @@ func (c *WSLandCmd) land(ctx context.Context, errOut io.Writer, hosts *forges, s
 	}
 	if len(commits) > 0 {
 		err = fmt.Errorf("%s (%s) lacks %d %s of the branch: %s; 'gitstead ws publish %s %s --pr' publishes them", url, r.State,
-			len(commits), plural(len(commits), "commit", "commits"), firstOf(commits), spec.Name, l.Agent)
+			len(commits), human.Plural(len(commits), "commit", "commits"), firstOf(commits), spec.Name, l.Agent)
 		return "", &r.RequestStatus, err
 	}
 	if r.State == state.RequestMerged {
@@ -194,7 +195,7 @@ func unpublished(ctx context.Context, spec *workspace.Spec, l workspace.Located)
 	}
 	if len(commits) > 0 {
 		err = fmt.Errorf("has %d %s and no request: %s; 'gitstead ws publish %s %s --pr' opens one",
-			len(commits), plural(len(commits), "commit", "commits"), firstOf(commits), spec.Name, l.Agent)
+			len(commits), human.Plural(len(commits), "commit", "commits"), firstOf(commits), spec.Name, l.Agent)
 	}
 	return err
 }

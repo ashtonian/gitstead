@@ -9,6 +9,7 @@ import (
 	"golang.org/x/sync/errgroup"
 
 	"github.com/ashtonian/gitstead/internal/gitops"
+	"github.com/ashtonian/gitstead/internal/human"
 	"github.com/ashtonian/gitstead/internal/state"
 	"github.com/ashtonian/gitstead/internal/workspace"
 )
@@ -92,15 +93,15 @@ func (c *MaintainCmd) Run(ctx context.Context, rt *Runtime) error {
 			rt.journal(ctx).Record(ctx, "maintain", o.job.repoKey, fmt.Sprintf("path=%s temp_packs=%d bytes=%d", o.job.path, len(o.upkeep.Removed), o.upkeep.Bytes))
 		}
 		if !rt.Quiet {
-			fmt.Fprintf(rt.Out, "  %s: %s %d temporary packs, %s\n", o.job.label, verb, len(o.upkeep.Removed), gitops.FormatBytes(o.upkeep.Bytes))
+			fmt.Fprintf(rt.Out, "  %s: %s %d temporary packs, %s\n", o.job.label, verb, len(o.upkeep.Removed), human.Bytes(o.upkeep.Bytes))
 		}
 	}
 	if !rt.Quiet {
 		if c.DryRun {
-			fmt.Fprintf(rt.Out, "Would remove %s of temporary packs from %d copies.\n", gitops.FormatBytes(bytes), len(jobs))
+			fmt.Fprintf(rt.Out, "Would remove %s of temporary packs from %d copies.\n", human.Bytes(bytes), len(jobs))
 		} else {
 			fmt.Fprintf(rt.Out, "Upkeep: %d copies, %s of temporary packs removed, %d maintained, %d skipped (busy), %d failed.\n",
-				len(jobs), gitops.FormatBytes(bytes), maintained, skipped, failed)
+				len(jobs), human.Bytes(bytes), maintained, skipped, failed)
 		}
 	}
 	err = rt.finish(copiesJSON(outcomes), outcome(failed, len(jobs), "copies failed upkeep"))

@@ -11,6 +11,7 @@ import (
 
 	"github.com/ashtonian/gitstead/internal/config"
 	"github.com/ashtonian/gitstead/internal/gitops"
+	"github.com/ashtonian/gitstead/internal/human"
 	"github.com/ashtonian/gitstead/internal/reconcile"
 	"github.com/ashtonian/gitstead/internal/state"
 	"github.com/ashtonian/gitstead/internal/workspace"
@@ -64,7 +65,7 @@ func printIgnored(ctx context.Context, out io.Writer, spec *workspace.Spec, copi
 
 func printIgnoredNames(out io.Writer, found gitops.IgnoredFiles) {
 	for _, e := range found.Entries {
-		size := gitops.FormatBytes(e.Bytes)
+		size := human.Bytes(e.Bytes)
 		if strings.HasSuffix(e.Path, "/") {
 			files := "files"
 			if e.Files == 1 {

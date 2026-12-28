@@ -2,6 +2,7 @@ package cmd
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -92,7 +93,7 @@ func (c *FleetOpenCmd) Run(ctx context.Context, rt *Runtime) error {
 		if err != nil {
 			return err
 		}
-		l, err := launch.New(orDefault(c.Launcher, part.Launcher), cfg.Launchers, launch.ProcessEnv(rt.In, rt.Out, rt.Err, rt.confirm))
+		l, err := launch.New(cmp.Or(c.Launcher, part.Launcher), cfg.Launchers, launch.ProcessEnv(rt.In, rt.Out, rt.Err, rt.confirm))
 		if err != nil {
 			return err
 		}
@@ -109,7 +110,7 @@ func (c *FleetOpenCmd) Run(ctx context.Context, rt *Runtime) error {
 // plan is the launch plan of part of fleet f: made here, or by gitstead on
 // the fleet's host.
 func (c *FleetOpenCmd) plan(ctx context.Context, rt *Runtime, cfg *config.Config, st *state.State, f *config.Fleet, part config.FleetGroup) (launch.Plan, error) {
-	agent := orDefault(c.Agent, part.Agent)
+	agent := cmp.Or(c.Agent, part.Agent)
 	if f.Host == "" {
 		plan, err := fleetPlan(ctx, rt, cfg, st, f.PlanName(part), part.Workspaces, agent, c.Cmd, c.Fresh)
 		return plan, err
@@ -474,7 +475,7 @@ func (c *FleetPlanCmd) Run(ctx context.Context, rt *Runtime) error {
 	}
 	fmt.Fprintln(tw, "WORKSPACE\tAGENT\tSTATE\tPROFILE\tDIR")
 	for _, part := range parts {
-		plan, err := fleetPlan(ctx, rt, cfg, st, f.PlanName(part), part.Workspaces, orDefault(c.Agent, part.Agent), c.Cmd, c.Fresh)
+		plan, err := fleetPlan(ctx, rt, cfg, st, f.PlanName(part), part.Workspaces, cmp.Or(c.Agent, part.Agent), c.Cmd, c.Fresh)
 		if err != nil {
 			return err
 		}
@@ -487,7 +488,7 @@ func (c *FleetPlanCmd) Run(ctx context.Context, rt *Runtime) error {
 				if grouped {
 					fmt.Fprintf(tw, "%s\t", part.Name)
 				}
-				fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\n", ws.Name, a.Name, a.State, dashIfEmpty(a.Profile), tildify(a.Dir))
+				fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\n", ws.Name, a.Name, a.State, cmp.Or(a.Profile, "-"), rt.tildify(a.Dir))
 			}
 		}
 	}
@@ -538,7 +539,7 @@ func (c *FleetListCmd) Run(ctx context.Context, rt *Runtime) error {
 			}
 			launchers = strings.Join(each, ",")
 		}
-		fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\t%s\n", l.Name, strings.Join(l.Workspaces, ","), launchers, dashIfEmpty(l.Host), running, opened)
+		fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\t%s\n", l.Name, strings.Join(l.Workspaces, ","), launchers, cmp.Or(l.Host, "-"), running, opened)
 	}
 	err = tw.Flush()
 	return err
@@ -574,7 +575,7 @@ type fleetGroupJSON struct {
 func listFleet(cfg *config.Config, st *state.State, f *config.Fleet) fleetListJSON {
 	l := fleetListJSON{Name: f.Name, Workspaces: f.AllWorkspaces(), Host: f.Host}
 	for _, part := range f.Parts() {
-		launcher := orDefault(part.Launcher, cfg.Launchers.Default)
+		launcher := cmp.Or(part.Launcher, cfg.Launchers.Default)
 		fs := st.Fleets[f.PlanName(part)]
 		if fs != nil && fs.Opened.After(l.Opened) {
 			l.Opened, l.OpenedWith = fs.Opened, fs.Launcher

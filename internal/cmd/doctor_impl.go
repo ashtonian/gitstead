@@ -2,6 +2,7 @@ package cmd
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -16,9 +17,9 @@ import (
 	"strings"
 	"time"
 
-	"github.com/ashtonian/gitstead/internal/activity"
 	"github.com/ashtonian/gitstead/internal/config"
 	"github.com/ashtonian/gitstead/internal/gitops"
+	"github.com/ashtonian/gitstead/internal/human"
 	"github.com/ashtonian/gitstead/internal/launch"
 	"github.com/ashtonian/gitstead/internal/scheduler"
 	"github.com/ashtonian/gitstead/internal/setup"
@@ -42,6 +43,7 @@ const stuckLockAfter = 5 * time.Second
 // doctorReport prints each check as it is made and keeps them for --json.
 type doctorReport struct {
 	out          io.Writer // where each check is printed as it is made
+	home         string    // the home directory, shortened in paths shown
 	warns, fails int
 	checks       []doctorCheck
 }
@@ -97,7 +99,7 @@ func checkGit(ctx context.Context, d *doctorReport) {
 }
 
 func (c *DoctorCmd) Run(ctx context.Context, rt *Runtime) error {
-	d := &doctorReport{out: rt.Out}
+	d := &doctorReport{out: rt.Out, home: rt.home()}
 	s, err := open(ctx, rt)
 	if s.cfg == nil {
 		d.fail(fmt.Sprintf("config: %v", err))
@@ -157,7 +159,7 @@ func (c *DoctorCmd) Run(ctx context.Context, rt *Runtime) error {
 	for _, a := range cfg.Accounts {
 		identity := "inherits your global git identity"
 		if a.Git.Name != "" || a.Git.Email != "" {
-			identity = fmt.Sprintf("commits as %s <%s>", orInherited(a.Git.Name), orInherited(a.Git.Email))
+			identity = fmt.Sprintf("commits as %s <%s>", cmp.Or(a.Git.Name, "(inherited)"), cmp.Or(a.Git.Email, "(inherited)"))
 		}
 		msg := fmt.Sprintf("account %q: %s; covers %d tracked repo(s)", a.Name, identity, covered[a.Name])
 		if covered[a.Name] == 0 && len(st.Repos) > 0 {
@@ -272,7 +274,7 @@ func checkArchives(cfg *config.Config, st *state.State, d *doctorReport) {
 	if retention > 0 {
 		kept = fmt.Sprintf("kept %s (backup.archive_retention)", retention)
 	}
-	msg := fmt.Sprintf("%d archives in %s, %s, %s", len(all), cfg.Backup.ArchiveDir, gitops.FormatBytes(size), kept)
+	msg := fmt.Sprintf("%d archives in %s, %s, %s", len(all), cfg.Backup.ArchiveDir, human.Bytes(size), kept)
 	if !oldest.IsZero() {
 		msg += "; oldest made " + oldest.Local().Format(time.DateOnly)
 	}
@@ -340,13 +342,8 @@ func checkMirrors(cfg *config.Config, st *state.State, d *doctorReport) {
 	}
 	slices.Sort(failing)
 	for _, key := range failing {
-		d.warn(fmt.Sprintf("mirror of %s failing: %s", key, firstLineOf(st.Repos[key].LastMirrorError)))
+		d.warn(fmt.Sprintf("mirror of %s failing: %s", key, human.FirstLine(st.Repos[key].LastMirrorError)))
 	}
-}
-
-func firstLineOf(s string) string {
-	line, _, _ := strings.Cut(strings.TrimSpace(s), "\n")
-	return line
 }
 
 // dirWritable reports whether a directory accepts new files.
@@ -359,13 +356,6 @@ func dirWritable(dir string) bool {
 	f.Close()
 	os.Remove(name)
 	return true
-}
-
-func orInherited(v string) string {
-	if v == "" {
-		return "(inherited)"
-	}
-	return v
 }
 
 // checkSchedules checks each installed schedule is in place and that its
@@ -381,7 +371,7 @@ func checkSchedules(ctx context.Context, st *state.State, host scheduler.Host, d
 	}
 	for _, other := range others {
 		d.info(fmt.Sprintf("background sync %s is installed by another tool (%s); doctor does not check its environment",
-			other.Job(), definitionsWhere([]scheduler.Definition{other})))
+			other.Job(), definitionsWhere([]scheduler.Definition{other}, d.home)))
 	}
 	if len(st.Schedules) == 0 {
 		if len(others) == 0 {
@@ -444,7 +434,7 @@ func checkLastSync(cfg *config.Config, st *state.State, scheduled bool, now time
 		}
 		return
 	}
-	last := fmt.Sprintf("last sync %s (%s)", activity.Ago(now.Sub(st.LastSync)), st.LastSync.Local().Format("2006-01-02 15:04"))
+	last := fmt.Sprintf("last sync %s (%s)", human.Ago(now.Sub(st.LastSync)), st.LastSync.Local().Format("2006-01-02 15:04"))
 	limit := syncStoppedAfter(cfg, st)
 	if !syncStopped(st, scheduled, limit, now) {
 		d.ok(last)
@@ -452,7 +442,7 @@ func checkLastSync(cfg *config.Config, st *state.State, scheduled bool, now time
 	}
 	logs := scheduleLogs(st)
 	for i, path := range logs {
-		logs[i] = tildify(path)
+		logs[i] = human.Tildify(path, d.home)
 	}
 	d.fail(fmt.Sprintf("%s, though a background sync is installed: it has stopped, or fails before it reaches gitstead, so nothing is fetched or backed up. `gitstead sync` shows whether a sync works from here; its schedule's output is in %s",
 		last, strings.Join(logs, ", ")))

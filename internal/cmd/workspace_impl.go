@@ -1,6 +1,7 @@
 package cmd
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -15,6 +16,7 @@ import (
 
 	"github.com/ashtonian/gitstead/internal/config"
 	"github.com/ashtonian/gitstead/internal/gitops"
+	"github.com/ashtonian/gitstead/internal/human"
 	"github.com/ashtonian/gitstead/internal/reconcile"
 	"github.com/ashtonian/gitstead/internal/repourl"
 	"github.com/ashtonian/gitstead/internal/state"
@@ -396,7 +398,7 @@ func (c *WSListCmd) Run(ctx context.Context, rt *Runtime) error {
 		if r.Running+r.Claimed > 0 {
 			inUse = fmt.Sprintf("%d running, %d claimed", r.Running, r.Claimed)
 		}
-		fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\t%s\t%s\n", r.Name, r.Isolation, agentsOfMax, inUse, copies, r.Status, tildify(r.Dir))
+		fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\t%s\t%s\n", r.Name, r.Isolation, agentsOfMax, inUse, copies, r.Status, rt.tildify(r.Dir))
 	}
 	err = tw.Flush()
 	return err
@@ -519,7 +521,7 @@ func (c *WSRemoveCmd) Run(ctx context.Context, rt *Runtime) error {
 		res := workspace.Retire(ctx, spec, ws, r.Agent, paths, opts)
 		retired[r.Agent] = res
 		kept += len(res.Kept)
-		reportRetired(rt.Out, rt.Err, spec, res, rt.Quiet)
+		reportRetired(rt.Out, rt.Err, rt.home(), spec, res, rt.Quiet)
 		doc.add(spec, res)
 	}
 	err = recordRetired(ctx, cfg, st, c.Name, retired, kept == 0)
@@ -546,7 +548,7 @@ func (c *WSRemoveCmd) Run(ctx context.Context, rt *Runtime) error {
 
 // reportRetired prints what a retirement removed, the ignored files that went
 // with it, and what it kept.
-func reportRetired(out, errOut io.Writer, spec *workspace.Spec, r workspace.Retired, quiet bool) {
+func reportRetired(out, errOut io.Writer, home string, spec *workspace.Spec, r workspace.Retired, quiet bool) {
 	archived := map[string]state.ArchiveEntry{}
 	for _, a := range r.Archives {
 		archived[a.Source] = a
@@ -557,7 +559,7 @@ func reportRetired(out, errOut io.Writer, spec *workspace.Spec, r workspace.Reti
 		}
 		archive, saved := archived[l.Path]
 		if saved {
-			fmt.Fprintf(out, "  %s: removed, %s archived to %s\n", l.Label(spec), orDefault(archive.Work, "unique work"), tildify(archive.Path))
+			fmt.Fprintf(out, "  %s: removed, %s archived to %s\n", l.Label(spec), cmp.Or(archive.Work, "unique work"), human.Tildify(archive.Path, home))
 		} else {
 			fmt.Fprintf(out, "  %s: removed\n", l.Label(spec))
 		}

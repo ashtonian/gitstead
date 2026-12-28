@@ -1,6 +1,7 @@
 package cmd
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -51,7 +52,7 @@ func (c *WSClaimCmd) Run(ctx context.Context, rt *Runtime) error {
 		if err != nil {
 			return err
 		}
-		c.At, c.Label = orDefault(c.At, in.Cwd), orDefault(c.Label, in.Name)
+		c.At, c.Label = cmp.Or(c.At, in.Cwd), cmp.Or(c.Label, in.Name)
 	}
 	cfg, err := rt.LoadConfig(ctx)
 	if err != nil {
@@ -244,7 +245,7 @@ func (c *WSReleaseCmd) Run(ctx context.Context, rt *Runtime) error {
 		if err != nil {
 			return err
 		}
-		c.Target = orDefault(c.Target, in.WorktreePath)
+		c.Target = cmp.Or(c.Target, in.WorktreePath)
 	}
 	cfg, err := rt.LoadConfig(ctx)
 	if err != nil {
@@ -468,7 +469,7 @@ func reportLanded(rt *Runtime, name, agent string, archives []state.ArchiveEntry
 		return
 	}
 	for _, a := range archives {
-		fmt.Fprintf(rt.Err, "gitstead: %s/%s: what its last agent left, merged since or ignored by git, archived to %s (%s)\n", name, agent, tildify(a.Path), a.Work)
+		fmt.Fprintf(rt.Err, "gitstead: %s/%s: what its last agent left, merged since or ignored by git, archived to %s (%s)\n", name, agent, rt.tildify(a.Path), a.Work)
 	}
 }
 

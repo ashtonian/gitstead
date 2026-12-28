@@ -1,6 +1,7 @@
 package cmd
 
 import (
+	"cmp"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -41,7 +42,7 @@ type accountJSON struct {
 func describeAccount(cfg *config.Config, a *config.Account) accountJSON {
 	described := accountJSON{
 		Name: a.Name, Hosts: a.Hosts, Owners: a.Owners, SSHKey: a.SSHKey, Email: a.Git.Email,
-		Signing: dashIfEmpty(a.Signing.Mode), Folders: reconcile.AccountFolders(cfg, a), Config: reconcile.AccountGitConfig(a),
+		Signing: cmp.Or(a.Signing.Mode, "-"), Folders: reconcile.AccountFolders(cfg, a), Config: reconcile.AccountGitConfig(a),
 	}
 	return described
 }
@@ -75,9 +76,9 @@ func (c *AccountsListCmd) Run(ctx context.Context, rt *Runtime) error {
 		}
 		folders := make([]string, len(a.Folders))
 		for i, f := range a.Folders {
-			folders[i] = tildify(f)
+			folders[i] = rt.tildify(f)
 		}
-		fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\t%s\n", a.Name, covers, dashIfEmpty(a.Email), dashIfEmpty(tildify(a.SSHKey)), a.Signing, dashIfEmpty(strings.Join(folders, ", ")))
+		fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\t%s\n", a.Name, covers, cmp.Or(a.Email, "-"), cmp.Or(rt.tildify(a.SSHKey), "-"), a.Signing, cmp.Or(strings.Join(folders, ", "), "-"))
 	}
 	err = tw.Flush()
 	return err
@@ -158,7 +159,7 @@ func (c *AccountsGitconfigCmd) Run(ctx context.Context, rt *Runtime) error {
 	}
 	for _, f := range slices.Sorted(maps.Keys(claims)) {
 		if len(claims[f]) > 1 {
-			fmt.Fprintf(rt.Err, "warning: %s is left out: accounts %s all put repos there\n", tildify(f), strings.Join(claims[f], ", "))
+			fmt.Fprintf(rt.Err, "warning: %s is left out: accounts %s all put repos there\n", rt.tildify(f), strings.Join(claims[f], ", "))
 		}
 	}
 
@@ -208,7 +209,7 @@ func (c *AccountsGitconfigCmd) Run(ctx context.Context, rt *Runtime) error {
 		return err
 	}
 	doc.Written = true
-	fmt.Fprintf(rt.Out, "Wrote %s and %d account file(s) in %s\n", tildify(doc.File), len(includes), tildify(dir))
+	fmt.Fprintf(rt.Out, "Wrote %s and %d account file(s) in %s\n", rt.tildify(doc.File), len(includes), rt.tildify(dir))
 	if c.Install {
 		home, err := os.UserHomeDir()
 		if err != nil {

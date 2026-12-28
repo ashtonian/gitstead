@@ -9,6 +9,7 @@ import (
 	"io"
 
 	"github.com/ashtonian/gitstead/internal/gitops"
+	"github.com/ashtonian/gitstead/internal/human"
 	"github.com/ashtonian/gitstead/internal/reconcile"
 	"github.com/ashtonian/gitstead/internal/state"
 	"github.com/ashtonian/gitstead/internal/workspace"
@@ -116,11 +117,11 @@ func copiesJSON(outcomes []copyOutcome) []copyJSON {
 	for _, o := range outcomes {
 		c := copyJSON{
 			Repo: o.job.repoKey, Workspace: o.job.workspace, Agent: o.job.agent, Path: o.job.path,
-			OK: len(o.failed()) == 0, BackupError: errString(o.backupErr),
-			Fetched: o.fetched, FetchError: errString(o.fetchErr), OffsiteError: errString(o.offsiteErr),
-			Updated: o.updated, UpdateSkipped: o.updateSkipped, UpdateError: errString(o.updateErr),
+			OK: len(o.failed()) == 0, BackupError: human.ErrText(o.backupErr),
+			Fetched: o.fetched, FetchError: human.ErrText(o.fetchErr), OffsiteError: human.ErrText(o.offsiteErr),
+			Updated: o.updated, UpdateSkipped: o.updateSkipped, UpdateError: human.ErrText(o.updateErr),
 			TempPacks: o.upkeep.Removed, TempPackBytes: o.upkeep.Bytes, Maintained: o.upkeep.Maintained,
-			MaintainSkipped: o.upkeepSkipped, MaintainError: errString(o.upkeepErr),
+			MaintainSkipped: o.upkeepSkipped, MaintainError: human.ErrText(o.upkeepErr),
 		}
 		if o.backup != nil {
 			c.Backup, c.BackupID = o.backup.Outcome.String(), o.backup.ID
@@ -162,7 +163,7 @@ type mirrorJSON struct {
 func mirrorsJSON(outcomes []mirrorOutcome) []mirrorJSON {
 	out := make([]mirrorJSON, 0, len(outcomes))
 	for _, o := range outcomes {
-		out = append(out, mirrorJSON{Repo: o.job.key, Path: o.job.path, OK: o.err == nil, Created: o.created, Error: errString(o.err)})
+		out = append(out, mirrorJSON{Repo: o.job.key, Path: o.job.path, OK: o.err == nil, Created: o.created, Error: human.ErrText(o.err)})
 	}
 	return out
 }
@@ -302,15 +303,6 @@ func errNeedsYes(what string) error {
 type targetError struct {
 	Target string `json:"target"`
 	Error  string `json:"error"`
-}
-
-// errString is err's message, "" for none.
-func errString(err error) string {
-	if err == nil {
-		return ""
-	}
-	message := err.Error()
-	return message
 }
 
 // errorJSON is the document --json prints for a command that failed before

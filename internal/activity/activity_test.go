@@ -16,15 +16,6 @@ func TestParseMuxyActivity(t *testing.T) {
 	}
 }
 
-func TestAgo(t *testing.T) {
-	for d, want := range map[time.Duration]string{12 * time.Second: "12s ago", 4 * time.Minute: "4m ago", 3 * time.Hour: "3h ago", 72 * time.Hour: "3d ago"} {
-		got := Ago(d)
-		if got != want {
-			t.Errorf("Ago(%s) = %s", d, got)
-		}
-	}
-}
-
 // An agent alone in its tmux window gets the window's last output time; one
 // sharing a window gets the time its screen was last seen to change.
 func TestTracker(t *testing.T) {

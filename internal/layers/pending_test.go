@@ -29,7 +29,6 @@ var pending = map[string][]string{
 		".Update",
 		"gitops.ArchiveSize",
 		"gitops.DeleteArchive",
-		"gitops.FormatBytes",
 		"gitops.ReadArchive",
 		"gitops.RestoreArchive",
 		"os.Remove",
@@ -65,9 +64,6 @@ var pending = map[string][]string{
 		"reconcile.Repos",
 		"reconcile.TemplatePath",
 	},
-	"internal/cmd/commands.go": {
-		"activity.Ago",
-	},
 	"internal/cmd/copies.go": {
 		"gitops.AbandonedLock",
 		"gitops.Backup",
@@ -83,14 +79,11 @@ var pending = map[string][]string{
 		"discovery.StaleScopeOf",
 		"reconcile.AutoFilter",
 		"reconcile.Compute",
-		"scheduler.FormatInterval",
 	},
 	"internal/cmd/doctor_impl.go": {
 		".ReleaseLock",
 		".RunLock",
-		"activity.Ago",
 		"gitops.ArchiveSize",
-		"gitops.FormatBytes",
 		"gitops.Git",
 		"gitops.HasGitDir",
 		"gitops.ParseRemoteURL",
@@ -137,7 +130,6 @@ var pending = map[string][]string{
 		"workspace.PostCreateHook",
 	},
 	"internal/cmd/ignored.go": {
-		"gitops.FormatBytes",
 		"gitops.HasGitDir",
 		"gitops.InspectIgnored",
 		"gitops.ScanConcurrency",
@@ -160,7 +152,6 @@ var pending = map[string][]string{
 		"os/exec",
 	},
 	"internal/cmd/maintain_impl.go": {
-		"gitops.FormatBytes",
 		"gitops.HasGitDir",
 		"workspace.LabelOf",
 	},
@@ -260,7 +251,6 @@ var pending = map[string][]string{
 		"os.WriteFile",
 		"os/exec",
 		"scheduler.DefaultKind",
-		"scheduler.FormatInterval",
 	},
 	"internal/cmd/status_live_impl.go": {
 		"gitops.GetStatus",
@@ -275,7 +265,6 @@ var pending = map[string][]string{
 		"discovery.AnyFailed",
 		"discovery.RunDiscovery",
 		"discovery.StaleScopeOf",
-		"gitops.FormatBytes",
 		"logfile.Rotate",
 		"logfile.Rotated",
 		"notify.Send",
@@ -284,7 +273,6 @@ var pending = map[string][]string{
 		"workspace.HookName",
 	},
 	"internal/cmd/synchealth.go": {
-		"activity.Ago",
 		"config.DefaultScheduleLogPath",
 		"workspace.LabelOf",
 	},
@@ -293,7 +281,6 @@ var pending = map[string][]string{
 	},
 	"internal/cmd/workspace_agent_impl.go": {
 		".Update",
-		"activity.Ago",
 		"activity.NewTracker",
 		"context.Background",
 		"notify.Send",
@@ -324,9 +311,6 @@ var pending = map[string][]string{
 		".Reload",
 		"workspace.FromState",
 		"workspace.TakeHeld",
-	},
-	"internal/cmd/workspace_idle.go": {
-		"activity.Ago",
 	},
 	"internal/cmd/workspace_impl.go": {
 		".Update",
@@ -402,9 +386,7 @@ var pending = map[string][]string{
 	"internal/cmd/workspace_reclaim_impl.go": {
 		".Reload",
 		".Update",
-		"activity.Ago",
 		"notify.Send",
-		"scheduler.FormatInterval",
 		"workspace.FromState",
 		"workspace.Occupied",
 		"workspace.Reclaimable",

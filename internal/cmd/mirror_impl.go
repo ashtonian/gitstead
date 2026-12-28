@@ -59,7 +59,7 @@ func (c *MirrorCmd) Run(ctx context.Context, rt *Runtime) error {
 			failed++
 			fmt.Fprintf(rt.Err, "  x %s: %v\n", o.job.key, o.err)
 		case !rt.Quiet && o.created:
-			fmt.Fprintf(rt.Out, "  + %s: mirrored at %s\n", o.job.key, tildify(o.job.path))
+			fmt.Fprintf(rt.Out, "  + %s: mirrored at %s\n", o.job.key, rt.tildify(o.job.path))
 		case !rt.Quiet:
 			fmt.Fprintf(rt.Out, "  ~ %s: updated\n", o.job.key)
 		}

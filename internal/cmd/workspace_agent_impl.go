@@ -1,6 +1,7 @@
 package cmd
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -16,6 +17,7 @@ import (
 	"github.com/ashtonian/gitstead/internal/activity"
 	agents "github.com/ashtonian/gitstead/internal/agent"
 	"github.com/ashtonian/gitstead/internal/config"
+	"github.com/ashtonian/gitstead/internal/human"
 	"github.com/ashtonian/gitstead/internal/notify"
 	"github.com/ashtonian/gitstead/internal/pathutil"
 	"github.com/ashtonian/gitstead/internal/shellutil"
@@ -117,8 +119,8 @@ type WSWaitingCmd struct {
 }
 
 func (c *WSWaitingCmd) Run(ctx context.Context, rt *Runtime) error {
-	ws := orDefault(c.Workspace, rt.Getenv("GITSTEAD_WORKSPACE"))
-	agent := orDefault(c.Agent, rt.Getenv("GITSTEAD_AGENT"))
+	ws := cmp.Or(c.Workspace, rt.Getenv("GITSTEAD_WORKSPACE"))
+	agent := cmp.Or(c.Agent, rt.Getenv("GITSTEAD_AGENT"))
 	doc := map[string]any{"workspace": ws, "agent": agent, "recorded": false}
 	if ws != "" && agent != "" { // else not an agent gitstead runs
 		noteErr := c.note(ctx, rt, ws, agent)
@@ -158,7 +160,7 @@ func (c *WSWaitingCmd) note(ctx context.Context, rt *Runtime, ws, agent string) 
 		}
 		what = waitingMessage(payload)
 	}
-	what = orDefault(what, "waiting for you")
+	what = cmp.Or(what, "waiting for you")
 	err = noteWaiting(ctx, cfg, st, ws, agent, pid, what, false)
 	return err
 }
@@ -314,7 +316,7 @@ func watchPane(ctx context.Context, cfg *config.Config, statePath, ws, agent str
 		return
 	}
 	waiting := func(quiet time.Duration) {
-		ago := activity.Ago(quiet)
+		ago := human.Ago(quiet)
 		what := "its pane has been quiet for " + strings.TrimSuffix(ago, " ago")
 		_ = noteWaiting(ctx, cfg, st, ws, agent, h.PID, what, true)
 	}

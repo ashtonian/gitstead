@@ -10,6 +10,7 @@ import (
 
 	"github.com/ashtonian/gitstead/internal/config"
 	"github.com/ashtonian/gitstead/internal/discovery"
+	"github.com/ashtonian/gitstead/internal/human"
 	"github.com/ashtonian/gitstead/internal/reconcile"
 	"github.com/ashtonian/gitstead/internal/scheduler"
 	"github.com/ashtonian/gitstead/internal/state"
@@ -41,7 +42,7 @@ func (c *DiscoverCmd) Run(ctx context.Context, rt *Runtime) error {
 	}
 	doc := discoverJSON{Repos: slices.Sorted(maps.Keys(discovered)), New: len(discovered) - existing, Existing: existing}
 	for _, r := range results {
-		doc.Rules = append(doc.Rules, ruleJSON{Rule: r.Rule, Provider: r.Provider, Found: r.Total, Error: errString(r.Err), Warnings: r.Warnings, Incomplete: r.Incomplete})
+		doc.Rules = append(doc.Rules, ruleJSON{Rule: r.Rule, Provider: r.Provider, Found: r.Total, Error: human.ErrText(r.Err), Warnings: r.Warnings, Incomplete: r.Incomplete})
 		if r.Err != nil {
 			fmt.Fprintf(rt.Out, "  [%s] %s: ERROR: %v\n", r.Provider, r.Rule, r.Err)
 			continue
@@ -66,7 +67,7 @@ func (c *DiscoverCmd) Run(ctx context.Context, rt *Runtime) error {
 		applyErr = changesOutcome(applyAuto(ctx, rt, cfg, st, plan, reconcile.Safe), plan)
 		doc.Changes = &rt.changes
 	} else {
-		safe = printPlan(rt.Out, plan, "safe")
+		safe = printPlan(rt.Out, rt.home(), plan, "safe")
 		doc.Plan = plan
 	}
 
@@ -138,7 +139,7 @@ func printPreviewNext(out io.Writer, cfg *config.Config, st *state.State, others
 	}
 	fmt.Fprintln(out, "\nThis was a preview: nothing was cloned or changed.")
 	if clones > 0 {
-		fmt.Fprintf(out, "%d %s would be cloned.\n", clones, plural(clones, "repo", "repos"))
+		fmt.Fprintf(out, "%d %s would be cloned.\n", clones, human.Plural(clones, "repo", "repos"))
 	}
 	fmt.Fprintf(out, "  gitstead discover --apply   makes %d of the %d changes: all but moving or deleting directories\n", safe, len(p.Actions))
 	fmt.Fprintln(out, "  gitstead apply              makes them all, asking before moves and deletions")
@@ -151,7 +152,7 @@ func printPreviewNext(out io.Writer, cfg *config.Config, st *state.State, others
 	}
 	var every []string
 	for _, name := range slices.Sorted(maps.Keys(st.Schedules)) {
-		every = append(every, fmt.Sprintf("%s every %s", name, scheduler.FormatInterval(st.Schedules[name].Interval)))
+		every = append(every, fmt.Sprintf("%s every %s", name, human.Interval(st.Schedules[name].Interval)))
 	}
 	for _, other := range others {
 		every = append(every, other.Job()+", another tool's")

@@ -5,14 +5,12 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"os"
-	"path/filepath"
 	"strings"
 
 	"github.com/ashtonian/gitstead/internal/config"
 	"github.com/ashtonian/gitstead/internal/discovery"
+	"github.com/ashtonian/gitstead/internal/human"
 	"github.com/ashtonian/gitstead/internal/reconcile"
-	"github.com/ashtonian/gitstead/internal/repourl"
 	"github.com/ashtonian/gitstead/internal/state"
 	"github.com/ashtonian/gitstead/internal/workspace"
 )
@@ -44,7 +42,7 @@ func (c *PlanCmd) Run(ctx context.Context, rt *Runtime) error {
 		err = rt.Emit(plan)
 		return err
 	}
-	automatic := printPlan(rt.Out, plan, cfg.Reconcile.Auto)
+	automatic := printPlan(rt.Out, rt.home(), plan, cfg.Reconcile.Auto)
 	if len(plan.Actions) > 0 {
 		fmt.Fprintf(rt.Out, "\nsync applies %d of %d on its own (reconcile.auto: %s); `gitstead apply` makes them all.\n", automatic, len(plan.Actions), cfg.Reconcile.Auto)
 	}
@@ -67,7 +65,7 @@ func (c *ApplyCmd) Run(ctx context.Context, rt *Runtime) error {
 	if err != nil {
 		return err
 	}
-	printPlan(rt.Out, plan, "all")
+	printPlan(rt.Out, rt.home(), plan, "all")
 	if len(plan.Actions) == 0 {
 		rt.noteChanges(ctx, plan, nil)
 		err = rt.finishChanges(blockedErr(plan))
@@ -79,7 +77,7 @@ func (c *ApplyCmd) Run(ctx context.Context, rt *Runtime) error {
 			err = fmt.Errorf("%d changes move or remove directories; --json needs --yes to make them", n)
 			return err
 		}
-		question := fmt.Sprintf("Move or remove the %d %s marked > and - above?", n, plural(n, "directory", "directories"))
+		question := fmt.Sprintf("Move or remove the %d %s marked > and - above?", n, human.Plural(n, "directory", "directories"))
 		if !rt.confirm(question) {
 			fmt.Fprintln(rt.Out, "Cancelled; nothing changed.")
 			return nil
@@ -87,7 +85,7 @@ func (c *ApplyCmd) Run(ctx context.Context, rt *Runtime) error {
 	}
 	results := workspace.Apply(ctx, cfg, reconcileEnv(cfg, st), plan, scope, reconcile.All)
 	rt.noteChanges(ctx, plan, results)
-	printResults(rt.Out, rt.Err, results, resultsSummary)
+	printResults(rt.Out, rt.Err, rt.home(), results, resultsSummary)
 	err = rt.finishChanges(changesOutcome(results, plan))
 	return err
 }
@@ -145,11 +143,11 @@ func applyAuto(ctx context.Context, rt *Runtime, cfg *config.Config, st *state.S
 func reportApplied(ctx context.Context, rt *Runtime, plan *reconcile.Plan, results []reconcile.Result, include func(reconcile.Action) bool) {
 	rt.noteChanges(ctx, plan, results)
 	if rt.Quiet {
-		printResults(rt.Out, rt.Err, results, resultsQuiet)
+		printResults(rt.Out, rt.Err, rt.home(), results, resultsQuiet)
 		return
 	}
-	printResults(rt.Out, rt.Err, results, resultsEach)
-	printPending(rt.Out, plan, include)
+	printResults(rt.Out, rt.Err, rt.home(), results, resultsEach)
+	printPending(rt.Out, rt.home(), plan, include)
 }
 
 // changesOutcome is the outcome of applying a plan: each failed or blocked
@@ -198,7 +196,7 @@ func (rt *Runtime) confirm(question string) bool {
 // printPlan lists the plan, marking what sync won't apply on its own under
 // reconcile.auto (pass "all" when the caller applies everything), and
 // returns how many of its actions sync applies on its own.
-func printPlan(out io.Writer, p *reconcile.Plan, auto string) (automatic int) {
+func printPlan(out io.Writer, home string, p *reconcile.Plan, auto string) (automatic int) {
 	if p.Empty() {
 		fmt.Fprintln(out, "Nothing to change: disk and state match config.")
 		return 0
@@ -207,7 +205,7 @@ func printPlan(out io.Writer, p *reconcile.Plan, auto string) (automatic int) {
 	if len(p.Actions) > 0 {
 		fmt.Fprintln(out, "Changes:")
 		for _, a := range p.Actions {
-			line := describeAction(a)
+			line := describeAction(a, home)
 			switch {
 			case auto == "all":
 			case a.Disruptive:
@@ -222,13 +220,13 @@ func printPlan(out io.Writer, p *reconcile.Plan, auto string) (automatic int) {
 			fmt.Fprintln(out, line)
 		}
 	}
-	printDriftAndBlocked(out, p)
+	printDriftAndBlocked(out, home, p)
 	return automatic
 }
 
 // printPending lists what a run left for `gitstead apply`, and any drift or
 // blocked changes.
-func printPending(out io.Writer, p *reconcile.Plan, applied func(reconcile.Action) bool) {
+func printPending(out io.Writer, home string, p *reconcile.Plan, applied func(reconcile.Action) bool) {
 	var pending []reconcile.Action
 	for _, a := range p.Actions {
 		if !applied(a) {
@@ -238,23 +236,23 @@ func printPending(out io.Writer, p *reconcile.Plan, applied func(reconcile.Actio
 	if len(pending) > 0 {
 		fmt.Fprintln(out, "Waiting for `gitstead apply`:")
 		for _, a := range pending {
-			fmt.Fprintln(out, describeAction(a))
+			fmt.Fprintln(out, describeAction(a, home))
 		}
 	}
-	printDriftAndBlocked(out, p)
+	printDriftAndBlocked(out, home, p)
 }
 
-func printDriftAndBlocked(out io.Writer, p *reconcile.Plan) {
+func printDriftAndBlocked(out io.Writer, home string, p *reconcile.Plan) {
 	if len(p.Drift) > 0 {
 		fmt.Fprintln(out, "Changed by hand, left alone (reconcile.drift: overwrite restores them):")
 		for _, d := range p.Drift {
-			fmt.Fprintf(out, "  ! %s %s: gitstead set %s, now %s; config wants %s\n", d.Target, d.What, tildify(d.Recorded), tildify(d.Found), tildify(d.Wanted))
+			fmt.Fprintf(out, "  ! %s %s: gitstead set %s, now %s; config wants %s\n", d.Target, d.What, human.Tildify(d.Recorded, home), human.Tildify(d.Found, home), human.Tildify(d.Wanted, home))
 		}
 	}
 	if len(p.Blocked) > 0 {
 		fmt.Fprintln(out, "Not changed:")
 		for _, b := range p.Blocked {
-			fmt.Fprintf(out, "  x %s: %s\n", b.Target, tildify(b.Reason))
+			fmt.Fprintf(out, "  x %s: %s\n", b.Target, human.Tildify(b.Reason, home))
 		}
 	}
 }
@@ -269,21 +267,21 @@ const (
 )
 
 // printResults prints how applied actions went.
-func printResults(out, errOut io.Writer, results []reconcile.Result, style resultStyle) {
+func printResults(out, errOut io.Writer, home string, results []reconcile.Result, style resultStyle) {
 	done := 0
 	for _, r := range results {
-		line := describeAction(r.Action)
+		line := describeAction(r.Action, home)
 		switch {
 		case errors.Is(r.Err, reconcile.ErrSkipped):
 			if style != resultsQuiet {
 				fmt.Fprintln(out, line+"   skipped")
 			}
 		case r.Err != nil:
-			fmt.Fprintln(errOut, line+"   FAILED: "+tildify(r.Err.Error()))
+			fmt.Fprintln(errOut, line+"   FAILED: "+human.Tildify(r.Err.Error(), home))
 		case r.Info != "":
 			done++
 			if style != resultsQuiet {
-				fmt.Fprintln(out, line+"   "+tildify(r.Info))
+				fmt.Fprintln(out, line+"   "+human.Tildify(r.Info, home))
 			}
 		default:
 			done++
@@ -293,15 +291,8 @@ func printResults(out, errOut io.Writer, results []reconcile.Result, style resul
 		}
 	}
 	if style == resultsSummary && len(results) > 0 {
-		fmt.Fprintf(out, "Applied %d of %d %s.\n", done, len(results), plural(len(results), "change", "changes"))
+		fmt.Fprintf(out, "Applied %d of %d %s.\n", done, len(results), human.Plural(len(results), "change", "changes"))
 	}
-}
-
-func plural(n int, one, many string) string {
-	if n == 1 {
-		return one
-	}
-	return many
 }
 
 func blockedErr(p *reconcile.Plan) error {
@@ -317,7 +308,7 @@ func logResults(ctx context.Context, rt *Runtime, results []reconcile.Result) {
 	}
 }
 
-func describeAction(a reconcile.Action) string {
+func describeAction(a reconcile.Action, home string) string {
 	symbol := "~"
 	switch a.Kind {
 	case reconcile.KindClone, reconcile.KindAdopt, workspace.KindCreateWorkspace, workspace.KindCreateCopy:
@@ -333,26 +324,14 @@ func describeAction(a reconcile.Action) string {
 	}
 	switch {
 	case a.From != "" && a.To != "":
-		line += ": " + tildify(a.From) + " -> " + tildify(a.To)
+		line += ": " + human.Tildify(a.From, home) + " -> " + human.Tildify(a.To, home)
 	case a.To != "":
-		line += ": " + tildify(a.To)
+		line += ": " + human.Tildify(a.To, home)
 	case a.From != "":
-		line += ": " + tildify(a.From)
+		line += ": " + human.Tildify(a.From, home)
 	}
 	if a.Note != "" {
 		line += " (" + a.Note + ")"
 	}
 	return line
-}
-
-// tildify prepares text for display: credentials in URLs hidden, paths under
-// the home directory shortened.
-func tildify(s string) string {
-	s = repourl.Redact(s)
-	home, err := os.UserHomeDir()
-	if err != nil || home == "" {
-		return s
-	}
-	short := strings.ReplaceAll(s, filepath.Clean(home)+string(filepath.Separator), "~"+string(filepath.Separator))
-	return short
 }

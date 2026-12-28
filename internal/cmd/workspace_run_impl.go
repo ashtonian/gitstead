@@ -1,6 +1,7 @@
 package cmd
 
 import (
+	"cmp"
 	"context"
 	"fmt"
 	"os"
@@ -13,6 +14,7 @@ import (
 
 	agents "github.com/ashtonian/gitstead/internal/agent"
 	"github.com/ashtonian/gitstead/internal/config"
+	"github.com/ashtonian/gitstead/internal/human"
 	"github.com/ashtonian/gitstead/internal/state"
 	"github.com/ashtonian/gitstead/internal/workspace"
 )
@@ -287,18 +289,18 @@ func terminal() (launcher, session, socket string) {
 	launcher, session = os.Getenv("GITSTEAD_LAUNCHER"), os.Getenv("GITSTEAD_SESSION")
 	switch {
 	case os.Getenv("TMUX_PANE") != "":
-		launcher = orDefault(launcher, "tmux")
-		session = orDefault(session, os.Getenv("TMUX_PANE"))
+		launcher = cmp.Or(launcher, "tmux")
+		session = cmp.Or(session, os.Getenv("TMUX_PANE"))
 		// $TMUX is the socket, the server's pid and the session, comma-separated.
 		socket, _, _ = strings.Cut(os.Getenv("TMUX"), ",")
 	case os.Getenv("MUXY_SESSION_ID") != "":
-		launcher = orDefault(launcher, "muxy")
-		session = orDefault(session, os.Getenv("MUXY_SESSION_ID"))
+		launcher = cmp.Or(launcher, "muxy")
+		session = cmp.Or(session, os.Getenv("MUXY_SESSION_ID"))
 	case os.Getenv("ITERM_SESSION_ID") != "":
-		launcher = orDefault(launcher, "iterm")
-		session = orDefault(session, os.Getenv("ITERM_SESSION_ID"))
+		launcher = cmp.Or(launcher, "iterm")
+		session = cmp.Or(session, os.Getenv("ITERM_SESSION_ID"))
 	default:
-		session = orDefault(session, os.Getenv("TERM_SESSION_ID"))
+		session = cmp.Or(session, os.Getenv("TERM_SESSION_ID"))
 	}
 	return launcher, session, socket
 }
@@ -381,7 +383,7 @@ func stopAgents(ctx context.Context, rt *Runtime, cfg *config.Config, st *state.
 		for _, h := range held {
 			label := a
 			if h.ProfileLease != "" {
-				label = a + " (" + dashIfEmpty(h.Profile) + ")"
+				label = a + " (" + cmp.Or(h.Profile, "-") + ")"
 			}
 			tried++
 			err := st.Update(ctx, cfg.LockTimeout, func(locked *state.State) error {
@@ -398,7 +400,7 @@ func stopAgents(ctx context.Context, rt *Runtime, cfg *config.Config, st *state.
 				return doc, err
 			}
 			ended, err := agents.Stop(ctx, agents.LeaseOf(path, h), timeout, kill)
-			res := stopJSON{Workspace: name, Agent: a, Profile: h.Profile, Stopped: err == nil && ended, Error: errString(err)}
+			res := stopJSON{Workspace: name, Agent: a, Profile: h.Profile, Stopped: err == nil && ended, Error: human.ErrText(err)}
 			switch {
 			case err != nil:
 				failed++

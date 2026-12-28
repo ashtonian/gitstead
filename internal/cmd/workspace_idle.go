@@ -5,7 +5,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/ashtonian/gitstead/internal/activity"
+	"github.com/ashtonian/gitstead/internal/human"
 	"github.com/ashtonian/gitstead/internal/state"
 	"github.com/ashtonian/gitstead/internal/workspace"
 )
@@ -83,7 +83,7 @@ func idleViewOf(i workspace.IdleReplica, reclaimAfter time.Duration) idleView {
 func keptWhy(h workspace.HeldReplica, reclaimAfter time.Duration) string {
 	switch {
 	case h.Err != nil:
-		why := firstLineOf(h.Err.Error())
+		why := human.FirstLine(h.Err.Error())
 		return why
 	case len(h.Worktrees) > 0:
 		why := "linked worktree " + strings.Join(h.Worktrees, ", ") + " depends on it"
@@ -106,7 +106,7 @@ func (v idleView) text(now time.Time) string {
 	}
 	text := "holds work"
 	if !v.LastActive.IsZero() {
-		text += ", last active " + activity.Ago(now.Sub(v.LastActive))
+		text += ", last active " + human.Ago(now.Sub(v.LastActive))
 	}
 	switch {
 	case v.Kept != "":

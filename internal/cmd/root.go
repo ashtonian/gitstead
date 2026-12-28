@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/ashtonian/gitstead/internal/config"
+	"github.com/ashtonian/gitstead/internal/human"
 	"github.com/ashtonian/gitstead/internal/oplog"
 	"github.com/ashtonian/gitstead/internal/repourl"
 	"github.com/ashtonian/gitstead/internal/state"
@@ -155,6 +156,19 @@ func (rt *Runtime) ReloadConfig(ctx context.Context) (*config.Config, error) {
 	return s.cfg, s.cfgErr
 }
 
+// home is the user's home directory, "" when the environment names none.
+func (rt *Runtime) home() string {
+	home := rt.Getenv("HOME")
+	return home
+}
+
+// tildify prepares text for display: credentials in URLs hidden, paths under
+// the home directory shortened.
+func (rt *Runtime) tildify(text string) string {
+	shown := human.Tildify(text, rt.home())
+	return shown
+}
+
 // Emit writes v, the command's result, as the one JSON document --json
 // prints. Any credential in a URL within it is redacted, whatever put it
 // there.
@@ -180,7 +194,7 @@ func (rt *Runtime) relay(data []byte, from string) error {
 	err := dec.Decode(&doc)
 	failed := err != nil || !errors.Is(dec.Decode(new(json.RawMessage)), io.EOF)
 	if failed {
-		err = fmt.Errorf("gitstead on %s didn't print one JSON document (is it older than this one?): %s", from, firstLineOf(string(data)))
+		err = fmt.Errorf("gitstead on %s didn't print one JSON document (is it older than this one?): %s", from, human.FirstLine(string(data)))
 		return err
 	}
 	err = rt.Emit(doc)

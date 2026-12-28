@@ -16,6 +16,7 @@ import (
 
 	"github.com/ashtonian/gitstead/internal/config"
 	"github.com/ashtonian/gitstead/internal/gitops"
+	"github.com/ashtonian/gitstead/internal/human"
 	"github.com/ashtonian/gitstead/internal/pathutil"
 	"github.com/ashtonian/gitstead/internal/repourl"
 	"github.com/ashtonian/gitstead/internal/state"
@@ -75,7 +76,7 @@ func (c *ArchivesListCmd) Run(ctx context.Context, rt *Runtime) error {
 	tw := tabwriter.NewWriter(rt.Out, 0, 0, 2, ' ', 0)
 	fmt.Fprintln(tw, "ID\tCREATED\tFROM\tREPO\tSAVED")
 	for _, a := range rows {
-		from := tildify(a.Source)
+		from := rt.tildify(a.Source)
 		if a.Workspace != "" {
 			from = a.Workspace + "/" + a.Agent
 		}
@@ -83,7 +84,7 @@ func (c *ArchivesListCmd) Run(ctx context.Context, rt *Runtime) error {
 		if a.Uncatalogued {
 			work += " (not on record: found in the archive directory)"
 		}
-		fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\n", a.ID, a.Created.Local().Format(time.DateTime), from, dashIfEmpty(a.Repo), work)
+		fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\n", a.ID, a.Created.Local().Format(time.DateTime), from, cmp.Or(a.Repo, "-"), work)
 	}
 	err = tw.Flush()
 	return err
@@ -121,9 +122,9 @@ func (c *ArchivesShowCmd) Run(ctx context.Context, rt *Runtime) error {
 	}
 	fmt.Fprintf(rt.Out, "Archive %s, made %s\n", a.ID, a.Created.Local().Format(time.DateTime))
 	if a.Workspace != "" {
-		fmt.Fprintf(rt.Out, "  from:      %s/%s's copy at %s\n", a.Workspace, a.Agent, tildify(a.Source))
+		fmt.Fprintf(rt.Out, "  from:      %s/%s's copy at %s\n", a.Workspace, a.Agent, rt.tildify(a.Source))
 	} else {
-		fmt.Fprintf(rt.Out, "  from:      %s\n", tildify(a.Source))
+		fmt.Fprintf(rt.Out, "  from:      %s\n", rt.tildify(a.Source))
 	}
 	if a.Repo != "" {
 		fmt.Fprintf(rt.Out, "  repo:      %s\n", a.Repo)
@@ -137,20 +138,20 @@ func (c *ArchivesShowCmd) Run(ctx context.Context, rt *Runtime) error {
 	}
 	switch {
 	case meta.Clone != "":
-		fmt.Fprintf(rt.Out, "  clone:     %s\n", tildify(meta.Clone))
+		fmt.Fprintf(rt.Out, "  clone:     %s\n", rt.tildify(meta.Clone))
 		fmt.Fprintf(rt.Out, "\nRestore:\n  gitstead archives restore %s\n", a.ID)
 	case meta.Bundle != "":
-		fmt.Fprintf(rt.Out, "  bundle:    %s\n", tildify(meta.Bundle))
+		fmt.Fprintf(rt.Out, "  bundle:    %s\n", rt.tildify(meta.Bundle))
 		switch {
 		case meta.Complete:
 			fmt.Fprintln(rt.Out, "             all of the repository's history: it restores on its own")
 		case meta.Base != "":
-			fmt.Fprintf(rt.Out, "             only what %s lacked: it restores into a clone of that, or of origin\n", tildify(meta.Base))
+			fmt.Fprintf(rt.Out, "             only what %s lacked: it restores into a clone of that, or of origin\n", rt.tildify(meta.Base))
 		}
 		fmt.Fprintf(rt.Out, "\nRestore:\n  gitstead archives restore %s --to <dir>\nor by hand:\n  %s\n", a.ID, strings.ReplaceAll(meta.Restore, " && ", " &&\n    "))
 	}
 	if meta.Ignored != "" {
-		fmt.Fprintf(rt.Out, "  ignored files: %s -- restoring puts them back\n", tildify(meta.Ignored))
+		fmt.Fprintf(rt.Out, "  ignored files: %s -- restoring puts them back\n", rt.tildify(meta.Ignored))
 	}
 	if meta.Clone == "" && meta.Bundle == "" {
 		fmt.Fprintf(rt.Out, "\nRestore:\n  gitstead archives restore %s --to <dir>\n", a.ID)
@@ -159,7 +160,7 @@ func (c *ArchivesShowCmd) Run(ctx context.Context, rt *Runtime) error {
 		fmt.Fprintf(rt.Out, "  submodule %s: gitstead archives show %s\n", sub, archiveID(meta.Submodules[sub]))
 	}
 	if meta.LFS != "" {
-		fmt.Fprintf(rt.Out, "  LFS objects: %s -- copy them into the restored repo's .git/lfs/objects\n", tildify(meta.LFS))
+		fmt.Fprintf(rt.Out, "  LFS objects: %s -- copy them into the restored repo's .git/lfs/objects\n", rt.tildify(meta.LFS))
 	}
 	return nil
 }
@@ -196,7 +197,7 @@ func (c *ArchivesRestoreCmd) Run(ctx context.Context, rt *Runtime) error {
 	}
 	tracked := st.Repos[repoKey]
 	if tracked != nil && c.To == "" {
-		err = fmt.Errorf("%s is tracked again, at %s; restore the archive elsewhere with --to", repoKey, tildify(tracked.LocalPath))
+		err = fmt.Errorf("%s is tracked again, at %s; restore the archive elsewhere with --to", repoKey, rt.tildify(tracked.LocalPath))
 		return err
 	}
 
@@ -233,10 +234,10 @@ func (c *ArchivesRestoreCmd) Run(ctx context.Context, rt *Runtime) error {
 		}
 	}
 	rt.journal(ctx).Record(ctx, "restore", a.Repo, dest)
-	fmt.Fprintf(rt.Out, "Restored %s to %s\n", a.ID, tildify(dest))
+	fmt.Fprintf(rt.Out, "Restored %s to %s\n", a.ID, rt.tildify(dest))
 	doc := map[string]any{"id": a.ID, "repo": a.Repo, "path": dest, "tracked": false}
 	if tracked != nil {
-		fmt.Fprintf(rt.Out, "  Not tracked: %s is already tracked at %s\n", repoKey, tildify(tracked.LocalPath))
+		fmt.Fprintf(rt.Out, "  Not tracked: %s is already tracked at %s\n", repoKey, rt.tildify(tracked.LocalPath))
 		err = rt.finish(doc, nil)
 		return err
 	}
@@ -347,7 +348,7 @@ func (c *ArchivesPruneCmd) Run(ctx context.Context, rt *Runtime) error {
 		verb = "Would delete"
 	}
 	for _, a := range res.Deleted {
-		fmt.Fprintf(rt.Out, "  %s %s, made %s (%s)\n", verb, a.ID, a.Created.Local().Format(time.DateOnly), gitops.FormatBytes(a.Bytes))
+		fmt.Fprintf(rt.Out, "  %s %s, made %s (%s)\n", verb, a.ID, a.Created.Local().Format(time.DateOnly), human.Bytes(a.Bytes))
 	}
 	for _, k := range res.Kept {
 		fmt.Fprintf(rt.Out, "  Kept %s: %s\n", k.ID, k.Reason)
@@ -355,7 +356,7 @@ func (c *ArchivesPruneCmd) Run(ctx context.Context, rt *Runtime) error {
 	for _, f := range res.Failed {
 		fmt.Fprintf(rt.Err, "  %s: %s\n", f.Target, f.Error)
 	}
-	fmt.Fprintf(rt.Out, "%s %d archives older than %s, %s.\n", verb, len(res.Deleted), cfg.Backup.ArchiveRetention, gitops.FormatBytes(res.Bytes))
+	fmt.Fprintf(rt.Out, "%s %d archives older than %s, %s.\n", verb, len(res.Deleted), cfg.Backup.ArchiveRetention, human.Bytes(res.Bytes))
 	if err != nil {
 		err = rt.finish(res, err)
 		return err

@@ -200,7 +200,7 @@ func TestInstallAgent_UninstallLeavesAnotherToolsSchedule(t *testing.T) {
 	}
 	c := &InstallAgentCmd{Name: scheduler.DefaultName, Kind: string(scheduler.Launchd), Uninstall: true}
 	var refused *unmanagedError
-	_, err = c.uninstall(t.Context(), io.Discard, cfg, st, h.Host)
+	_, err = c.uninstall(t.Context(), io.Discard, "", cfg, st, h.Host)
 	if !errors.As(err, &refused) || !strings.Contains(err.Error(), "--force removes it") {
 		t.Fatalf("uninstall = %v, want it refused", err)
 	}
@@ -209,7 +209,7 @@ func TestInstallAgent_UninstallLeavesAnotherToolsSchedule(t *testing.T) {
 		t.Fatalf("a refused uninstall removed it: %v, %v", err, h.calls)
 	}
 	c.Force = true
-	_, err = c.uninstall(t.Context(), io.Discard, cfg, st, h.Host)
+	_, err = c.uninstall(t.Context(), io.Discard, "", cfg, st, h.Host)
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -147,7 +147,7 @@ func (c *WSPruneCmd) Run(ctx context.Context, rt *Runtime) error {
 			retired[agent] = r
 			reaped += len(r.Removed)
 			failedRemovals += len(r.Kept)
-			reportRetired(rt.Out, rt.Err, spec, r, rt.Quiet)
+			reportRetired(rt.Out, rt.Err, rt.home(), spec, r, rt.Quiet)
 			doc.add(spec, r)
 		}
 		err = recordRetired(ctx, cfg, st, name, retired, true)

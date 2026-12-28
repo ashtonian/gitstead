@@ -1,6 +1,7 @@
 package cmd
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -19,6 +20,7 @@ import (
 	"github.com/ashtonian/gitstead/internal/config"
 	"github.com/ashtonian/gitstead/internal/ctxutil"
 	"github.com/ashtonian/gitstead/internal/gitops"
+	"github.com/ashtonian/gitstead/internal/human"
 	"github.com/ashtonian/gitstead/internal/state"
 	"github.com/ashtonian/gitstead/internal/workspace"
 )
@@ -68,11 +70,11 @@ func (c *WSStatusCmd) Run(ctx context.Context, rt *Runtime) error {
 	fmt.Fprintln(tw, "COPY\tBRANCH\tSTATE\tUPSTREAM\tAHEAD/BEHIND\tNOTES")
 	for _, h := range hs {
 		fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%d/%d\t%s\n",
-			shortLabel(spec, h.Located), dashIfEmpty(h.Branch), h.State(), dashIfEmpty(h.Upstream),
+			shortLabel(spec, h.Located, rt.home()), cmp.Or(h.Branch, "-"), h.State(), cmp.Or(h.Upstream, "-"),
 			h.Ahead, h.Behind, strings.Join(h.Remarks(), "; "))
 	}
 	tw.Flush()
-	copies := plural(len(hs), "copy", "copies")
+	copies := human.Plural(len(hs), "copy", "copies")
 	flagged := workspace.Flagged(hs)
 	switch {
 	case flagged > 0:
@@ -138,7 +140,7 @@ func (c *WSOverviewCmd) Run(ctx context.Context, rt *Runtime) error {
 		if cs != nil && cs.PR != "" {
 			notes = append(notes, state.RequestText(cs.PR, cs.Request))
 		}
-		fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%d/%d\t%s\n", r.h.Label(r.spec), dashIfEmpty(r.runs[r.h.Agent].state), dashIfEmpty(r.h.Branch), s, r.h.Ahead, r.h.Behind, strings.Join(notes, "; "))
+		fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%d/%d\t%s\n", r.h.Label(r.spec), cmp.Or(r.runs[r.h.Agent].state, "-"), cmp.Or(r.h.Branch, "-"), s, r.h.Ahead, r.h.Behind, strings.Join(notes, "; "))
 	}
 	tw.Flush()
 	var parts []string
@@ -178,11 +180,11 @@ func (c *WSCheckCmd) Run(ctx context.Context, rt *Runtime) error {
 		remarks := h.Remarks()
 		if len(remarks) == 0 {
 			if !rt.Quiet {
-				fmt.Fprintf(rt.Out, "  ok    %s (%s)\n", shortLabel(spec, h.Located), dashIfEmpty(h.Branch))
+				fmt.Fprintf(rt.Out, "  ok    %s (%s)\n", shortLabel(spec, h.Located, rt.home()), cmp.Or(h.Branch, "-"))
 			}
 			continue
 		}
-		fmt.Fprintf(rt.Out, "  FLAG  %s: %s\n", shortLabel(spec, h.Located), strings.Join(remarks, "; "))
+		fmt.Fprintf(rt.Out, "  FLAG  %s: %s\n", shortLabel(spec, h.Located, rt.home()), strings.Join(remarks, "; "))
 	}
 	if failed != nil {
 		return failed
@@ -405,7 +407,7 @@ func (c *WSPullCmd) Run(ctx context.Context, rt *Runtime) error {
 			return "", false, err
 		case b.Upstream != "":
 			out, err := gitops.Pull(ctx, t.Path, t.SSHKey, !c.Rebase, c.Rebase)
-			last := lastLine(out)
+			last := human.LastLine(out)
 			return last, false, err
 		}
 		out, skipped, err := workspace.UpdateToBase(ctx, t.Path, b.Ref, c.Rebase)
@@ -431,7 +433,7 @@ func backupDirtyCopies(ctx context.Context, rt *Runtime, cfg *config.Config, spe
 			continue
 		}
 		if br.Dirty() && !rt.Quiet {
-			fmt.Fprintf(rt.Out, "  safety backup: %s (%s)\n", shortLabel(spec, t), describeBackup(br))
+			fmt.Fprintf(rt.Out, "  safety backup: %s (%s)\n", shortLabel(spec, t, rt.home()), describeBackup(br))
 		}
 	}
 	return failed
@@ -454,7 +456,7 @@ func (c *WSPushCmd) Run(ctx context.Context, rt *Runtime) error {
 	}
 	results := workspace.ForEach(ctx, spec.Targets(), cfg.Concurrency, func(ctx context.Context, t workspace.Located) (string, bool, error) {
 		out, err := gitops.Push(ctx, t.Path, t.SSHKey, c.SetUpstream)
-		last := lastLine(out)
+		last := human.LastLine(out)
 		return last, false, err
 	})
 	err = reportOps(rt, spec, "pushed", results)
@@ -508,7 +510,7 @@ func (c *WSExecCmd) Run(ctx context.Context, rt *Runtime) error {
 	})
 	failed := 0
 	for _, r := range results {
-		fmt.Fprintf(rt.Out, "=== %s ===\n", shortLabel(spec, r.Located))
+		fmt.Fprintf(rt.Out, "=== %s ===\n", shortLabel(spec, r.Located, rt.home()))
 		if r.Output != "" {
 			fmt.Fprintln(rt.Out, r.Output)
 		}
@@ -690,9 +692,9 @@ func agentTargets(spec *workspace.Spec, agent string) ([]workspace.Located, erro
 
 // shortLabel names a copy within its workspace: agent[/folder], or the
 // shared folder.
-func shortLabel(spec *workspace.Spec, l workspace.Located) string {
+func shortLabel(spec *workspace.Spec, l workspace.Located, home string) string {
 	if l.Agent == "" {
-		path := tildify(l.Path)
+		path := human.Tildify(l.Path, home)
 		return path
 	}
 	label := strings.TrimPrefix(l.Label(spec), spec.Name+"/")
@@ -703,7 +705,7 @@ func reportOps(rt *Runtime, spec *workspace.Spec, verb string, results []workspa
 	quiet := rt.Quiet
 	ok, skipped, failed := 0, 0, 0
 	for _, r := range results {
-		label := shortLabel(spec, r.Located)
+		label := shortLabel(spec, r.Located, rt.home())
 		switch {
 		case r.Err != nil:
 			failed++
@@ -711,12 +713,12 @@ func reportOps(rt *Runtime, spec *workspace.Spec, verb string, results []workspa
 		case r.Skipped:
 			skipped++
 			if !quiet {
-				fmt.Fprintf(rt.Out, "  %s: %s\n", label, orDefault(r.Output, "skipped"))
+				fmt.Fprintf(rt.Out, "  %s: %s\n", label, cmp.Or(r.Output, "skipped"))
 			}
 		default:
 			ok++
 			if !quiet {
-				fmt.Fprintf(rt.Out, "  %s: %s\n", label, orDefault(r.Output, verb))
+				fmt.Fprintf(rt.Out, "  %s: %s\n", label, cmp.Or(r.Output, verb))
 			}
 		}
 	}
@@ -977,13 +979,13 @@ func printAgents(out io.Writer, st *state.State, name string, runs map[string]ag
 		}
 		// A row per running run: profiles sharing the replica each have one.
 		for _, v := range shown {
-			row(runState(ar.state, v), dashIfEmpty(v.Profile), runText(v))
+			row(runState(ar.state, v), cmp.Or(v.Profile, "-"), runText(v))
 		}
 	}
 	tw.Flush()
 	if idle > 0 && !inspected {
 		fmt.Fprintf(out, "%d of %d %s idle; 'gitstead ws status %s --idle' says which replicas are free and when a claim may reclaim the others\n",
-			idle, len(ws.Replicas), plural(idle, "agent is", "agents are"), name)
+			idle, len(ws.Replicas), human.Plural(idle, "agent is", "agents are"), name)
 	}
 	for _, r := range ws.Replicas {
 		for _, c := range r.Copies {
@@ -1047,28 +1049,4 @@ func printIndentedJSON(out io.Writer, v any) error {
 	enc.SetIndent("", "  ")
 	err := enc.Encode(v)
 	return err
-}
-
-func dashIfEmpty(s string) string {
-	if s == "" {
-		return "-"
-	}
-	return s
-}
-
-func orDefault(s, d string) string {
-	if s == "" {
-		return d
-	}
-	return s
-}
-
-func lastLine(s string) string {
-	s = strings.TrimSpace(s)
-	if s == "" {
-		return ""
-	}
-	lines := strings.Split(s, "\n")
-	last := lines[len(lines)-1]
-	return last
 }

@@ -15,6 +15,7 @@ import (
 	"github.com/ashtonian/gitstead/internal/filelock"
 	"github.com/ashtonian/gitstead/internal/gitops"
 	"github.com/ashtonian/gitstead/internal/hook"
+	"github.com/ashtonian/gitstead/internal/human"
 	"github.com/ashtonian/gitstead/internal/logfile"
 	"github.com/ashtonian/gitstead/internal/notify"
 	"github.com/ashtonian/gitstead/internal/reconcile"
@@ -270,13 +271,13 @@ func (c *SyncCmd) Run(ctx context.Context, rt *Runtime) error {
 			fmt.Fprintf(rt.Out, ", %d mirrored", mirrored)
 		}
 		if tempPackBytes > 0 {
-			fmt.Fprintf(rt.Out, ", %s of temporary packs removed", gitops.FormatBytes(tempPackBytes))
+			fmt.Fprintf(rt.Out, ", %s of temporary packs removed", human.Bytes(tempPackBytes))
 		}
 		if pruned > 0 {
-			fmt.Fprintf(rt.Out, ", %d archives pruned (%s)", pruned, gitops.FormatBytes(doc.Archives.Bytes))
+			fmt.Fprintf(rt.Out, ", %d archives pruned (%s)", pruned, human.Bytes(doc.Archives.Bytes))
 		}
 		if len(doc.RetiredReplicas) > 0 {
-			replicas := plural(len(doc.RetiredReplicas), "idle replica", "idle replicas")
+			replicas := human.Plural(len(doc.RetiredReplicas), "idle replica", "idle replicas")
 			fmt.Fprintf(rt.Out, ", %d %s retired (%s)", len(doc.RetiredReplicas), replicas, strings.Join(doc.RetiredReplicas, ", "))
 		}
 		fmt.Fprintln(rt.Out)

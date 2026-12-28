@@ -54,6 +54,7 @@ var layerOf = map[string]layer{
 	"internal/ctxutil":      leaf,
 	"internal/filelock":     leaf,
 	"internal/gitenv":       leaf,
+	"internal/human":        leaf,
 	"internal/layers":       leaf,
 	"internal/pathtemplate": leaf,
 	"internal/pathutil":     leaf,

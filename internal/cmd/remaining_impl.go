@@ -1,6 +1,7 @@
 package cmd
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -278,11 +279,11 @@ func (c *ConfigCmd) Run(ctx context.Context, rt *Runtime) error {
 		return err
 	}
 	if len(files) == 0 {
-		fmt.Fprintf(rt.Out, "# No config file at %s: the defaults and environment apply.\n", tildify(rt.ConfigPath()))
+		fmt.Fprintf(rt.Out, "# No config file at %s: the defaults and environment apply.\n", rt.tildify(rt.ConfigPath()))
 	} else {
 		shown := make([]string, len(files))
 		for i, f := range files {
-			shown[i] = tildify(f)
+			shown[i] = rt.tildify(f)
 		}
 		fmt.Fprintf(rt.Out, "# Files read, in merge order: %s\n", strings.Join(shown, ", "))
 	}
@@ -349,8 +350,8 @@ func (c *ConfigCmd) showForRepo(rt *Runtime, cfg *config.Config) error {
 	}
 	if account != nil {
 		fmt.Fprintf(rt.Out, "  account: %s\n", account.Name)
-		fmt.Fprintf(rt.Out, "  user.name: %s\n", orInherited(account.Git.Name))
-		fmt.Fprintf(rt.Out, "  user.email: %s\n", orInherited(account.Git.Email))
+		fmt.Fprintf(rt.Out, "  user.name: %s\n", cmp.Or(account.Git.Name, "(inherited)"))
+		fmt.Fprintf(rt.Out, "  user.email: %s\n", cmp.Or(account.Git.Email, "(inherited)"))
 	}
 	fmt.Fprintf(rt.Out, "  sync.timeout_per_repo: %s\n", resolved.Sync.TimeoutPerRepo)
 	fmt.Fprintf(rt.Out, "  sync.min_fetch_interval: %s\n", resolved.Sync.MinFetchInterval)

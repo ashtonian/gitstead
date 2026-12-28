@@ -8,8 +8,8 @@ import (
 	"text/tabwriter"
 	"time"
 
-	"github.com/ashtonian/gitstead/internal/activity"
 	"github.com/ashtonian/gitstead/internal/config"
+	"github.com/ashtonian/gitstead/internal/human"
 	"github.com/ashtonian/gitstead/internal/state"
 )
 
@@ -214,7 +214,7 @@ func (c *StatusCmd) runTable(rt *Runtime, cfg *config.Config, st *state.State, p
 // stopped, and what has been failing run after run.
 func printSyncHealth(rt *Runtime, cfg *config.Config, st *state.State, now time.Time) {
 	if !st.LastSync.IsZero() {
-		line := "Last sync " + activity.Ago(now.Sub(st.LastSync))
+		line := "Last sync " + human.Ago(now.Sub(st.LastSync))
 		limit := syncStoppedAfter(cfg, st)
 		if syncStopped(st, syncScheduled(rt, st), limit, now) {
 			line += ", though a background sync is installed: it has stopped; `gitstead doctor` says more"

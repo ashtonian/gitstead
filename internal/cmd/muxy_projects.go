@@ -9,6 +9,7 @@ import (
 	"os"
 	"slices"
 
+	"github.com/ashtonian/gitstead/internal/human"
 	"github.com/ashtonian/gitstead/internal/launch"
 	"github.com/ashtonian/gitstead/internal/state"
 )
@@ -148,14 +149,14 @@ func reportMuxyProjects(ctx context.Context, rt *Runtime, changes []launch.Proje
 		if rt.Quiet {
 			continue
 		}
-		line := muxyProjectLine(ch)
+		line := muxyProjectLine(ch, rt.home())
 		fmt.Fprintln(rt.Out, line)
 	}
 }
 
 // muxyProjectLine is the line printed for a change people want to see.
-func muxyProjectLine(ch launch.ProjectChange) string {
-	dir := tildify(ch.Dir)
+func muxyProjectLine(ch launch.ProjectChange, home string) string {
+	dir := human.Tildify(ch.Dir, home)
 	switch ch.Action {
 	case launch.ProjectAdded:
 		line := fmt.Sprintf("Muxy project for %s added (%s)", ch.Workspace, dir)

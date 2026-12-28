@@ -1,6 +1,7 @@
 package cmd
 
 import (
+	"cmp"
 	"context"
 	"fmt"
 	"sort"
@@ -102,7 +103,7 @@ func (c *StatusCmd) runLive(ctx context.Context, rt *Runtime, st *state.State, p
 	for _, r := range filtered {
 		counts[r.State]++
 		fmt.Fprintf(tw, "%s\t%s\t%s\t%d/%d\t%s\t%s\n",
-			r.Key, r.State, dashIfEmpty(r.Branch), r.Ahead, r.Behind, dashIfEmpty(r.Upstream), r.Tags)
+			r.Key, r.State, cmp.Or(r.Branch, "-"), r.Ahead, r.Behind, cmp.Or(r.Upstream, "-"), r.Tags)
 	}
 	tw.Flush()
 

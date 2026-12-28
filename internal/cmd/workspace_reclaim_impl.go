@@ -7,11 +7,10 @@ import (
 	"strings"
 	"time"
 
-	"github.com/ashtonian/gitstead/internal/activity"
 	agents "github.com/ashtonian/gitstead/internal/agent"
 	"github.com/ashtonian/gitstead/internal/config"
+	"github.com/ashtonian/gitstead/internal/human"
 	"github.com/ashtonian/gitstead/internal/notify"
-	"github.com/ashtonian/gitstead/internal/scheduler"
 	"github.com/ashtonian/gitstead/internal/state"
 	"github.com/ashtonian/gitstead/internal/workspace"
 )
@@ -222,15 +221,15 @@ func reportReclaimed(ctx context.Context, rt *Runtime, n config.NotifyConfig, sp
 			restore = fmt.Sprintf("restore with 'gitstead archives restore %s --to <dir>'", a.ID)
 			ids = append(ids, a.ID)
 		}
-		archive := fmt.Sprintf("%s (%s)", tildify(a.Path), restore)
+		archive := fmt.Sprintf("%s (%s)", rt.tildify(a.Path), restore)
 		saved = append(saved, archive)
 	}
 	where := "nothing it held needed archiving"
 	if len(saved) > 0 {
 		where = "its work is archived: " + strings.Join(saved, ", ")
 	}
-	idle := activity.Ago(r.idle)
-	why := fmt.Sprintf("reclaim_after %s", scheduler.FormatInterval(spec.ReclaimAfter))
+	idle := human.Ago(r.idle)
+	why := fmt.Sprintf("reclaim_after %s", human.Interval(spec.ReclaimAfter))
 	if r.chosen {
 		why = "as chosen"
 	}

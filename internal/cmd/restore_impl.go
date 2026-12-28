@@ -9,6 +9,7 @@ import (
 
 	"github.com/ashtonian/gitstead/internal/config"
 	"github.com/ashtonian/gitstead/internal/gitops"
+	"github.com/ashtonian/gitstead/internal/human"
 	"github.com/ashtonian/gitstead/internal/repourl"
 	"github.com/ashtonian/gitstead/internal/shellutil"
 	"github.com/ashtonian/gitstead/internal/state"
@@ -68,7 +69,7 @@ func restoreBackup(ctx context.Context, out io.Writer, localPath, label string, 
 		}
 		return nil
 	}()
-	doc.Error = errString(err)
+	doc.Error = human.ErrText(err)
 	return doc, err
 }
 

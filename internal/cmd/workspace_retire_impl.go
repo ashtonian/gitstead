@@ -145,7 +145,7 @@ func (c *WSRetireCmd) Run(ctx context.Context, rt *Runtime) error {
 		retired[a] = r
 		kept += len(r.Kept)
 		total += len(r.Kept) + len(r.Removed)
-		reportRetired(rt.Out, rt.Err, spec, r, rt.Quiet)
+		reportRetired(rt.Out, rt.Err, rt.home(), spec, r, rt.Quiet)
 		doc.add(spec, r)
 	}
 	if spec.Shared() {

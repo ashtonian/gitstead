@@ -8,11 +8,10 @@ import (
 	"strings"
 	"time"
 
-	"github.com/ashtonian/gitstead/internal/activity"
 	agents "github.com/ashtonian/gitstead/internal/agent"
 	"github.com/ashtonian/gitstead/internal/gitops"
+	"github.com/ashtonian/gitstead/internal/human"
 	"github.com/ashtonian/gitstead/internal/reconcile"
-	"github.com/ashtonian/gitstead/internal/scheduler"
 	"github.com/ashtonian/gitstead/internal/state"
 )
 
@@ -76,13 +75,13 @@ func (e *NoneFreeError) Error() string {
 // Describe says how long held replica h has been idle and what holds it.
 func (e *NoneFreeError) Describe(h HeldReplica) string {
 	if !h.Retiring.IsZero() {
-		since := activity.Ago(e.Now.Sub(h.Retiring))
+		since := human.Ago(e.Now.Sub(h.Retiring))
 		line := fmt.Sprintf("%s: retiring it began %s; 'gitstead ws retire %s %s' finishes it", h.Agent, since, e.Workspace, h.Agent)
 		return line
 	}
 	idle := "idle for how long can't be told"
 	if !h.LastActive.IsZero() {
-		idle = "last active " + activity.Ago(e.Now.Sub(h.LastActive))
+		idle = "last active " + human.Ago(e.Now.Sub(h.LastActive))
 	}
 	holds := slices.Clone(e.Holds[h.Agent])
 	for _, w := range h.Worktrees {
@@ -103,7 +102,7 @@ func (e *NoneFreeError) waysOut() string {
 	ways := fmt.Sprintf("Resume one with 'gitstead ws run %s <agent>', or archive its work and remove it with 'gitstead ws retire %s <agent>'.", e.Workspace, e.Workspace)
 	reclaim := "Claims don't reclaim them here: reclaim_after is 0, or config doesn't declare the workspace."
 	if e.ReclaimAfter > 0 {
-		after := scheduler.FormatInterval(e.ReclaimAfter)
+		after := human.Interval(e.ReclaimAfter)
 		reclaim = fmt.Sprintf("A claim reclaims one idle for reclaim_after (%s) that has no linked worktree.", after)
 	}
 	text := ways + " " + reclaim

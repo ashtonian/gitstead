@@ -15,6 +15,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/ashtonian/gitstead/internal/human"
 	"github.com/ashtonian/gitstead/internal/shellutil"
 )
 
@@ -149,14 +150,8 @@ func nameOfID(prefix, sep, id string) (string, bool) {
 
 // Every is the interval as people write it: 15m, 2h.
 func (s Schedule) Every() string {
-	every := FormatInterval(s.Interval)
+	every := human.Interval(s.Interval)
 	return every
-}
-
-// FormatInterval writes an interval as people do: 15m, 2h.
-func FormatInterval(d time.Duration) string {
-	text := strings.TrimSuffix(strings.TrimSuffix(d.String(), "0s"), "0m")
-	return text
 }
 
 // Argv is the command the schedule runs.

@@ -17,6 +17,7 @@ import (
 
 	"github.com/ashtonian/gitstead/internal/config"
 	"github.com/ashtonian/gitstead/internal/gitops"
+	"github.com/ashtonian/gitstead/internal/human"
 	"github.com/ashtonian/gitstead/internal/repourl"
 	"github.com/ashtonian/gitstead/internal/state"
 	"github.com/ashtonian/gitstead/internal/workspace"
@@ -220,7 +221,7 @@ func (o copyOutcome) recordOffsite(s *state.OffsiteStatus) {
 		if push.rec != nil {
 			setOffsite(&sub, *push.rec, push.err, o.at)
 		} else {
-			sub.LastOffsiteError = errString(push.err)
+			sub.LastOffsiteError = human.ErrText(push.err)
 		}
 		if !offsiteRecord(sub).Empty() || sub.LastOffsiteError != "" {
 			subs[path] = sub
@@ -235,7 +236,7 @@ func (o copyOutcome) recordOffsite(s *state.OffsiteStatus) {
 func setOffsite(s *state.OffsiteStatus, r gitops.OffsiteRecord, err error, at time.Time) {
 	s.OffsiteRemote, s.OffsiteNamespace = r.Remote, r.Namespace
 	s.OffsiteWIP, s.OffsiteBranch, s.OffsiteHeads, s.OffsiteBundled = r.WIP, r.Branch, r.Heads, r.Bundled
-	s.LastOffsite, s.LastOffsiteError = at, errString(err)
+	s.LastOffsite, s.LastOffsiteError = at, human.ErrText(err)
 }
 
 func offsiteRecord(s state.OffsiteStatus) gitops.OffsiteRecord {

@@ -15,6 +15,7 @@ import (
 	"time"
 
 	agents "github.com/ashtonian/gitstead/internal/agent"
+	"github.com/ashtonian/gitstead/internal/human"
 )
 
 // Activity is what an agent's terminal shows.
@@ -92,7 +93,7 @@ func (tr *Tracker) Read(ctx context.Context, holders []agents.Holder) map[string
 				sec, parseErr := strconv.ParseInt(f[1], 10, 64)
 				if parseErr == nil && sec > 0 {
 					idle := now.Sub(time.Unix(sec, 0)).Truncate(time.Second)
-					out[key] = Activity{Text: "printed " + Ago(idle), Idle: idle}
+					out[key] = Activity{Text: "printed " + human.Ago(idle), Idle: idle}
 				}
 				continue
 			}
@@ -129,15 +130,15 @@ func (tr *Tracker) observe(key string, hash [32]byte, now time.Time) Activity {
 		return Activity{}
 	case prev.hash != hash:
 		tr.seen[key] = paneSeen{hash: hash, since: now, changed: true}
-		seen := Activity{Text: "printed " + Ago(0), Idle: 0}
+		seen := Activity{Text: "printed " + human.Ago(0), Idle: 0}
 		return seen
 	}
 	idle := now.Sub(prev.since).Truncate(time.Second)
 	if prev.changed {
-		seen := Activity{Text: "printed " + Ago(idle), Idle: idle}
+		seen := Activity{Text: "printed " + human.Ago(idle), Idle: idle}
 		return seen
 	}
-	seen := Activity{Text: "quiet ≥ " + strings.TrimSuffix(Ago(idle), " ago"), Idle: idle}
+	seen := Activity{Text: "quiet ≥ " + strings.TrimSuffix(human.Ago(idle), " ago"), Idle: idle}
 	return seen
 }
 
@@ -181,24 +182,4 @@ func ParseMuxyActivity(data []byte) map[string]string {
 		out[f[0]] = text
 	}
 	return out
-}
-
-// Ago says how long ago something was, coarsely: 12s, 4m, 3h, 2d.
-func Ago(d time.Duration) string {
-	switch {
-	case d < 0:
-		return "now"
-	case d < time.Minute:
-		ago := strconv.Itoa(int(d.Seconds())) + "s ago"
-		return ago
-	case d < time.Hour:
-		ago := strconv.Itoa(int(d.Minutes())) + "m ago"
-		return ago
-	case d < 48*time.Hour:
-		ago := strconv.Itoa(int(d.Hours())) + "h ago"
-		return ago
-	default:
-		ago := strconv.Itoa(int(d.Hours()/24)) + "d ago"
-		return ago
-	}
 }

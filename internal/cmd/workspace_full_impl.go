@@ -71,7 +71,7 @@ func claimOrAsk(ctx context.Context, rt *Runtime, cfg *config.Config, st *state.
 			if raiseErr != nil {
 				return nil, cfg, raiseErr
 			}
-			fmt.Fprintf(rt.Err, "gitstead: raised %s's max_agents to %d (%s, in %s)\n", name, raised.Value, raised.Key, tildify(raised.File))
+			fmt.Fprintf(rt.Err, "gitstead: raised %s's max_agents to %d (%s, in %s)\n", name, raised.Value, raised.Key, rt.tildify(raised.File))
 			reloaded, reloadErr := rt.ReloadConfig(ctx)
 			if reloadErr != nil {
 				return nil, cfg, reloadErr
@@ -134,7 +134,7 @@ func raiseChoice(rt *Runtime, cfg *config.Config, name string, declared bool) (r
 		why := fmt.Sprintf("can't raise max_agents: %v", err)
 		return roomChoice{}, why
 	}
-	where := fmt.Sprintf("%s in %s", setting.Key, tildify(rt.ConfigPath()))
+	where := fmt.Sprintf("%s in %s", setting.Key, rt.tildify(rt.ConfigPath()))
 	if setting.Shared {
 		where += ", which every workspace without its own takes"
 	}

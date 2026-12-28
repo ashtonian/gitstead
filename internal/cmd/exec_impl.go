@@ -7,6 +7,7 @@ import (
 	"os/exec"
 
 	"github.com/ashtonian/gitstead/internal/gitops"
+	"github.com/ashtonian/gitstead/internal/human"
 	"golang.org/x/sync/errgroup"
 )
 
@@ -81,7 +82,7 @@ func (c *ExecCmd) Run(ctx context.Context, rt *Runtime) error {
 			OK:       r.err == nil,
 			ExitCode: exitStatus(r.err),
 			Output:   string(r.out),
-			Error:    errString(r.err),
+			Error:    human.ErrText(r.err),
 		}
 		doc = append(doc, ran)
 		if r.err != nil {

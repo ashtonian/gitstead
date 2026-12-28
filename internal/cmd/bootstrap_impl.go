@@ -41,7 +41,7 @@ func (c *BootstrapCmd) Run(ctx context.Context, rt *Runtime) error {
 				err = fmt.Errorf("looking for a background sync another tool installed: %w", err)
 				return err
 			case len(others) > 0:
-				steps = append(steps, fmt.Sprintf("leave the background sync %s alone: another tool installed it (%s)", others[0].Job(), definitionsWhere(others)))
+				steps = append(steps, fmt.Sprintf("leave the background sync %s alone: another tool installed it (%s)", others[0].Job(), definitionsWhere(others, rt.home())))
 			default:
 				steps = append(steps, fmt.Sprintf("install-agent --interval %s%s", c.Interval, c.scheduleFlags()))
 			}

@@ -8,7 +8,7 @@ import (
 
 	"charm.land/lipgloss/v2"
 
-	"github.com/ashtonian/gitstead/internal/activity"
+	"github.com/ashtonian/gitstead/internal/human"
 	"github.com/ashtonian/gitstead/internal/state"
 )
 
@@ -225,7 +225,7 @@ func age(now, t time.Time) string {
 		return "-"
 	}
 	elapsed := now.Sub(t)
-	text := activity.Ago(elapsed)
+	text := human.Ago(elapsed)
 	return text
 }
 
