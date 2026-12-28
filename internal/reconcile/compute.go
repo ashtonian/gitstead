@@ -31,13 +31,15 @@ func Compute(ctx context.Context, cfg *config.Config, st *state.State, scope Sco
 // and URL it will get, so a workspace built on a repo the same plan clones
 // can be planned. Tracked repos keep their recorded path.
 func Projected(st *state.State, desired map[string]Repo) *state.State {
-	projected := *st
+	shallow := *st
+	projected := &shallow
 	projected.Repos = make(map[string]*state.RepoState, len(st.Repos)+len(desired))
 	for k, r := range st.Repos {
 		projected.Repos[k] = r
 	}
 	for k, d := range desired {
-		if _, tracked := projected.Repos[k]; !tracked {
+		_, tracked := projected.Repos[k]
+		if !tracked {
 			projected.Repos[k] = &state.RepoState{
 				Host: d.Host, Owner: d.Owner, Name: d.Name, FullName: d.FullName,
 				LocalPath: d.Path, CloneURL: d.URL, DiscoveredBy: d.Rule, Tags: d.Tags,
@@ -45,7 +47,7 @@ func Projected(st *state.State, desired map[string]Repo) *state.State {
 			}
 		}
 	}
-	return &projected
+	return projected
 }
 
 // AutoFilter returns the actions reconcile.auto lets sync apply on its own.
@@ -62,5 +64,6 @@ func AutoFilter(auto string) func(Action) bool {
 
 // Identity distinguishes actions that make the same change.
 func (a Action) Identity() string {
-	return strings.Join([]string{string(a.Kind), a.Target, a.Field, a.From, a.To}, "\x00")
+	identity := strings.Join([]string{string(a.Kind), a.Target, a.Field, a.From, a.To}, "\x00")
+	return identity
 }

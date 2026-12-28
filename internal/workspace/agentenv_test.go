@@ -30,7 +30,10 @@ func TestAllocatePorts(t *testing.T) {
 		t.Errorf("a block of 5 fits at 41020, got %d", got)
 	}
 	// A port something else listens on is skipped, and the block after it used.
-	busy := func(p int) bool { return p != 41033 }
+	busy := func(p int) bool {
+		taken := p != 41033
+		return taken
+	}
 	got, _ = AllocatePorts(st, 41000, 10, busy)
 	if got != 41034 {
 		t.Errorf("past a busy port: %d, want 41034", got)
@@ -55,7 +58,8 @@ func TestAgentEnv(t *testing.T) {
 		t.Fatal(err)
 	}
 	update := func(ctx context.Context, change func(*state.State) error) error {
-		return st.Update(ctx, time.Second, change)
+		err := st.Update(ctx, time.Second, change)
+		return err
 	}
 	s := AgentSettings{
 		Env:      map[string]string{"PORT": "{{.Port}}", "DB": "app_{{.N}}"},

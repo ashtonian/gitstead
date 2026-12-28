@@ -27,7 +27,8 @@ func want(mods ...func(*Repo)) map[string]Repo {
 	for _, m := range mods {
 		m(&r)
 	}
-	return map[string]Repo{r.Key: r}
+	repos := map[string]Repo{r.Key: r}
+	return repos
 }
 
 func tracked(mods ...func(*state.RepoState)) *state.State {
@@ -36,11 +37,13 @@ func tracked(mods ...func(*state.RepoState)) *state.State {
 	for _, m := range mods {
 		m(a)
 	}
-	return &state.State{Repos: map[string]*state.RepoState{key: a}}
+	st := &state.State{Repos: map[string]*state.RepoState{key: a}}
+	return st
 }
 
 func untracked() *state.State {
-	return &state.State{Repos: map[string]*state.RepoState{}}
+	st := &state.State{Repos: map[string]*state.RepoState{}}
+	return st
 }
 
 func clone(at, origin string, cfg ...string) Copy {
@@ -221,7 +224,8 @@ func TestPlanRepos(t *testing.T) {
 func withSSHCmd(r *Repo) { r.SSHKey, r.Config = "/k/work", map[string]string{keySSHCommand: sshCmd} }
 
 func managing(v string) func(*state.RepoState) {
-	return func(a *state.RepoState) { a.ManagedConfig = map[string]string{keySSHCommand: v} }
+	manage := func(a *state.RepoState) { a.ManagedConfig = map[string]string{keySSHCommand: v} }
+	return manage
 }
 
 func TestRepos_HandAddedKeepsRuleTagsUnlessItsRuleMissedIt(t *testing.T) {
@@ -247,7 +251,8 @@ func TestRepos_HandAddedKeepsRuleTagsUnlessItsRuleMissedIt(t *testing.T) {
 			}
 			desired, _ := Repos(cfg, st, map[string]discovery.Repo{}, scope)
 			d := desired[key]
-			if got := strings.Join(d.Tags, " "); got != tt.wantTags || d.Rule != tt.wantRule {
+			got := strings.Join(d.Tags, " ")
+			if got != tt.wantTags || d.Rule != tt.wantRule {
 				t.Errorf("tags %q rule %q, want %q rule %q", got, d.Rule, tt.wantTags, tt.wantRule)
 			}
 			if !d.Pinned || d.Path != path || d.URL != sshURL {
@@ -262,7 +267,8 @@ func TestPlan_JSONHasEmptyLists(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got := string(data); got != `{"actions":[],"drift":[],"blocked":[]}` {
+	got := string(data)
+	if got != `{"actions":[],"drift":[],"blocked":[]}` {
 		t.Errorf("empty plan JSON = %s", got)
 	}
 }
@@ -280,7 +286,8 @@ func TestRepos_AccountGivesKeyAndIdentity(t *testing.T) {
 
 	// An https remote gets the identity but no sshCommand.
 	desired, _ = Repos(cfg, tracked(func(a *state.RepoState) { a.ManuallyAdded, a.CloneURL = true, https }), nil, discovery.StaleScope{})
-	if _, ok := desired[key].Config[keySSHCommand]; ok || desired[key].Config[keyUserEmail] != "me@acme" {
+	_, ok := desired[key].Config[keySSHCommand]
+	if ok || desired[key].Config[keyUserEmail] != "me@acme" {
 		t.Errorf("https repo config = %v", desired[key].Config)
 	}
 }

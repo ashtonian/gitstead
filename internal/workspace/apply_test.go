@@ -69,7 +69,8 @@ func newWorld(t *testing.T, root string) *world {
 	if err != nil {
 		t.Fatal(err)
 	}
-	return &world{t: t, cfg: cfg, st: st}
+	w := &world{t: t, cfg: cfg, st: st}
+	return w
 }
 
 func (w *world) scope() workspace.Scope {
@@ -78,7 +79,8 @@ func (w *world) scope() workspace.Scope {
 	if err != nil {
 		w.t.Fatal(err)
 	}
-	return workspace.Scope{Repos: true, Discovery: reconcile.Scope{Discovered: discovered, Rules: discovery.StaleScopeOf(results, "", "")}}
+	scope := workspace.Scope{Repos: true, Discovery: reconcile.Scope{Discovered: discovered, Rules: discovery.StaleScopeOf(results, "", "")}}
+	return scope
 }
 
 func (w *world) plan() *reconcile.Plan {
@@ -92,7 +94,8 @@ func (w *world) plan() *reconcile.Plan {
 
 func (w *world) apply(p *reconcile.Plan, include func(reconcile.Action) bool) []reconcile.Result {
 	w.t.Helper()
-	return w.applyIn(w.scope(), p, include)
+	results := w.applyIn(w.scope(), p, include)
+	return results
 }
 
 // applyIn applies p, a plan for scope.
@@ -101,7 +104,8 @@ func (w *world) applyIn(scope workspace.Scope, p *reconcile.Plan, include func(r
 	env := &reconcile.Env{
 		State: w.st,
 		Update: func(ctx context.Context, change func(*state.State) error) error {
-			return w.st.Update(ctx, time.Second, change)
+			err := w.st.Update(ctx, time.Second, change)
+			return err
 		},
 		Concurrency: w.cfg.Concurrency,
 		ArchiveDir:  w.cfg.Backup.ArchiveDir,
@@ -138,7 +142,8 @@ func kinds(p *reconcile.Plan) string {
 		}
 		out = append(out, k)
 	}
-	return strings.Join(out, ",")
+	joined := strings.Join(out, ",")
+	return joined
 }
 
 func assertKinds(t *testing.T, p *reconcile.Plan, want ...string) {
@@ -618,10 +623,11 @@ func TestPlan_LeavesAnUnfinishedRetirement(t *testing.T) {
 	w.cfg.Workspaces = []config.Workspace{{Name: "app", Repos: []string{"local/remotes/app"}, Agents: 2}}
 	w.converge()
 	ws := w.st.Workspaces["app"]
-	if err := w.st.Update(t.Context(), time.Second, func(st *state.State) error {
+	err := w.st.Update(t.Context(), time.Second, func(st *state.State) error {
 		st.Workspaces["app"].Replica("agent-1").Retiring = time.Now()
 		return nil
-	}); err != nil {
+	})
+	if err != nil {
 		t.Fatal(err)
 	}
 	opts := workspace.RetireOptions{StateDir: w.st.Dir(), ArchiveDir: w.cfg.Backup.ArchiveDir}

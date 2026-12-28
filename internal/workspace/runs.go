@@ -34,7 +34,8 @@ func WaitingFor(run *state.RunState) (since time.Time, what string, ok bool) {
 // replica's record: running while any run holds its replica, whole or
 // beside other profiles' runs. stateDir is the state file's directory.
 func AgentState(stateDir, workspace string, r *state.ReplicaState) string {
-	return agentState(stateDir, workspace, r, nil)
+	current := agentState(stateDir, workspace, r, nil)
+	return current
 }
 
 // ProfileState is AgentState for profile's run alone, in a replica its
@@ -42,7 +43,8 @@ func AgentState(stateDir, workspace string, r *state.ReplicaState) string {
 // a run holding the replica whole does, since profile can't start beside
 // it.
 func ProfileState(stateDir, workspace string, r *state.ReplicaState, profile string) string {
-	return agentState(stateDir, workspace, r, &profile)
+	current := agentState(stateDir, workspace, r, &profile)
+	return current
 }
 
 // agentState is AgentState, or with profile, ProfileState.
@@ -59,7 +61,8 @@ func agentState(stateDir, workspace string, r *state.ReplicaState, profile *stri
 			continue
 		}
 		running++
-		if run := r.RunAt(h.PID, h.Started); run != nil && run.StopRequested.After(run.Started) {
+		run := r.RunAt(h.PID, h.Started)
+		if run != nil && run.StopRequested.After(run.Started) {
 			stopping++
 		}
 	}
@@ -110,9 +113,11 @@ type Running struct {
 func TakeRun(stateDir string, spec *Spec, agent string, holder agents.Holder) (*agents.Lease, error) {
 	path := agents.LeasePath(stateDir, spec.Name, agent)
 	if spec.ProfilesShare {
-		return agents.AcquireShared(path, holder)
+		lease, err := agents.AcquireShared(path, holder)
+		return lease, err
 	}
-	return agents.Acquire(path, holder)
+	lease, err := agents.Acquire(path, holder)
+	return lease, err
 }
 
 // ForgetRuns removes the lease files of agents that aren't running, once
@@ -133,8 +138,10 @@ func CheckIdle(stateDir, workspace, agent string) error {
 	if len(held) == 0 {
 		return nil
 	}
-	if h := held[0]; h.Claim() {
-		return fmt.Errorf("%s/%s is claimed for a subagent of %s; release it first: gitstead ws release %s %s", workspace, agent, h.Parent.Agent, workspace, agent)
+	h := held[0]
+	if h.Claim() {
+		err := fmt.Errorf("%s/%s is claimed for a subagent of %s; release it first: gitstead ws release %s %s", workspace, agent, h.Parent.Agent, workspace, agent)
+		return err
 	}
 	runs := make([]string, 0, len(held))
 	for _, h := range held {
@@ -144,5 +151,6 @@ func CheckIdle(stateDir, workspace, agent string) error {
 		}
 		runs = append(runs, run)
 	}
-	return fmt.Errorf("%s/%s is running (%s); stop it first: gitstead ws stop %s %s", workspace, agent, strings.Join(runs, ", "), workspace, agent)
+	err := fmt.Errorf("%s/%s is running (%s); stop it first: gitstead ws stop %s %s", workspace, agent, strings.Join(runs, ", "), workspace, agent)
+	return err
 }

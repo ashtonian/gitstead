@@ -32,7 +32,8 @@ func TestAccountFolders(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			if got := reconcile.AccountFolders(&tt.cfg, &tt.account); !reflect.DeepEqual(got, tt.expected) {
+			got := reconcile.AccountFolders(&tt.cfg, &tt.account)
+			if !reflect.DeepEqual(got, tt.expected) {
 				t.Errorf("AccountFolders = %v, want %v", got, tt.expected)
 			}
 		})

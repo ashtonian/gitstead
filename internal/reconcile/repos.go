@@ -93,9 +93,11 @@ func planNewRepo(p *Plan, d Repo, seen Seen) []Action {
 	c := seen.At(d.Path)
 	switch {
 	case !c.Exists:
-		return []Action{{Kind: KindClone, Target: d.Key, From: d.URL, To: d.Path, Run: cloneRepo(d, false)}}
+		actions := []Action{{Kind: KindClone, Target: d.Key, From: d.URL, To: d.Path, Run: cloneRepo(d, false)}}
+		return actions
 	case c.Is(d.Key, ""):
-		return []Action{{Kind: KindAdopt, Target: d.Key, To: d.Path, Note: "already cloned there", Run: cloneRepo(d, true)}}
+		actions := []Action{{Kind: KindAdopt, Target: d.Key, To: d.Path, Note: "already cloned there", Run: cloneRepo(d, true)}}
+		return actions
 	default:
 		p.Blocked = append(p.Blocked, Blocked{Target: d.Key, Reason: Occupied(d.Path, c)})
 		return nil
@@ -108,14 +110,16 @@ func planTrackedRepo(p *Plan, d Repo, a *state.RepoState, sameKey bool, seen See
 		there := seen.At(d.Path)
 		switch {
 		case d.Path != a.LocalPath && there.Is(d.Key, a.CopyID):
-			return []Action{{Kind: KindMove, Target: d.Key, From: a.LocalPath, To: d.Path, Note: "already moved; recording it",
+			actions := []Action{{Kind: KindMove, Target: d.Key, From: a.LocalPath, To: d.Path, Note: "already moved; recording it",
 				Run: recordMove(d.Key, a.LocalPath, d.Path)}}
+			return actions
 		case d.Path != a.LocalPath && there.Exists:
 			p.Blocked = append(p.Blocked, Blocked{Target: d.Key, Reason: "gone from " + a.LocalPath + ", and " + Occupied(d.Path, there)})
 			return nil
 		default:
-			return []Action{{Kind: KindClone, Target: d.Key, From: d.URL, To: d.Path, Note: "gone from disk; cloning it again",
+			actions := []Action{{Kind: KindClone, Target: d.Key, From: d.URL, To: d.Path, Note: "gone from disk; cloning it again",
 				Run: cloneRepo(d, false)}}
+			return actions
 		}
 	}
 	if here.Err != nil {
@@ -139,7 +143,8 @@ func planTrackedRepo(p *Plan, d Repo, a *state.RepoState, sameKey bool, seen See
 	actions = append(actions, planURL(p, d, a, here, overwrite)...)
 	actions = append(actions, PlanConfig(p, KindConfig, d.Key, d.Config, a.ManagedConfig, here.Config, overwrite, false,
 		func(k, v string, unset, recordOnly bool) RunFunc {
-			return setConfig(d.Key, a.LocalPath, k, v, unset, recordOnly)
+			run := setConfig(d.Key, a.LocalPath, k, v, unset, recordOnly)
+			return run
 		})...)
 	if !d.Pinned && d.Path != a.LocalPath {
 		there := seen.At(d.Path)
@@ -156,17 +161,21 @@ func planTrackedRepo(p *Plan, d Repo, a *state.RepoState, sameKey bool, seen See
 func planURL(p *Plan, d Repo, a *state.RepoState, here Copy, overwrite bool) []Action {
 	want, recorded, have := d.URL, a.CloneURL, here.Origin
 	set := func(from, note string) []Action {
-		return []Action{{Kind: KindURL, Target: d.Key, From: from, To: want, Note: note, Run: setURL(d.Key, a.LocalPath, want)}}
+		actions := []Action{{Kind: KindURL, Target: d.Key, From: from, To: want, Note: note, Run: setURL(d.Key, a.LocalPath, want)}}
+		return actions
 	}
 	switch {
 	case have == want && recorded == want:
 		return nil
 	case have == want:
-		return set(recorded, "already set; recording it")
+		actions := set(recorded, "already set; recording it")
+		return actions
 	case have == recorded:
-		return set(recorded, "")
+		actions := set(recorded, "")
+		return actions
 	case overwrite:
-		return set(repourl.Redact(have), "changed by hand; restoring")
+		actions := set(repourl.Redact(have), "changed by hand; restoring")
+		return actions
 	default:
 		// An origin set by hand may embed a token: it is shown redacted.
 		p.Drift = append(p.Drift, Drift{Target: d.Key, What: "origin URL", Recorded: recorded, Found: repourl.Redact(OrUnset(have)), Wanted: want})
@@ -240,13 +249,17 @@ func OrUnset(v string) string {
 func Occupied(path string, c Copy) string {
 	switch {
 	case c.Err != nil:
-		return fmt.Sprintf("%s can't be read: %v", path, c.Err)
+		why := fmt.Sprintf("%s can't be read: %v", path, c.Err)
+		return why
 	case !c.IsRepo:
-		return path + " is already taken by something that isn't a git repository"
+		why := path + " is already taken by something that isn't a git repository"
+		return why
 	case c.Origin != "":
-		return path + " already holds a clone of " + repourl.Redact(c.Origin)
+		why := path + " already holds a clone of " + repourl.Redact(c.Origin)
+		return why
 	default:
-		return path + " already holds another repository"
+		why := path + " already holds another repository"
+		return why
 	}
 }
 
@@ -255,7 +268,7 @@ func Occupied(path string, c Copy) string {
 // provider has archived it. A repo moved meanwhile is left to the run that
 // moved it.
 func recordRepo(d Repo, here Copy) Observation {
-	return func(ctx context.Context) func(*state.State) {
+	record := func(ctx context.Context) func(*state.State) {
 		copyID := here.CopyID
 		if copyID == "" {
 			id, err := gitops.CopyID(ctx, here.Path)
@@ -263,7 +276,7 @@ func recordRepo(d Repo, here Copy) Observation {
 				copyID = id
 			}
 		}
-		return func(st *state.State) {
+		change := func(st *state.State) {
 			a := st.Repos[d.Key]
 			if a == nil || a.LocalPath != here.Path {
 				return
@@ -279,7 +292,9 @@ func recordRepo(d Repo, here Copy) Observation {
 				a.IsArchived = d.Found.IsArchived
 			}
 		}
+		return change
 	}
+	return record
 }
 
 // cloneRepo clones d to its path, or with adopt takes the clone already
@@ -290,7 +305,7 @@ func recordRepo(d Repo, here Copy) Observation {
 // all be checked out, or whose hooks failed, is whole otherwise: it is
 // recorded, and the failure reported.
 func cloneRepo(d Repo, adopt bool) RunFunc {
-	return func(ctx context.Context, env *Env) (Outcome, error) {
+	run := func(ctx context.Context, env *Env) (Outcome, error) {
 		var partly error
 		if !adopt {
 			err := cloneInto(ctx, env, d)
@@ -359,6 +374,7 @@ func cloneRepo(d Repo, adopt bool) RunFunc {
 		}}
 		return outcome, partly
 	}
+	return run
 }
 
 func cloneInto(ctx context.Context, env *Env, d Repo) error {
@@ -368,23 +384,26 @@ func cloneInto(ctx context.Context, env *Env, d Repo) error {
 	}
 	ctx, cancel := ctxutil.WithTimeout(ctx, env.CloneTimeout)
 	defer cancel()
-	return ctxutil.TimedOut(ctx, gitops.Clone(ctx, d.URL, d.Path, CloneOptions(sshKey, d.Clone)), "clone", env.CloneTimeout, "sync.clone_timeout")
+	err := ctxutil.TimedOut(ctx, gitops.Clone(ctx, d.URL, d.Path, CloneOptions(sshKey, d.Clone)), "clone", env.CloneTimeout, "sync.clone_timeout")
+	return err
 }
 
 // PostCloneHook is the post_clone hook of the clone of repo key at path.
 func PostCloneHook(key, path string, commands []string) hook.Hook {
-	return hook.Hook{Event: hook.PostClone, Commands: commands, Dir: path, Name: key, Env: hook.Env{Repo: key, Source: path}}
+	postClone := hook.Hook{Event: hook.PostClone, Commands: commands, Dir: path, Name: key, Env: hook.Env{Repo: key, Source: path}}
+	return postClone
 }
 
 // CloneOptions is how gitstead clones a repo with clone config c, fetching
 // with sshKey ("" for ssh's own choice), and shapes each checkout of it.
 func CloneOptions(sshKey string, c config.CloneConfig) gitops.CloneOptions {
-	return gitops.CloneOptions{
+	cloneOptions := gitops.CloneOptions{
 		SSHKey: sshKey,
 		Filter: c.Filter,
 		Depth:  c.Depth,
 		Shape:  gitops.Shape{Sparse: c.Sparse, Submodules: c.Submodules, SkipLFS: c.SkipLFS()},
 	}
+	return cloneOptions
 }
 
 // IgnoredRules is how a repo's ignored files are carried and kept, as config c
@@ -421,7 +440,7 @@ func WriteManagedConfig(ctx context.Context, path string, want, have map[string]
 }
 
 func renameRepo(old string, d Repo) RunFunc {
-	return func(context.Context, *Env) (Outcome, error) {
+	run := func(context.Context, *Env) (Outcome, error) {
 		outcome := Outcome{Record: func(st *state.State) error {
 			a := st.Repos[old]
 			if a == nil {
@@ -438,10 +457,11 @@ func renameRepo(old string, d Repo) RunFunc {
 		}}
 		return outcome, nil
 	}
+	return run
 }
 
 func retag(d Repo) RunFunc {
-	return func(context.Context, *Env) (Outcome, error) {
+	run := func(context.Context, *Env) (Outcome, error) {
 		outcome := Outcome{Record: func(st *state.State) error {
 			a, err := trackedRepo(st, d.Key)
 			if err != nil {
@@ -452,12 +472,13 @@ func retag(d Repo) RunFunc {
 		}}
 		return outcome, nil
 	}
+	return run
 }
 
 // setURL sets the origin URL of the copy at path, where the repo key was
 // when the plan was made.
 func setURL(key, path, url string) RunFunc {
-	return func(ctx context.Context, _ *Env) (Outcome, error) {
+	run := func(ctx context.Context, _ *Env) (Outcome, error) {
 		have, err := gitops.Git(ctx, path, "remote", "get-url", "origin")
 		if err != nil || have != url {
 			err = gitops.SetOriginURL(ctx, path, url)
@@ -474,12 +495,13 @@ func setURL(key, path, url string) RunFunc {
 		}}
 		return outcome, nil
 	}
+	return run
 }
 
 // setConfig sets or unsets one managed git config key of the copy at path,
 // where the repo key was when the plan was made.
 func setConfig(key, path, name, value string, unset, recordOnly bool) RunFunc {
-	return func(ctx context.Context, _ *Env) (Outcome, error) {
+	run := func(ctx context.Context, _ *Env) (Outcome, error) {
 		if !recordOnly {
 			err := WriteConfig(ctx, path, name, value, unset)
 			if err != nil {
@@ -495,6 +517,7 @@ func setConfig(key, path, name, value string, unset, recordOnly bool) RunFunc {
 		}}
 		return outcome, nil
 	}
+	return run
 }
 
 func trackedRepo(st *state.State, key string) (*state.RepoState, error) {
@@ -509,9 +532,11 @@ func trackedRepo(st *state.State, key string) (*state.RepoState, error) {
 // WriteConfig sets or unsets one git config key in the copy at path.
 func WriteConfig(ctx context.Context, path, name, value string, unset bool) error {
 	if unset {
-		return gitops.UnsetLocalConfig(ctx, path, name)
+		err := gitops.UnsetLocalConfig(ctx, path, name)
+		return err
 	}
-	return gitops.SetLocalConfig(ctx, path, name, value)
+	err := gitops.SetLocalConfig(ctx, path, name, value)
+	return err
 }
 
 // RecordConfig records a managed key's new value, or that it is no longer
@@ -540,14 +565,14 @@ func RecordConfig(managed *map[string]string, name, value string, unset bool) {
 // parent directories it emptied, so no other move or clone of this run has a
 // directory removed from under it.
 func moveRepo(key, from, to string) RunFunc {
-	return func(ctx context.Context, env *Env) (Outcome, error) {
+	run := func(ctx context.Context, env *Env) (Outcome, error) {
 		release, err := gitops.LockRepo(ctx, from, true, env.LockWait)
 		if err != nil {
 			return Outcome{}, err
 		}
 		var copies []string
 		var unsynced error
-		return Outcome{
+		outcome := Outcome{
 			Release: release,
 			Record: func(st *state.State) error {
 				err := pathutil.MkdirAll(filepath.Dir(to), 0o755)
@@ -581,8 +606,10 @@ func moveRepo(key, from, to string) RunFunc {
 				}
 				return "", err
 			},
-		}, nil
+		}
+		return outcome, nil
 	}
+	return run
 }
 
 // copiesOf lists the workspace copies made from repo key, which is now at
@@ -625,19 +652,22 @@ func reconnectCopies(ctx context.Context, copies []string, from, to string) erro
 }
 
 func recordMove(key, from, to string) RunFunc {
-	return func(context.Context, *Env) (Outcome, error) {
+	run := func(context.Context, *Env) (Outcome, error) {
 		var copies []string
-		return Outcome{
+		outcome := Outcome{
 			Record: func(st *state.State) error {
 				recordMoved(st, key, to)
 				copies = copiesOf(st, key, to)
 				return nil
 			},
 			After: func(ctx context.Context) (string, error) {
-				return "", reconnectCopies(ctx, copies, from, to)
+				err := reconnectCopies(ctx, copies, from, to)
+				return "", err
 			},
-		}, nil
+		}
+		return outcome, nil
 	}
+	return run
 }
 
 func recordMoved(st *state.State, key, to string) {

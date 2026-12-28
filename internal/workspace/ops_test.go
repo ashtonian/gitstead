@@ -17,7 +17,8 @@ func TestRunsByRepo(t *testing.T) {
 	source := filepath.Join(root, "src")
 	git := func(dir string, args ...string) {
 		t.Helper()
-		if _, err := gitops.Git(ctx, dir, args...); err != nil {
+		_, err := gitops.Git(ctx, dir, args...)
+		if err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -33,7 +34,8 @@ func TestRunsByRepo(t *testing.T) {
 	git(root, "clone", "-q", source, clone)
 	targets = []Located{targets[0], {Agent: "agent-3", Copy: Copy{Path: clone}}, targets[1]}
 
-	if got, want := runsByRepo(ctx, targets), [][]int{{0, 2}, {1}}; !reflect.DeepEqual(got, want) {
+	got, want := runsByRepo(ctx, targets), [][]int{{0, 2}, {1}}
+	if !reflect.DeepEqual(got, want) {
 		t.Errorf("runsByRepo = %v, want %v", got, want)
 	}
 }

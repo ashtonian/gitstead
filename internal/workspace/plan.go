@@ -46,7 +46,10 @@ type Scope struct {
 	Grow map[string][]string
 }
 
-func (s Scope) covers(name string) bool { return s.Only == nil || s.Only(name) }
+func (s Scope) covers(name string) bool {
+	covered := s.Only == nil || s.Only(name)
+	return covered
+}
 
 // Compute plans what config asks of workspaces and, with scope.Repos, of
 // tracked repos. Repos a workspace names by path or URL that aren't tracked
@@ -87,9 +90,11 @@ func Apply(ctx context.Context, cfg *config.Config, env *reconcile.Env, p *recon
 	}
 	results := repos.Apply(ctx, env, include)
 	_, fresh := Compute(ctx, cfg, env.State, Scope{Only: scope.Only, Extra: scope.Extra, Grow: scope.Grow}).Split()
-	return append(results, fresh.Apply(ctx, env, func(a reconcile.Action) bool {
-		return include(a) && (!a.Disruptive || shown[a.Identity()])
+	results2 := append(results, fresh.Apply(ctx, env, func(a reconcile.Action) bool {
+		applies := include(a) && (!a.Disruptive || shown[a.Identity()])
+		return applies
 	})...)
+	return results2
 }
 
 // declaration is a workspace config or the command line declares.
@@ -416,7 +421,8 @@ func (pl *planner) existing(spec *Spec, r Replica, c Copy, rec *state.CopyState,
 	name, agent, path := spec.Name, r.Agent, c.Path
 	pl.p.Actions = append(pl.p.Actions, reconcile.PlanConfig(pl.p, KindCopyConfig, target, c.Config, rec.ManagedConfig, here.Config, pl.overwrite, true,
 		func(k, v string, unset, recordOnly bool) reconcile.RunFunc {
-			return setCopyConfig(name, agent, path, k, v, unset, recordOnly)
+			run := setCopyConfig(name, agent, path, k, v, unset, recordOnly)
+			return run
 		})...)
 }
 
@@ -446,7 +452,8 @@ func (pl *planner) isCopy(spec *Spec, here reconcile.Copy, c Copy, copyID string
 		return false
 	}
 	if copyID != "" && here.CopyID != "" {
-		return here.CopyID == copyID
+		same := here.CopyID == copyID
+		return same
 	}
 	if c.Source == "" {
 		return false
@@ -462,7 +469,8 @@ func (pl *planner) isCopy(spec *Spec, here reconcile.Copy, c Copy, copyID string
 	if here.Config["remote."+gitops.SourceRemote+".url"] == c.Source {
 		return true
 	}
-	return here.Is(c.Repo, "")
+	same := here.Is(c.Repo, "")
+	return same
 }
 
 // settingsChanged describes how the recorded workspace's own settings differ
@@ -520,7 +528,8 @@ func copyTarget(workspace, agent, replicaPath, copyPath string) string {
 	if copyPath != replicaPath {
 		rel, err := filepath.Rel(replicaPath, copyPath)
 		if err == nil && !strings.HasPrefix(rel, "..") {
-			return target + "/" + filepath.ToSlash(rel)
+			inner := target + "/" + filepath.ToSlash(rel)
+			return inner
 		}
 	}
 	return target
@@ -529,5 +538,6 @@ func copyTarget(workspace, agent, replicaPath, copyPath string) string {
 // within reports whether path is inside dir.
 func within(path, dir string) bool {
 	rel, err := filepath.Rel(dir, path)
-	return err == nil && rel != "." && !strings.HasPrefix(rel, "..")
+	inside := err == nil && rel != "." && !strings.HasPrefix(rel, "..")
+	return inside
 }

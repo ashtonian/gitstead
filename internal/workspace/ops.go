@@ -25,7 +25,8 @@ func ForEach(ctx context.Context, targets []Located, concurrency int, fn func(co
 	for i := range targets {
 		runs[i] = []int{i}
 	}
-	return forEachRun(ctx, targets, runs, concurrency, fn)
+	results := forEachRun(ctx, targets, runs, concurrency, fn)
+	return results
 }
 
 // ForEachByRepo is ForEach, except that targets sharing a git repository --
@@ -34,7 +35,8 @@ func ForEach(ctx context.Context, targets []Located, concurrency int, fn func(co
 // lock a ref another holds, and a repo in which another command holds a ref
 // lock looks busy.
 func ForEachByRepo(ctx context.Context, targets []Located, concurrency int, fn func(context.Context, Located) (string, bool, error)) []OpResult {
-	return forEachRun(ctx, targets, runsByRepo(ctx, targets), concurrency, fn)
+	results := forEachRun(ctx, targets, runsByRepo(ctx, targets), concurrency, fn)
+	return results
 }
 
 // runsByRepo groups targets, by index and in order, by the git repository
@@ -45,8 +47,9 @@ func runsByRepo(ctx context.Context, targets []Located) [][]int {
 	runOf := map[string]int{}
 	for i, t := range targets {
 		repo := gitops.ResolveGitDirs(ctx, t.Path).CommonDir
-		if real, err := filepath.EvalSymlinks(repo); err == nil {
-			repo = real // git names a worktree's common dir by its real path
+		resolved, err := filepath.EvalSymlinks(repo)
+		if err == nil {
+			repo = resolved // git names a worktree's common dir by its real path
 		}
 		n, ok := runOf[repo]
 		if !ok {

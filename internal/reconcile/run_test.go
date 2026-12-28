@@ -15,28 +15,33 @@ import (
 
 // recordOnly is an action with no disk work that records key.
 func recordOnly(target string) Action {
-	return Action{Kind: KindTags, Target: target, Run: func(context.Context, *Env) (Outcome, error) {
-		return Outcome{Record: func(st *state.State) error {
+	action := Action{Kind: KindTags, Target: target, Run: func(context.Context, *Env) (Outcome, error) {
+		outcome := Outcome{Record: func(st *state.State) error {
 			st.Repos[target] = &state.RepoState{}
 			return nil
-		}}, nil
+		}}
+		return outcome, nil
 	}}
+	return action
 }
 
 func failing(target string, err error) Action {
-	return Action{Kind: KindURL, Target: target, Run: func(context.Context, *Env) (Outcome, error) {
+	action := Action{Kind: KindURL, Target: target, Run: func(context.Context, *Env) (Outcome, error) {
 		return Outcome{}, err
 	}}
+	return action
 }
 
 func memEnv(concurrency int) (*Env, *state.State) {
 	st := &state.State{Repos: map[string]*state.RepoState{}}
 	var mu sync.Mutex
-	return &Env{State: st, Concurrency: concurrency, Update: func(ctx context.Context, change func(*state.State) error) error {
+	env := &Env{State: st, Concurrency: concurrency, Update: func(ctx context.Context, change func(*state.State) error) error {
 		mu.Lock()
 		defer mu.Unlock()
-		return change(st)
-	}}, st
+		err := change(st)
+		return err
+	}}
+	return env, st
 }
 
 func TestApply_SkipsTheRestOfAFailedTarget(t *testing.T) {
@@ -76,7 +81,8 @@ func TestApply_ActionsWorkWhileARecordIsSaved(t *testing.T) {
 			if writes == 1 {
 				<-release
 			}
-			return change(st)
+			err := change(st)
+			return err
 		}}
 		p := &Plan{Actions: []Action{recordOnly("a"), recordOnly("b"), recordOnly("c")}}
 
@@ -131,13 +137,15 @@ func BenchmarkApply_Records(b *testing.B) {
 			LocalPath: "/Users/me/projects/" + key, CloneURL: "git@github.com:" + key + ".git", Cloned: true, Tags: []string{"work"}}
 		actions = append(actions, Action{Kind: KindTags, Target: key, Run: retag(Repo{Key: key, Tags: []string{"work", "go"}})})
 	}
-	if err := st.Save(); err != nil {
+	err = st.Save()
+	if err != nil {
 		b.Fatal(err)
 	}
 	writes := 0
 	env := &Env{State: st, Concurrency: 8, Update: func(ctx context.Context, change func(*state.State) error) error {
 		writes++
-		return st.Update(ctx, time.Minute, change)
+		err := st.Update(ctx, time.Minute, change)
+		return err
 	}}
 	for b.Loop() {
 		for _, r := range (&Plan{Actions: actions}).Apply(context.Background(), env, All) {
