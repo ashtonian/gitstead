@@ -77,9 +77,9 @@ The **inventory** subsystem -- `config`, `discovery`, `reconcile`, `gitops`,
 `state` -- tracks repositories: discover, clone, fetch, back up, archive. The
 **workspaces** subsystem -- `workspace`, `agent`, `launch`, `activity`, `view`
 -- puts agents on repos. Workspaces depend on the inventory, never the
-reverse; `cmd` is the only package that sees both, and only to wire a command
-that spans them (`apply`, or `remove` refusing a repo agents' copies are made
-from). The [code map](#code-map) lists every package.
+reverse. What spans both sits above them: `converge` plans and applies across
+repos and workspaces, and `cmd` wires the commands that touch both (`remove`
+refusing a repo agents' copies are made from). The [code map](#code-map) lists every package.
 
 ## Where things live
 
@@ -458,11 +458,13 @@ The ones that shape the code most:
 | `internal/config` | Loading (on [`github.com/ashtonian/pkg/config`](https://github.com/ashtonian/pkg/tree/main/config)), config fragments in `config.d` (`fragments.go`: finding and checking each file; `merge.go`: the merge rules, machine aliases included), defaults, validation, per-repo overrides, per-machine sections (`machines.go`), SSH key and protocol resolution, and editing the config file in place (`edit.go`), refusing what a fragment sets. |
 | `internal/discovery` | Provider clients (GitHub, GitLab, Gitea/Forgejo), rule filtering, stale detection. |
 | `internal/forge` | The pull and merge requests workspaces publish: opening, reading and merging them through `gh`, `glab` and the Gitea/Forgejo API, and what keeps one from being merged. |
-| `internal/reconcile` | Desired vs recorded vs on-disk for tracked repos, and the plan engine: applies changes, several repos at once, then serial ones. |
+| `internal/converge` | Reconciling everything: discovering, planning repos and workspaces together, applying a plan and recording each change in the operation log. |
+| `internal/reconcile` | Desired vs recorded vs on-disk for tracked repos, and the actions that close the gap. |
+| `internal/plan` | The plan engine: a plan's actions, drift and blocked changes, and applying them, several repos at once, then serial ones. |
 | `internal/state` | The state file: schema, migrations, locking, atomic writes, and `GroupCommit`, which saves concurrent changes in one write. |
 | `internal/filelock` | Waiting for the locks on gitstead's own files (on [`github.com/ashtonian/pkg/state`](https://github.com/ashtonian/pkg/tree/main/state)): how long, what an interrupt does, and the error for a lock another run holds. |
 | `internal/gitops` | Everything that runs git: clone, fetch, status, snapshots, backups, restore, archives, upkeep (`maintain.go`), copy IDs, worktrees, and telling work merged by squash or rebase from work that isn't (`landed.go`). |
-| `internal/workspace` | Workspaces: resolving config into replicas and copies, planning their changes on the reconcile engine, making, moving and removing copies, health and what a copy is compared with (which `ws pull` brings it up to). Depends on the inventory, never the reverse. |
+| `internal/workspace` | Workspaces: resolving config into replicas and copies, planning their changes, making, moving and removing copies, health and what a copy is compared with (which `ws pull` brings it up to). Depends on the inventory, never the reverse. |
 | `internal/hook` | Running `post_clone` and `post_create` hooks: environment, timeouts, logs. |
 | `internal/agent` | Running agents: profile commands, the lease that marks an agent running, subagents' claims, and `ws run` itself. |
 | `internal/launch` | Fleets' terminals: the launch plan, and the tmux, iTerm, Muxy and plugin launchers; Muxy projects kept in step with workspaces (`sync_projects`). |
@@ -471,6 +473,7 @@ The ones that shape the code most:
 | `internal/jump` | Matching a short query to a repo, workspace, agent or copy, for `cd`, `path` and `open`. |
 | `internal/setup` | `gitstead setup`'s logic: detecting what the machine has, proposing answers, rendering them into config, checking it, and the shell's startup-file line. |
 | `internal/repourl` | Parsing remote URLs into host/owner/name keys. |
+| `internal/human` | Writing values as people read them: ages, sizes, paths, and the one line of a message that matters. |
 | `internal/pathtemplate`, `internal/pathutil`, `internal/shellutil`, `internal/ctxutil`, `internal/procutil` | Path templates; deletion guards, renames that never replace, moves across filesystems and durable writes; shell quoting; optional deadlines; commands that never prompt and die with their context. |
 | `internal/proclist` | Which processes work in a folder or hold a file open, from `/proc` on Linux and `lsof` on macOS: what keeps a folder from being deleted under them, and what still holds a lease whose run is gone. |
 | `internal/gitenv` | Dropping the variables that tie git to the caller's repository (`GIT_DIR` and the rest), before anything is started. |
