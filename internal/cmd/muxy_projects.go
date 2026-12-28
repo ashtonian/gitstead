@@ -1,6 +1,7 @@
 package cmd
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -8,6 +9,7 @@ import (
 	"os"
 	"slices"
 
+	"github.com/ashtonian/gitstead/internal/human"
 	"github.com/ashtonian/gitstead/internal/launch"
 	"github.com/ashtonian/gitstead/internal/state"
 )
@@ -27,66 +29,66 @@ const muxyProjectsLock = "muxy-projects"
 //
 // It never fails the command. What goes wrong is logged, noted on stderr
 // unless --quiet, and tried again by the next command.
-func SyncMuxyProjects(c *Context) {
-	if c.cfg == nil || c.st == nil || !c.cfg.Launchers.Muxy.SyncProjects {
+func SyncMuxyProjects(ctx context.Context, rt *Runtime) {
+	s := rt.openedSession()
+	if s == nil || !s.cfg.Launchers.Muxy.SyncProjects {
 		return
 	}
-	interrupted := c.GoCtx().Err()
+	interrupted := ctx.Err()
 	if interrupted != nil {
 		return
 	}
-	cfg := c.cfg
-	log := c.Logger()
+	cfg, st, log := s.cfg, s.st, s.log
 
-	// The command recorded what it did through c.st, so it shows whether
+	// The command recorded what it did through st, so it shows whether
 	// the command changed any workspace; most didn't, and stop here.
-	want, active, _ := muxyProjectPlan(c.st)
+	want, active, _ := muxyProjectPlan(st)
 	inStep := launch.ProjectsInStep(want, active)
-	if inStep && !c.verifyMuxyProjects {
+	if inStep && !rt.verifyMuxyProjects {
 		return
 	}
-	release, err := c.st.WaitRunLock(c.GoCtx(), muxyProjectsLock, cfg.LockTimeout)
+	release, err := st.WaitRunLock(ctx, muxyProjectsLock, cfg.LockTimeout)
 	if err != nil {
-		noteMuxyProjects(c, "waiting for another gitstead syncing them", err)
+		noteMuxyProjects(ctx, rt, "waiting for another gitstead syncing them", err)
 		return
 	}
 	defer release()
 	// The latest state, now that no other sync can change its projects.
-	err = c.st.Reload()
+	err = st.Reload()
 	if err != nil {
-		noteMuxyProjects(c, "reading state", err)
+		noteMuxyProjects(ctx, rt, "reading state", err)
 		return
 	}
 	var held []state.MuxyProject
-	want, active, held = muxyProjectPlan(c.st)
+	want, active, held = muxyProjectPlan(st)
 	inStep = launch.ProjectsInStep(want, active)
-	if inStep && !c.verifyMuxyProjects {
+	if inStep && !rt.verifyMuxyProjects {
 		// Another command synced them meanwhile.
 		return
 	}
-	m := &launch.Muxy{Opts: cfg.Launchers.Muxy, Env: launch.ProcessEnv(nil)}
-	kept, changes, err := m.SyncProjects(c.GoCtx(), want, active)
+	m := &launch.Muxy{Opts: cfg.Launchers.Muxy, Env: launch.ProcessEnv(rt.Getenv, rt.In, rt.Out, rt.Err, nil)}
+	kept, changes, err := m.SyncProjects(ctx, want, active)
 	if errors.Is(err, launch.ErrNoMuxyServer) {
 		log.Info("muxy projects not synced", slog.String("reason", "no muxy server runs here"), slog.Any("error", err))
-		if !c.Quiet && !inStep {
-			fmt.Fprintln(os.Stderr, "note: no Muxy server runs here, so workspace projects sync the next time one does.")
+		if !rt.Quiet && !inStep {
+			fmt.Fprintln(rt.Err, "note: no Muxy server runs here, so workspace projects sync the next time one does.")
 		}
 		return
 	}
 	if err != nil {
-		noteMuxyProjects(c, "reading Muxy's projects", err)
+		noteMuxyProjects(ctx, rt, "reading Muxy's projects", err)
 		return
 	}
 
 	kept = append(kept, held...)
-	err = c.st.Update(c.GoCtx(), cfg.LockTimeout, func(st *state.State) error {
-		st.MuxyProjects = kept
+	err = st.Update(ctx, cfg.LockTimeout, func(fresh *state.State) error {
+		fresh.MuxyProjects = kept
 		return nil
 	})
 	if err != nil {
-		noteMuxyProjects(c, "recording them", err)
+		noteMuxyProjects(ctx, rt, "recording them", err)
 	}
-	reportMuxyProjects(c, changes)
+	reportMuxyProjects(ctx, rt, changes)
 }
 
 // muxyProjectPlan reads what SyncProjects works from out of st: the
@@ -119,8 +121,8 @@ func muxyProjectPlan(st *state.State) (want []launch.ProjectWant, active, held [
 
 // reportMuxyProjects logs each change SyncProjects made and prints those
 // worth a line.
-func reportMuxyProjects(c *Context, changes []launch.ProjectChange) {
-	log := c.Logger()
+func reportMuxyProjects(ctx context.Context, rt *Runtime, changes []launch.ProjectChange) {
+	log := rt.Logger(ctx)
 	for _, ch := range changes {
 		attrs := []any{
 			slog.String("action", string(ch.Action)),
@@ -135,8 +137,8 @@ func reportMuxyProjects(c *Context, changes []launch.ProjectChange) {
 		case ch.Action == launch.ProjectFailed:
 			attrs = append(attrs, slog.Any("error", ch.Err))
 			log.Warn("syncing muxy project", attrs...)
-			if !c.Quiet {
-				fmt.Fprintf(os.Stderr, "note: Muxy project for %s: %s: %v\n", ch.Workspace, ch.Detail, ch.Err)
+			if !rt.Quiet {
+				fmt.Fprintf(rt.Err, "note: Muxy project for %s: %s: %v\n", ch.Workspace, ch.Detail, ch.Err)
 			}
 			continue
 		case ch.Action == launch.ProjectReleased, ch.Repeat:
@@ -144,17 +146,17 @@ func reportMuxyProjects(c *Context, changes []launch.ProjectChange) {
 			continue
 		}
 		log.Info("muxy project synced", attrs...)
-		if c.Quiet {
+		if rt.Quiet {
 			continue
 		}
-		line := muxyProjectLine(ch)
-		fmt.Println(line)
+		line := muxyProjectLine(ch, rt.home())
+		fmt.Fprintln(rt.Out, line)
 	}
 }
 
 // muxyProjectLine is the line printed for a change people want to see.
-func muxyProjectLine(ch launch.ProjectChange) string {
-	dir := tildify(ch.Dir)
+func muxyProjectLine(ch launch.ProjectChange, home string) string {
+	dir := human.Tildify(ch.Dir, home)
 	switch ch.Action {
 	case launch.ProjectAdded:
 		line := fmt.Sprintf("Muxy project for %s added (%s)", ch.Workspace, dir)
@@ -173,9 +175,9 @@ func muxyProjectLine(ch launch.ProjectChange) string {
 
 // noteMuxyProjects reports a step of SyncMuxyProjects that failed, which
 // leaves Muxy's projects as they were.
-func noteMuxyProjects(c *Context, step string, err error) {
-	c.Logger().Warn("syncing muxy projects", slog.String("step", step), slog.Any("error", err))
-	if !c.Quiet {
-		fmt.Fprintf(os.Stderr, "note: Muxy projects not synced: %s: %v\n", step, err)
+func noteMuxyProjects(ctx context.Context, rt *Runtime, step string, err error) {
+	rt.Logger(ctx).Warn("syncing muxy projects", slog.String("step", step), slog.Any("error", err))
+	if !rt.Quiet {
+		fmt.Fprintf(rt.Err, "note: Muxy projects not synced: %s: %v\n", step, err)
 	}
 }

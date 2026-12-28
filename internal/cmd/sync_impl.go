@@ -1,11 +1,11 @@
 package cmd
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"log/slog"
 	"maps"
-	"os"
 	"slices"
 	"strings"
 	"time"
@@ -15,25 +15,27 @@ import (
 	"github.com/ashtonian/gitstead/internal/filelock"
 	"github.com/ashtonian/gitstead/internal/gitops"
 	"github.com/ashtonian/gitstead/internal/hook"
+	"github.com/ashtonian/gitstead/internal/human"
 	"github.com/ashtonian/gitstead/internal/logfile"
 	"github.com/ashtonian/gitstead/internal/notify"
+	"github.com/ashtonian/gitstead/internal/plan"
 	"github.com/ashtonian/gitstead/internal/reconcile"
 	"github.com/ashtonian/gitstead/internal/scheduler"
 	"github.com/ashtonian/gitstead/internal/state"
 	"github.com/ashtonian/gitstead/internal/workspace"
 )
 
-func (c *SyncCmd) Run(ctx *Context) error {
-	ctx.verifyMuxyProjects = true
-	cfg, err := ctx.LoadConfig()
+func (c *SyncCmd) Run(ctx context.Context, rt *Runtime) error {
+	rt.verifyMuxyProjects = true
+	cfg, err := rt.LoadConfig(ctx)
 	if err != nil {
 		return err
 	}
-	st, err := ctx.LoadState()
+	st, err := rt.LoadState()
 	if err != nil {
 		return err
 	}
-	pass, err := selection{c.Repos, c.Tag, c.Set}.predicate(cfg)
+	pass, err := reconcile.Selection{Repos: c.Repos, Tag: c.Tag, Set: c.Set}.Predicate(cfg)
 	if err != nil {
 		return err
 	}
@@ -41,15 +43,15 @@ func (c *SyncCmd) Run(ctx *Context) error {
 	// Syncs don't overlap; a scheduled one that finds another running is
 	// routine. Other commands only wait on the state lock, which this run
 	// takes just long enough to record each change.
-	release, err := st.RunLock(ctx.GoCtx(), "sync")
+	release, err := st.RunLock(ctx, "sync")
 	if err != nil {
 		if !errors.Is(err, filelock.ErrLocked) {
 			return err
 		}
-		if !ctx.Quiet {
-			fmt.Fprintln(os.Stderr, "Another sync is running, skipping.")
+		if !rt.Quiet {
+			fmt.Fprintln(rt.Err, "Another sync is running, skipping.")
 		}
-		err = ctx.finish(map[string]string{"skipped": "another sync is running"}, nil)
+		err = rt.finish(map[string]string{"skipped": "another sync is running"}, nil)
 		return err
 	}
 	defer release()
@@ -59,9 +61,9 @@ func (c *SyncCmd) Run(ctx *Context) error {
 		return err
 	}
 
-	log := ctx.Logger()
-	rotateScheduleLogs(st, os.Getenv(scheduler.LogEnv), log)
-	pruneHookLogs(cfg, st, time.Now(), log)
+	log := rt.Logger(ctx)
+	rotateScheduleLogs(st, rt.Getenv(scheduler.LogEnv), log)
+	pruneHookLogs(rt, cfg, st, log)
 	var failures []syncError
 	tried := 0
 	var doc syncJSON
@@ -71,10 +73,10 @@ func (c *SyncCmd) Run(ctx *Context) error {
 	scope := reconcile.Scope{}
 	var results []discovery.DiscoverResult
 	if cfg.Sync.AutoDiscover && !c.NoDiscover {
-		if !ctx.Quiet {
-			fmt.Println("Discovering repos (auto-discover enabled)...")
+		if !rt.Quiet {
+			fmt.Fprintln(rt.Out, "Discovering repos (auto-discover enabled)...")
 		}
-		results, scope.Discovered, err = discovery.RunDiscovery(ctx.GoCtx(), cfg, "", c.Tag)
+		results, scope.Discovered, err = discovery.RunDiscovery(ctx, cfg, "", c.Tag)
 		if err != nil {
 			log.Warn("auto-discovery failed", "error", err)
 		} else {
@@ -86,9 +88,9 @@ func (c *SyncCmd) Run(ctx *Context) error {
 			}
 		}
 	}
-	plan := reconcile.Compute(ctx.GoCtx(), cfg, st, scope)
-	changes := applyAuto(ctx, cfg, st, plan, reconcile.AutoFilter(cfg.Reconcile.Auto))
-	changeErrs, changesTried := changeErrors(changes, plan), len(changes)+len(plan.Blocked)
+	planned := rt.repoPlanner(cfg, st).Compute(ctx, cfg, st, scope)
+	applied := applyAuto(ctx, rt, cfg, st, planned, plan.AutoFilter(cfg.Reconcile.Auto))
+	changeErrs, changesTried := applied.Errors(), applied.Attempted()
 
 	// Judge staleness only if every rule succeeded. On a partial failure the
 	// discovered set is incomplete, and marking the missing repos stale (or
@@ -98,8 +100,8 @@ func (c *SyncCmd) Run(ctx *Context) error {
 		if discovery.AnyFailed(results) {
 			log.Warn("skipping stale detection: one or more discovery rules failed")
 		} else {
-			cleanup := staleCleanup(ctx, cfg, st)
-			outcome, staleErr := cleanup.Run(ctx.GoCtx(), st, discoveredKeys(scope.Discovered), scope.Rules)
+			cleanup := staleCleanup(ctx, rt, cfg, st)
+			outcome, staleErr := cleanup.Run(ctx, st, discoveredKeys(scope.Discovered), scope.Rules)
 			tried++
 			if staleErr != nil {
 				failures = append(failures, syncError{repo: "stale cleanup", err: staleErr})
@@ -120,22 +122,22 @@ func (c *SyncCmd) Run(ctx *Context) error {
 
 	machine := ""
 	if offsiteWanted(cfg) {
-		machine, err = ensureMachine(ctx.GoCtx(), cfg, st)
+		machine, err = ensureMachine(ctx, cfg, st)
 		if err != nil {
 			err = fmt.Errorf("naming this machine for offsite refs: %w", err)
 			return err
 		}
 	}
-	jobs, skippedRecent := c.jobs(cfg, st, pass, machine)
+	jobs, skippedRecent := c.jobs(cfg, st, pass, machine, rt.Logger(ctx))
 	// Repos first: workspace clones are refreshed from what their repo's
 	// clone just fetched.
 	repoJobs, copyJobs := splitJobs(jobs)
-	outcomes := runCopies(ctx.GoCtx(), log, repoJobs, cfg.Concurrency)
-	outcomes = append(outcomes, runCopies(ctx.GoCtx(), log, copyJobs, cfg.Concurrency)...)
-	err = st.Update(ctx.GoCtx(), cfg.LockTimeout, func(st *state.State) error {
+	outcomes := runCopies(ctx, log, repoJobs, cfg.Concurrency)
+	outcomes = append(outcomes, runCopies(ctx, log, copyJobs, cfg.Concurrency)...)
+	err = st.Update(ctx, cfg.LockTimeout, func(st *state.State) error {
 		recordCopies(st, outcomes)
 		forgetFleets(cfg, st)
-		st.LastSync = time.Now()
+		st.LastSync = rt.Now()
 		return nil
 	})
 	if err != nil {
@@ -145,7 +147,7 @@ func (c *SyncCmd) Run(ctx *Context) error {
 
 	// Archive retention, once this run's backups and archives are recorded.
 	if cfg.Backup.ArchiveRetention > 0 {
-		pruned, err := pruneArchives(ctx, cfg, st, time.Now(), false)
+		pruned, err := pruneArchives(ctx, rt, cfg, st, rt.Now(), false)
 		doc.Archives = &pruned
 		tried += len(pruned.Deleted) + len(pruned.Failed)
 		for _, f := range pruned.Failed {
@@ -163,7 +165,7 @@ func (c *SyncCmd) Run(ctx *Context) error {
 	// Workspaces shrink once this run has fetched: whether a replica holds
 	// work is asked of its remote.
 	if !c.NoFetch {
-		retired, kept := shrinkWorkspaces(ctx, cfg, st, time.Now())
+		retired, kept := shrinkWorkspaces(ctx, rt, cfg, st, rt.Now())
 		doc.RetiredReplicas = retired
 		tried += len(retired) + len(kept)
 		for _, k := range kept {
@@ -177,7 +179,7 @@ func (c *SyncCmd) Run(ctx *Context) error {
 	// Where the requests ws publish opened stand. One that can't be read
 	// keeps what was last read of it, and is no reason for the sync to fail.
 	if !c.NoFetch {
-		requests, requestsErr := refreshRequests(ctx, cfg, st, c.requestsDue(cfg, st, pass, ctx.now()))
+		requests, requestsErr := refreshRequests(ctx, rt, cfg, st, c.requestsDue(cfg, st, pass, rt.Now()))
 		if requestsErr != nil {
 			return requestsErr
 		}
@@ -197,10 +199,10 @@ func (c *SyncCmd) Run(ctx *Context) error {
 	// Mirrors after fetches, which a slow mirror mustn't hold up.
 	mirrored := 0
 	if !c.NoFetch {
-		jobs, _ := mirrorJobs(cfg, st, pass, c.Force)
-		mirrors := runMirrors(ctx.GoCtx(), jobs, cfg.Concurrency)
+		jobs, _ := mirrorJobs(cfg, st, pass, c.Force, rt.Now)
+		mirrors := runMirrors(ctx, jobs, cfg.Concurrency)
 		doc.Mirrors = mirrorsJSON(mirrors)
-		recordMirrorsErr := recordMirrors(ctx.GoCtx(), cfg, st, mirrors)
+		recordMirrorsErr := recordMirrors(ctx, cfg, st, mirrors)
 		if recordMirrorsErr != nil {
 			recordingMirrorsErr := fmt.Errorf("recording mirrors: %w", recordMirrorsErr)
 			return recordingMirrorsErr
@@ -258,33 +260,33 @@ func (c *SyncCmd) Run(ctx *Context) error {
 	if doc.Archives != nil {
 		pruned = len(doc.Archives.Deleted)
 	}
-	logEvent(ctx, "sync", "", fmt.Sprintf("fetched=%d backed_up=%d mirrored=%d failed=%d skipped_recent=%d skipped_locked=%d maintained=%d temp_pack_bytes=%d archives_pruned=%d replicas_retired=%d",
+	rt.journal(ctx).Record(ctx, "sync", "", fmt.Sprintf("fetched=%d backed_up=%d mirrored=%d failed=%d skipped_recent=%d skipped_locked=%d maintained=%d temp_pack_bytes=%d archives_pruned=%d replicas_retired=%d",
 		fetched, backedUp, mirrored, len(failures), skippedRecent, skippedLocked, maintained, tempPackBytes, pruned, len(doc.RetiredReplicas)))
-	if !ctx.Quiet {
-		fmt.Printf("Synced: %d fetched, %d skipped (recent), %d skipped (locked), %d failed, %d backed up",
+	if !rt.Quiet {
+		fmt.Fprintf(rt.Out, "Synced: %d fetched, %d skipped (recent), %d skipped (locked), %d failed, %d backed up",
 			fetched, skippedRecent, skippedLocked, len(failures), backedUp)
 		if updated > 0 {
-			fmt.Printf(", %d fast-forwarded", updated)
+			fmt.Fprintf(rt.Out, ", %d fast-forwarded", updated)
 		}
 		if mirrored > 0 {
-			fmt.Printf(", %d mirrored", mirrored)
+			fmt.Fprintf(rt.Out, ", %d mirrored", mirrored)
 		}
 		if tempPackBytes > 0 {
-			fmt.Printf(", %s of temporary packs removed", gitops.FormatBytes(tempPackBytes))
+			fmt.Fprintf(rt.Out, ", %s of temporary packs removed", human.Bytes(tempPackBytes))
 		}
 		if pruned > 0 {
-			fmt.Printf(", %d archives pruned (%s)", pruned, gitops.FormatBytes(doc.Archives.Bytes))
+			fmt.Fprintf(rt.Out, ", %d archives pruned (%s)", pruned, human.Bytes(doc.Archives.Bytes))
 		}
 		if len(doc.RetiredReplicas) > 0 {
-			replicas := plural(len(doc.RetiredReplicas), "idle replica", "idle replicas")
-			fmt.Printf(", %d %s retired (%s)", len(doc.RetiredReplicas), replicas, strings.Join(doc.RetiredReplicas, ", "))
+			replicas := human.Plural(len(doc.RetiredReplicas), "idle replica", "idle replicas")
+			fmt.Fprintf(rt.Out, ", %d %s retired (%s)", len(doc.RetiredReplicas), replicas, strings.Join(doc.RetiredReplicas, ", "))
 		}
-		fmt.Println()
+		fmt.Fprintln(rt.Out)
 	}
 	for _, e := range failures {
-		fmt.Fprintf(os.Stderr, "  %s: %v%s\n", e.repo, e.err, streakNote(st, e.tracked))
+		fmt.Fprintf(rt.Err, "  %s: %v%s\n", e.repo, e.err, streakNote(st, e.tracked))
 	}
-	doc.Changes, doc.Copies = ctx.changes, copiesJSON(outcomes)
+	doc.Changes, doc.Copies = rt.changes, copiesJSON(outcomes)
 	doc.Fetched, doc.SkippedRecent, doc.SkippedLocked, doc.BackedUp, doc.Mirrored = fetched, skippedRecent, skippedLocked, backedUp, mirrored
 	doc.Updated, doc.Maintained, doc.TempPackBytes = updated, maintained, tempPackBytes
 	for _, e := range failures {
@@ -294,7 +296,7 @@ func (c *SyncCmd) Run(ctx *Context) error {
 	for _, e := range failures {
 		errs = append(errs, e.err)
 	}
-	finishErr := ctx.finish(doc, outcomeOf(errs, tried+changesTried, "sync operations failed"))
+	finishErr := rt.finish(doc, outcomeOf(errs, tried+changesTried, "sync operations failed"))
 	return finishErr
 }
 
@@ -409,10 +411,10 @@ func forgetFleets(cfg *config.Config, st *state.State) {
 // once they are hook.OrphanRetention old: nothing else removes a log when
 // its repo stops being tracked or its replica is removed, so the sync
 // bounds them as it does the background sync's log.
-func pruneHookLogs(cfg *config.Config, st *state.State, now time.Time, log *slog.Logger) {
-	runner := hookRunner(cfg, st, nil)
+func pruneHookLogs(rt *Runtime, cfg *config.Config, st *state.State, log *slog.Logger) {
+	runner := rt.hookRunner(cfg, st, nil)
 	names := hookLogNames(st)
-	before := now.Add(-hook.OrphanRetention)
+	before := rt.Now().Add(-hook.OrphanRetention)
 	removed, err := runner.Prune(names, before)
 	if err != nil {
 		log.Warn("pruning hook logs", "dir", runner.LogDir, "error", err)
@@ -443,8 +445,9 @@ func hookLogNames(st *state.State) []string {
 // copies of selected repos (all of them when nothing is selected). Repos
 // fetched within min_fetch_interval are not fetched again; stale ones are
 // only backed up. Workspace clones are refreshed from their repo's clone
-// instead of fetched; worktrees share their repo's fetch.
-func (c *SyncCmd) jobs(cfg *config.Config, st *state.State, pass func(string, *state.RepoState) bool, machine string) (jobs []copyJob, skippedRecent int) {
+// instead of fetched; worktrees share their repo's fetch. Their backups log
+// to log.
+func (c *SyncCmd) jobs(cfg *config.Config, st *state.State, pass func(string, *state.RepoState) bool, machine string, log *slog.Logger) (jobs []copyJob, skippedRecent int) {
 	for _, key := range slices.Sorted(maps.Keys(st.Repos)) {
 		repo := st.Repos[key]
 		if !pass(key, repo) || !repo.Cloned {
@@ -456,7 +459,7 @@ func (c *SyncCmd) jobs(cfg *config.Config, st *state.State, pass func(string, *s
 		repoCfg := cfg.ResolveForRepo(key)
 		var backup *gitops.BackupConfig
 		if !c.NoBackup && repoCfg.Backup.Enabled {
-			b := backupConfigFor(repoCfg)
+			b := backupConfigFor(repoCfg, log)
 			backup = &b
 		}
 		job := repoJob(cfg, key, repo, backup)
@@ -480,8 +483,8 @@ func (c *SyncCmd) jobs(cfg *config.Config, st *state.State, pass func(string, *s
 	// Agents' copies never show up as tracked repos; without this their
 	// uncommitted work -- what workspaces exist to keep -- would be
 	// unprotected by the scheduled run.
-	jobs = addCopyJobs(jobs, st, selection{c.Repos, c.Tag, c.Set}, pass, func(ws *state.WorkspaceState, agent string, cs state.CopyState) *copyJob {
-		job := copyJobFor(cfg, st, ws, agent, cs, !c.NoBackup)
+	jobs = addCopyJobs(jobs, st, reconcile.Selection{Repos: c.Repos, Tag: c.Tag, Set: c.Set}, pass, func(ws *state.WorkspaceState, agent string, cs state.CopyState) *copyJob {
+		job := copyJobFor(cfg, st, ws, agent, cs, !c.NoBackup, log)
 		policy := copyRemoteSync(cfg, st, ws.Name, cs)
 		if policy.Enabled && machine != "" {
 			job.offsite = offsiteFor(cfg, policy, machine, copyIdentity(st, cs), job.sshKey, cs.OffsiteStatus)
@@ -547,8 +550,8 @@ func splitJobs(jobs []copyJob) (repos, copies []copyJob) {
 // notifySync sends the notifications notify asks for of a sync: its
 // failures, naming what failed and what has failed longest (see
 // failureNote), the repos it found gone upstream, and its summary.
-func notifySync(ctx *Context, n config.NotifyConfig, st *state.State, failures []syncError, fetched, backedUp int, stale *staleJSON) {
-	send := func(title, msg string) { notify.Send(ctx.GoCtx(), n.Timeout, title, msg) }
+func notifySync(ctx context.Context, n config.NotifyConfig, st *state.State, failures []syncError, fetched, backedUp int, stale *staleJSON) {
+	send := func(title, msg string) { notify.Send(ctx, n.Timeout, title, msg) }
 	failed := len(failures)
 	if n.OnError && failed > 0 {
 		labels := make([]string, 0, failed)

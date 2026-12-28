@@ -20,7 +20,8 @@ func TestCopyDirs_UseAsLittleOfTheKeyAsTellsThemApart(t *testing.T) {
 	if !reflect.DeepEqual(got, want) {
 		t.Errorf("copyDirs = %v, want %v", got, want)
 	}
-	if got := copyDirs([]string{"github.com/a/api", "github.com/a/web"}); got["github.com/a/api"] != "api" {
+	got = copyDirs([]string{"github.com/a/api", "github.com/a/web"})
+	if got["github.com/a/api"] != "api" {
 		t.Errorf("distinct names should be used as they are: %v", got)
 	}
 }
@@ -36,11 +37,13 @@ func TestParseRef(t *testing.T) {
 		"https://github.com/me/app":    RefURL,
 		"ssh://git@host:22/me/app.git": RefURL,
 	} {
-		if got := ParseRef(entry).Kind; got != want {
+		got := ParseRef(entry).Kind
+		if got != want {
 			t.Errorf("ParseRef(%q) = %v, want %v", entry, got, want)
 		}
 	}
-	if ref := ParseRef("git@github.com:me/app.git"); ref.Key != "github.com/me/app" {
+	ref := ParseRef("git@github.com:me/app.git")
+	if ref.Key != "github.com/me/app" {
 		t.Errorf("key = %q", ref.Key)
 	}
 }
@@ -71,7 +74,8 @@ func TestRepoKeys(t *testing.T) {
 			t.Errorf("RepoKeys(%+v) = %v, %v; want %v, %v", tt.decl, got, err, tt.want, tt.err)
 		}
 	}
-	if _, err := RepoKeys(cfg, st, config.Workspace{Repos: []string{"github.com/me/nope"}}); err == nil {
+	_, err := RepoKeys(cfg, st, config.Workspace{Repos: []string{"github.com/me/nope"}})
+	if err == nil {
 		t.Error("an untracked key resolved")
 	}
 }

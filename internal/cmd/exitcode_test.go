@@ -30,11 +30,13 @@ func TestExitCodes(t *testing.T) {
 		{"a busy repo", fmt.Errorf("removing: %w", gitops.ErrRepoInUse), exitBusy},
 	}
 	for _, tt := range tests {
-		if got := ExitCode(tt.err); got != tt.want {
+		got := ExitCode(tt.err)
+		if got != tt.want {
 			t.Errorf("%s: ExitCode = %d, want %d", tt.name, got, tt.want)
 		}
 	}
-	if err := outcome(2, 5, "repos failed"); err.Error() != "2 of 5 repos failed" {
+	err := outcome(2, 5, "repos failed")
+	if err.Error() != "2 of 5 repos failed" {
 		t.Errorf("message = %q", err)
 	}
 }

@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
@@ -127,7 +128,7 @@ func TestCheckLastSync(t *testing.T) {
 			cfg := config.Defaults()
 			cfg.Sync.StaleAfter = tt.staleAfter
 			st := &state.State{Schedules: tt.schedules, LastSync: tt.lastSync}
-			d := &doctorReport{}
+			d := &doctorReport{out: io.Discard}
 
 			checkLastSync(cfg, st, tt.scheduled, now, d)
 
@@ -151,7 +152,7 @@ func TestCheckFailing(t *testing.T) {
 
 	t.Run("nothing failing", func(t *testing.T) {
 		st := &state.State{LastSync: now, Repos: map[string]*state.RepoState{"h/o/fine": {}}}
-		d := &doctorReport{}
+		d := &doctorReport{out: io.Discard}
 		checkFailing(cfg, st, now, d)
 		if strings.Join(levels(d), ",") != "ok" {
 			t.Errorf("checks = %+v, want one ok", d.checks)
@@ -174,7 +175,7 @@ func TestCheckFailing(t *testing.T) {
 				}},
 			},
 		}
-		d := &doctorReport{}
+		d := &doctorReport{out: io.Discard}
 
 		checkFailing(cfg, st, now, d)
 
@@ -202,7 +203,7 @@ func TestCheckFailing(t *testing.T) {
 			key := fmt.Sprintf("h/o/r%02d", i)
 			st.Repos[key] = &state.RepoState{FailureStreak: lately}
 		}
-		d := &doctorReport{}
+		d := &doctorReport{out: io.Discard}
 
 		checkFailing(cfg, st, now, d)
 

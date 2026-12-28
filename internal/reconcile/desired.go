@@ -12,6 +12,7 @@ import (
 	"github.com/ashtonian/gitstead/internal/discovery"
 	"github.com/ashtonian/gitstead/internal/gitops"
 	"github.com/ashtonian/gitstead/internal/pathtemplate"
+	"github.com/ashtonian/gitstead/internal/plan"
 	"github.com/ashtonian/gitstead/internal/repourl"
 	"github.com/ashtonian/gitstead/internal/shellutil"
 	"github.com/ashtonian/gitstead/internal/state"
@@ -38,7 +39,8 @@ func AccountConfig(a *config.Account) map[string]string {
 	if a.Git.Email != "" {
 		cfg[keyUserEmail] = a.Git.Email
 	}
-	switch s := a.Signing; s.Mode {
+	s := a.Signing
+	switch s.Mode {
 	case "required":
 		format := s.SigningFormat()
 		cfg["commit.gpgsign"], cfg["tag.gpgsign"], cfg["gpg.format"] = "true", "true", format
@@ -92,7 +94,8 @@ type Repo struct {
 // configured key, so your own git commands in it use that key. Host-key
 // checking is left to your ssh config.
 func SSHCommand(key string) string {
-	return "ssh -i " + shellutil.Quote(key) + " -o IdentitiesOnly=yes"
+	command := "ssh -i " + shellutil.Quote(key) + " -o IdentitiesOnly=yes"
+	return command
 }
 
 // managedConfig is the repo-local git config gitstead keeps for a copy: the
@@ -134,9 +137,9 @@ func (r *Repo) access(cfg *config.Config) {
 // Repos returns what config wants for every repo this run can judge: those
 // discovery found, and those added by hand. scope tells which rules ran: a
 // hand-added repo loses a rule's tags only when that rule ran and missed it.
-func Repos(cfg *config.Config, st *state.State, discovered map[string]discovery.Repo, scope discovery.StaleScope) (map[string]Repo, []Blocked) {
+func Repos(cfg *config.Config, st *state.State, discovered map[string]discovery.Repo, scope discovery.StaleScope) (map[string]Repo, []plan.Blocked) {
 	out := map[string]Repo{}
-	var blocked []Blocked
+	var blocked []plan.Blocked
 
 	for key, found := range discovered {
 		found := found
@@ -154,8 +157,9 @@ func Repos(cfg *config.Config, st *state.State, discovered map[string]discovery.
 			path := cfg.ManualPath(key, found.Path)
 			if found.Path == "" {
 				var err error
-				if path, err = TemplatePath(cfg, key, found.Host, found.Owner, found.Name, found.FullName); err != nil {
-					blocked = append(blocked, Blocked{Target: key, Reason: err.Error()})
+				path, err = TemplatePath(cfg, key, found.Host, found.Owner, found.Name, found.FullName)
+				if err != nil {
+					blocked = append(blocked, plan.Blocked{Target: key, Reason: err.Error()})
 					continue
 				}
 			}
@@ -171,7 +175,8 @@ func Repos(cfg *config.Config, st *state.State, discovered map[string]discovery.
 		if !applied.ManuallyAdded {
 			continue
 		}
-		if _, ok := discovered[key]; ok {
+		_, ok := discovered[key]
+		if ok {
 			continue
 		}
 		r := Repo{
@@ -199,14 +204,18 @@ func Repos(cfg *config.Config, st *state.State, discovered map[string]discovery.
 		}
 		sort.Strings(keys)
 		for _, key := range keys {
-			if applied := st.Repos[key]; applied != nil && applied.LocalPath == path {
+			applied := st.Repos[key]
+			if applied != nil && applied.LocalPath == path {
 				continue // already there; the others are blocked
 			}
-			blocked = append(blocked, Blocked{Target: key, Reason: fmt.Sprintf("path %s is also wanted by %v; fix path_template or an override", path, keys)})
+			blocked = append(blocked, plan.Blocked{Target: key, Reason: fmt.Sprintf("path %s is also wanted by %v; fix path_template or an override", path, keys)})
 			delete(out, key)
 		}
 	}
-	sort.Slice(blocked, func(i, j int) bool { return blocked[i].Target < blocked[j].Target })
+	sort.Slice(blocked, func(i, j int) bool {
+		before := blocked[i].Target < blocked[j].Target
+		return before
+	})
 	return out, blocked
 }
 
@@ -230,9 +239,11 @@ func TemplatePath(cfg *config.Config, key, host, owner, name, fullName string) (
 		Host: host, Owner: owner, Name: name, FullName: fullName,
 	})
 	if err != nil {
-		return "", fmt.Errorf("path template for %s: %w", key, err)
+		err = fmt.Errorf("path template for %s: %w", key, err)
+		return "", err
 	}
-	return filepath.Join(config.ExpandHome(repoCfg.BaseDir), rel), nil
+	path2 := filepath.Join(config.ExpandHome(repoCfg.BaseDir), rel)
+	return path2, nil
 }
 
 // cloneURL picks the URL for the resolved protocol: https uses the provider's

@@ -1,6 +1,7 @@
 package cmd
 
 import (
+	"cmp"
 	"context"
 	"fmt"
 	"os"
@@ -13,6 +14,7 @@ import (
 
 	agents "github.com/ashtonian/gitstead/internal/agent"
 	"github.com/ashtonian/gitstead/internal/config"
+	"github.com/ashtonian/gitstead/internal/human"
 	"github.com/ashtonian/gitstead/internal/state"
 	"github.com/ashtonian/gitstead/internal/workspace"
 )
@@ -36,28 +38,29 @@ type WSRunCmd struct {
 	env []string
 }
 
-func (c *WSRunCmd) Run(ctx *Context) error {
-	if ctx.JSON {
+func (c *WSRunCmd) Run(ctx context.Context, rt *Runtime) error {
+	if rt.JSON {
 		err := errNoJSON("ws run, which gives the agent this terminal,")
 		return err
 	}
-	err := c.run(ctx)
+	err := c.run(ctx, rt)
 	if c.NoShell {
 		return err
 	}
 	if err != nil {
-		fmt.Fprintf(os.Stderr, "gitstead: %v\n", err)
+		fmt.Fprintf(rt.Err, "gitstead: %v\n", err)
 	}
-	err = execShell(c.dir(ctx), c.env)
+	shell := agents.Shell(rt.Getenv("SHELL"))
+	err = execShell(c.dir(rt), shell, c.env)
 	return err
 }
 
-func (c *WSRunCmd) run(ctx *Context) error {
-	cfg, err := ctx.LoadConfig()
+func (c *WSRunCmd) run(ctx context.Context, rt *Runtime) error {
+	cfg, err := rt.LoadConfig(ctx)
 	if err != nil {
 		return err
 	}
-	st, err := ctx.LoadState()
+	st, err := rt.LoadState()
 	if err != nil {
 		return err
 	}
@@ -73,7 +76,7 @@ func (c *WSRunCmd) run(ctx *Context) error {
 	if err != nil {
 		return err
 	}
-	now := time.Now()
+	now := rt.Now()
 	launcher, session, socket := terminal()
 	holder := agents.Holder{
 		PID: os.Getpid(), Profile: profile.Name, Launcher: launcher, Session: session, Socket: socket, Started: now,
@@ -85,7 +88,7 @@ func (c *WSRunCmd) run(ctx *Context) error {
 	if c.Agent == "" {
 		c.Fresh = true
 		holder.Command = agents.CommandFor(profile, false, true)
-		picked, claimCfg, err := claimOrAsk(ctx, cfg, st, c.Name, holder)
+		picked, claimCfg, err := claimOrAsk(ctx, rt, cfg, st, c.Name, holder)
 		if err != nil {
 			return err
 		}
@@ -93,8 +96,8 @@ func (c *WSRunCmd) run(ctx *Context) error {
 		c.Agent = picked.Agent
 		lease = picked.Lease
 		defer lease.Release()
-		if !ctx.Quiet {
-			fmt.Printf("gitstead: running in %s/%s\n", c.Name, c.Agent)
+		if !rt.Quiet {
+			fmt.Fprintf(rt.Out, "gitstead: running in %s/%s\n", c.Name, c.Agent)
 		}
 	}
 	ws := st.Workspaces[c.Name]
@@ -105,10 +108,10 @@ func (c *WSRunCmd) run(ctx *Context) error {
 	}
 	if !c.NoCheck && ws.Isolation != config.IsolationShared {
 		spec := workspace.FromState(cfg, st, ws)
-		for _, h := range workspace.Health(ctx.GoCtx(), spec, workspace.OfAgent(spec.Targets(), c.Agent)) {
+		for _, h := range workspace.Health(ctx, spec, workspace.OfAgent(spec.Targets(), c.Agent)) {
 			remarks := h.Remarks()
 			if len(remarks) > 0 {
-				fmt.Printf("gitstead: %s: %s\n", h.Label(spec), strings.Join(remarks, "; "))
+				fmt.Fprintf(rt.Out, "gitstead: %s: %s\n", h.Label(spec), strings.Join(remarks, "; "))
 			}
 		}
 	}
@@ -127,7 +130,7 @@ func (c *WSRunCmd) run(ctx *Context) error {
 
 	// Resumed only from this profile's own last session here.
 	command := agents.CommandFor(profile, r.RunOf(profile.Name) != nil, c.Fresh)
-	vars, err := agentEnv(ctx.GoCtx(), cfg, st, c.Name, c.Agent)
+	vars, err := agentEnv(ctx, cfg, st, c.Name, c.Agent)
 	if err != nil {
 		return err
 	}
@@ -149,15 +152,19 @@ func (c *WSRunCmd) run(ctx *Context) error {
 		}
 		defer lease.Release()
 	}
-	err = c.record(ctx.GoCtx(), cfg, st, func(rs *state.ReplicaState) { rs.RecordRun(run) })
+	err = c.record(ctx, cfg, st, func(rs *state.ReplicaState) { rs.RecordRun(run) })
 	if err != nil {
 		return err
 	}
 
-	// Not ctx.GoCtx(): a Ctrl-C is the agent's, and mustn't end the watch.
+	// Not ctx: a Ctrl-C is the agent's, and mustn't end the watch.
 	watchCtx, stopWatch := context.WithCancel(context.Background())
-	go watchPane(watchCtx, cfg, ctx.StatePath(), c.Name, c.Agent, agents.Holder{PID: holder.PID, Launcher: launcher, Session: session, Socket: socket})
-	code, runErr := agents.Run(agents.RunOptions{Dir: r.Path, Command: command, Env: env, Lease: lease})
+	go watchPane(watchCtx, cfg, rt.StatePath(), c.Name, c.Agent, agents.Holder{PID: holder.PID, Launcher: launcher, Session: session, Socket: socket})
+	code, runErr := agents.Run(agents.RunOptions{
+		Dir: r.Path, Command: command, Env: env, Shell: rt.Getenv("SHELL"),
+		Stdin: rt.In, Stdout: rt.Out, Stderr: rt.Err,
+		Lease: lease,
+	})
 	stopWatch()
 	// Nor here: a Ctrl-C given to the agent isn't one for recording its end.
 	endCtx, stopEnd := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
@@ -165,7 +172,7 @@ func (c *WSRunCmd) run(ctx *Context) error {
 	err = c.record(endCtx, cfg, st, func(rs *state.ReplicaState) {
 		ended := rs.RunAt(run.PID, run.Started)
 		if ended != nil {
-			ended.Ended, ended.ExitCode = time.Now(), code
+			ended.Ended, ended.ExitCode = rt.Now(), code
 		}
 	})
 	// Its subagents' claims end with it. The replica stays, even one made
@@ -196,7 +203,7 @@ func (c *WSRunCmd) place(st *state.State) error {
 	if err != nil {
 		return err
 	}
-	name, agent := placeOf(st, wd)
+	name, agent := workspace.PlaceOf(st, wd)
 	if name == "" {
 		err = fmt.Errorf("%s is in no workspace's folder; name the workspace", wd)
 		return err
@@ -241,8 +248,8 @@ func (c *WSRunCmd) record(ctx context.Context, cfg *config.Config, st *state.Sta
 }
 
 // dir is where the shell left behind starts: the replica, if it exists.
-func (c *WSRunCmd) dir(ctx *Context) string {
-	st, err := ctx.LoadState()
+func (c *WSRunCmd) dir(rt *Runtime) string {
+	st, err := rt.LoadState()
 	if err != nil {
 		return ""
 	}
@@ -263,14 +270,13 @@ func (c *WSRunCmd) dir(ctx *Context) string {
 
 // execShell replaces this process with an interactive shell in dir (when
 // it isn't ""), with env added.
-func execShell(dir string, env []string) error {
+func execShell(dir, shell string, env []string) error {
 	if dir != "" {
 		err := os.Chdir(dir)
 		if err != nil {
 			return err
 		}
 	}
-	shell := agents.Shell()
 	err := syscall.Exec(shell, []string{shell}, append(config.Environ(), env...))
 	return err
 }
@@ -283,18 +289,18 @@ func terminal() (launcher, session, socket string) {
 	launcher, session = os.Getenv("GITSTEAD_LAUNCHER"), os.Getenv("GITSTEAD_SESSION")
 	switch {
 	case os.Getenv("TMUX_PANE") != "":
-		launcher = orDefault(launcher, "tmux")
-		session = orDefault(session, os.Getenv("TMUX_PANE"))
+		launcher = cmp.Or(launcher, "tmux")
+		session = cmp.Or(session, os.Getenv("TMUX_PANE"))
 		// $TMUX is the socket, the server's pid and the session, comma-separated.
 		socket, _, _ = strings.Cut(os.Getenv("TMUX"), ",")
 	case os.Getenv("MUXY_SESSION_ID") != "":
-		launcher = orDefault(launcher, "muxy")
-		session = orDefault(session, os.Getenv("MUXY_SESSION_ID"))
+		launcher = cmp.Or(launcher, "muxy")
+		session = cmp.Or(session, os.Getenv("MUXY_SESSION_ID"))
 	case os.Getenv("ITERM_SESSION_ID") != "":
-		launcher = orDefault(launcher, "iterm")
-		session = orDefault(session, os.Getenv("ITERM_SESSION_ID"))
+		launcher = cmp.Or(launcher, "iterm")
+		session = cmp.Or(session, os.Getenv("ITERM_SESSION_ID"))
 	default:
-		session = orDefault(session, os.Getenv("TERM_SESSION_ID"))
+		session = cmp.Or(session, os.Getenv("TERM_SESSION_ID"))
 	}
 	return launcher, session, socket
 }
@@ -316,17 +322,17 @@ type WSStopCmd struct {
 	Kill    bool          `help:"Kill a run, and everything it started, that hasn't ended by the timeout."`
 }
 
-func (c *WSStopCmd) Run(ctx *Context) error {
-	cfg, err := ctx.LoadConfig()
+func (c *WSStopCmd) Run(ctx context.Context, rt *Runtime) error {
+	cfg, err := rt.LoadConfig(ctx)
 	if err != nil {
 		return err
 	}
-	st, err := ctx.LoadState()
+	st, err := rt.LoadState()
 	if err != nil {
 		return err
 	}
-	doc, err := stopAgents(ctx, cfg, st, c.Name, c.Agent, c.Profile, c.Timeout, c.Kill)
-	err = ctx.finish(doc, err)
+	doc, err := stopAgents(ctx, rt, cfg, st, c.Name, c.Agent, c.Profile, c.Timeout, c.Kill)
+	err = rt.finish(doc, err)
 	return err
 }
 
@@ -334,7 +340,7 @@ func (c *WSStopCmd) Run(ctx *Context) error {
 // isn't "", and only profile's runs, when it isn't "" -- waiting up to
 // timeout for each, and with kill killing what is left. Each run of a
 // replica profiles share is stopped on its own.
-func stopAgents(ctx *Context, cfg *config.Config, st *state.State, name, agent, profile string, timeout time.Duration, kill bool) ([]stopJSON, error) {
+func stopAgents(ctx context.Context, rt *Runtime, cfg *config.Config, st *state.State, name, agent, profile string, timeout time.Duration, kill bool) ([]stopJSON, error) {
 	ws := st.Workspaces[name]
 	if ws == nil {
 		err := fmt.Errorf("workspace %q is not created", name)
@@ -369,23 +375,23 @@ func stopAgents(ctx *Context, cfg *config.Config, st *state.State, name, agent, 
 			return otherProfile
 		})
 		if len(held) == 0 {
-			if agent != "" && !ctx.Quiet {
-				fmt.Printf("  %s: %s\n", a, notRunning)
+			if agent != "" && !rt.Quiet {
+				fmt.Fprintf(rt.Out, "  %s: %s\n", a, notRunning)
 			}
 			continue
 		}
 		for _, h := range held {
 			label := a
 			if h.ProfileLease != "" {
-				label = a + " (" + dashIfEmpty(h.Profile) + ")"
+				label = a + " (" + cmp.Or(h.Profile, "-") + ")"
 			}
 			tried++
-			err := st.Update(ctx.GoCtx(), cfg.LockTimeout, func(locked *state.State) error {
+			err := st.Update(ctx, cfg.LockTimeout, func(locked *state.State) error {
 				r := locked.Workspaces[name].Replica(a)
 				if r != nil {
 					run := r.RunAt(h.PID, h.Started)
 					if run != nil {
-						run.StopRequested = time.Now()
+						run.StopRequested = rt.Now()
 					}
 				}
 				return nil
@@ -393,29 +399,29 @@ func stopAgents(ctx *Context, cfg *config.Config, st *state.State, name, agent, 
 			if err != nil {
 				return doc, err
 			}
-			ended, err := agents.Stop(ctx.GoCtx(), agents.LeaseOf(path, h), timeout, kill)
-			res := stopJSON{Workspace: name, Agent: a, Profile: h.Profile, Stopped: err == nil && ended, Error: errString(err)}
+			ended, err := agents.Stop(ctx, agents.LeaseOf(path, h), timeout, kill)
+			res := stopJSON{Workspace: name, Agent: a, Profile: h.Profile, Stopped: err == nil && ended, Error: human.ErrText(err)}
 			switch {
 			case err != nil:
 				failed++
-				fmt.Fprintf(os.Stderr, "  %s: %v\n", label, err)
+				fmt.Fprintf(rt.Err, "  %s: %v\n", label, err)
 			case !ended:
 				failed++
 				res.Error = "still running after " + timeout.String()
-				fmt.Fprintf(os.Stderr, "  %s: still running after %s; --kill ends it and everything it started\n", label, timeout)
+				fmt.Fprintf(rt.Err, "  %s: still running after %s; --kill ends it and everything it started\n", label, timeout)
 			default:
-				if !ctx.Quiet {
-					fmt.Printf("  %s: stopped\n", label)
+				if !rt.Quiet {
+					fmt.Fprintf(rt.Out, "  %s: stopped\n", label)
 				}
 			}
 			doc = append(doc, res)
 		}
 	}
-	if tried == 0 && !ctx.Quiet && profile == "" {
-		fmt.Printf("No agent of %q is running.\n", name)
+	if tried == 0 && !rt.Quiet && profile == "" {
+		fmt.Fprintf(rt.Out, "No agent of %q is running.\n", name)
 	}
-	if tried == 0 && !ctx.Quiet && profile != "" {
-		fmt.Printf("No %s run in %q.\n", profile, name)
+	if tried == 0 && !rt.Quiet && profile != "" {
+		fmt.Fprintf(rt.Out, "No %s run in %q.\n", profile, name)
 	}
 	err := outcome(failed, tried, "agents of %q are still running", name)
 	return doc, err

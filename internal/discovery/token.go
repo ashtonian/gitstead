@@ -17,18 +17,22 @@ const tokenCommandTimeout = 30 * time.Second
 
 // ResolveToken returns the token gitstead would use for a provider's API, or
 // "" for none. Exported for diagnostics (gitstead doctor).
-func ResolveToken(cfg config.Provider) (string, error) {
-	return resolveToken(cfg, defaultTokenEnvs(cfg.Type)...)
+func ResolveToken(ctx context.Context, cfg config.Provider) (string, error) {
+	token, err := resolveToken(ctx, cfg, defaultTokenEnvs(cfg.Type)...)
+	return token, err
 }
 
 func defaultTokenEnvs(providerType string) []string {
 	switch config.NormalizeProviderType(providerType) {
 	case "github":
-		return []string{"GITHUB_TOKEN"}
+		names := []string{"GITHUB_TOKEN"}
+		return names
 	case "gitlab":
-		return []string{"GITLAB_TOKEN"}
+		names := []string{"GITLAB_TOKEN"}
+		return names
 	case "gitea":
-		return []string{"GITEA_TOKEN", "FORGEJO_TOKEN"}
+		names := []string{"GITEA_TOKEN", "FORGEJO_TOKEN"}
+		return names
 	}
 	return nil
 }
@@ -39,28 +43,32 @@ func defaultTokenEnvs(providerType string) []string {
 // account's token to another account's API. Only a provider configuring none
 // falls back to the type's default env vars, and then to no token, which is
 // enough for public repos.
-func resolveToken(cfg config.Provider, defaultEnvs ...string) (string, error) {
+func resolveToken(ctx context.Context, cfg config.Provider, defaultEnvs ...string) (string, error) {
 	switch {
 	case cfg.Token != "":
 		return cfg.Token, nil
 	case cfg.TokenEnv != "":
-		if v := os.Getenv(cfg.TokenEnv); v != "" {
+		v := os.Getenv(cfg.TokenEnv)
+		if v != "" {
 			return v, nil
 		}
-		return "", fmt.Errorf("provider %q: token_env %s is not set", cfg.Name, cfg.TokenEnv)
+		err := fmt.Errorf("provider %q: token_env %s is not set", cfg.Name, cfg.TokenEnv)
+		return "", err
 	case cfg.TokenCommand != "":
-		return runTokenCommand(cfg)
+		token, err := runTokenCommand(ctx, cfg)
+		return token, err
 	}
 	for _, env := range defaultEnvs {
-		if v := os.Getenv(env); v != "" {
+		v := os.Getenv(env)
+		if v != "" {
 			return v, nil
 		}
 	}
 	return "", nil
 }
 
-func runTokenCommand(cfg config.Provider) (string, error) {
-	ctx, cancel := context.WithTimeout(context.Background(), tokenCommandTimeout)
+func runTokenCommand(ctx context.Context, cfg config.Provider) (string, error) {
+	ctx, cancel := context.WithTimeout(ctx, tokenCommandTimeout)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, "sh", "-c", cfg.TokenCommand)
 	// Killing sh leaves what it started; don't wait on it for the output.
@@ -70,14 +78,17 @@ func runTokenCommand(cfg config.Provider) (string, error) {
 	out, err := cmd.Output()
 	if err != nil {
 		msg := strings.TrimSpace(stderr.String())
-		if i := strings.IndexByte(msg, '\n'); i >= 0 {
+		i := strings.IndexByte(msg, '\n')
+		if i >= 0 {
 			msg = msg[:i]
 		}
-		return "", fmt.Errorf("provider %q: token_command %q failed: %w: %s", cfg.Name, cfg.TokenCommand, err, msg)
+		err = fmt.Errorf("provider %q: token_command %q failed: %w: %s", cfg.Name, cfg.TokenCommand, err, msg)
+		return "", err
 	}
 	tok := strings.TrimSpace(string(out))
 	if tok == "" {
-		return "", fmt.Errorf("provider %q: token_command %q printed nothing", cfg.Name, cfg.TokenCommand)
+		err = fmt.Errorf("provider %q: token_command %q printed nothing", cfg.Name, cfg.TokenCommand)
+		return "", err
 	}
 	return tok, nil
 }

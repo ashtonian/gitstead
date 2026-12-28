@@ -24,7 +24,8 @@ func TestVersion(t *testing.T) {
 		{"nothing recorded", "dev", "none", "unknown", nil, "dev"},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
-			if got := Version(tt.version, tt.commit, tt.date, tt.info); got != tt.want {
+			got := Version(tt.version, tt.commit, tt.date, tt.info)
+			if got != tt.want {
 				t.Errorf("Version = %q, want %q", got, tt.want)
 			}
 		})

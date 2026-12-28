@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"time"
 )
 
 // FastForward brings the checked-out branch of the clone at repoPath up to
@@ -134,7 +135,8 @@ func busy(ctx context.Context, repoPath string) (reason string, err error) {
 // onBranch reports whether the repo at repoPath has a branch checked out.
 func onBranch(ctx context.Context, repoPath string) bool {
 	_, err := Git(ctx, repoPath, "symbolic-ref", "-q", "HEAD")
-	return err == nil
+	on := err == nil
+	return on
 }
 
 // FreshStart says where StartAfresh starts a copy, and where it saves what
@@ -151,6 +153,8 @@ type FreshStart struct {
 	// first, so that nothing of its last agent's is left.
 	Clean   bool
 	Ignored IgnoredRules
+	// Now names and dates that archive. Required.
+	Now func() time.Time
 }
 
 // StartAfresh puts the clean copy at repoPath on opts.Branch, started over
@@ -174,7 +178,7 @@ func StartAfresh(ctx context.Context, repoPath string, opts FreshStart) (archive
 	if dirs.GitDir != dirs.CommonDir {
 		scope = scopeWorktree
 	}
-	aopts := archiveOptions{scope: scope, branch: branch, ref: ref, base: opts.Base, repo: opts.Repo}
+	aopts := archiveOptions{scope: scope, branch: branch, ref: ref, base: opts.Base, repo: opts.Repo, now: opts.Now}
 	if opts.Clean {
 		aopts.ignored, err = ignoredToKeep(ctx, repoPath, opts.Base, opts.Ignored)
 		if err != nil {

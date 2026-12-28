@@ -29,7 +29,8 @@ func TestListOwners_GitHub(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got := fmt.Sprint(owners); got != "[{me self} {acme org} {acme-labs org}]" {
+	got := fmt.Sprint(owners)
+	if got != "[{me self} {acme org} {acme-labs org}]" {
 		t.Errorf("owners = %s", got)
 	}
 }

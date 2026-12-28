@@ -1,6 +1,7 @@
 package cmd
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -8,18 +9,15 @@ import (
 	"io"
 	"maps"
 	"os"
-	"path/filepath"
 	"slices"
 	"strings"
 	"time"
 
-	"golang.org/x/term"
-
 	"github.com/ashtonian/gitstead/internal/activity"
 	agents "github.com/ashtonian/gitstead/internal/agent"
 	"github.com/ashtonian/gitstead/internal/config"
+	"github.com/ashtonian/gitstead/internal/human"
 	"github.com/ashtonian/gitstead/internal/notify"
-	"github.com/ashtonian/gitstead/internal/pathutil"
 	"github.com/ashtonian/gitstead/internal/shellutil"
 	"github.com/ashtonian/gitstead/internal/state"
 	"github.com/ashtonian/gitstead/internal/workspace"
@@ -33,12 +31,12 @@ type WSEnvCmd struct {
 	Agent string `arg:"" optional:"" help:"The agent; default the one whose folder this directory is in."`
 }
 
-func (c *WSEnvCmd) Run(ctx *Context) error {
-	cfg, err := ctx.LoadConfig()
+func (c *WSEnvCmd) Run(ctx context.Context, rt *Runtime) error {
+	cfg, err := rt.LoadConfig(ctx)
 	if err != nil {
 		return err
 	}
-	st, err := ctx.LoadState()
+	st, err := rt.LoadState()
 	if err != nil {
 		return err
 	}
@@ -48,7 +46,7 @@ func (c *WSEnvCmd) Run(ctx *Context) error {
 		if wdErr != nil {
 			return wdErr
 		}
-		ws, a := replicaAt(st, here)
+		ws, a := workspace.ReplicaAt(st, here)
 		switch {
 		case a == "":
 			err = errors.New("this directory isn't in an agent's folder; name the workspace and agent")
@@ -59,7 +57,7 @@ func (c *WSEnvCmd) Run(ctx *Context) error {
 		}
 		name, agent = ws, a
 	}
-	env, err := agentEnv(ctx.GoCtx(), cfg, st, name, agent)
+	env, err := agentEnv(ctx, cfg, st, name, agent)
 	if err != nil {
 		return err
 	}
@@ -68,42 +66,14 @@ func (c *WSEnvCmd) Run(ctx *Context) error {
 		k, v, _ := strings.Cut(kv, "=")
 		vars[k] = v
 	}
-	if ctx.JSON {
-		err = ctx.Emit(vars)
+	if rt.JSON {
+		err = rt.Emit(vars)
 		return err
 	}
 	for _, k := range slices.Sorted(maps.Keys(vars)) {
-		fmt.Printf("export %s=%s\n", k, shellutil.Quote(vars[k]))
+		fmt.Fprintf(rt.Out, "export %s=%s\n", k, shellutil.Quote(vars[k]))
 	}
 	return nil
-}
-
-// replicaAt finds the agent whose folder holds dir: its workspace and name,
-// or "" for none. The deepest folder wins, so a shared folder inside
-// another's doesn't hide it. dir may spell the folder otherwise than it is
-// recorded, as a shell that got there by another spelling does on a
-// filesystem that ignores case (pathutil.Within).
-func replicaAt(st *state.State, dir string) (ws, agent string) {
-	dir = resolvedPath(dir)
-	best := -1
-	for _, w := range st.Workspaces {
-		for _, r := range w.Replicas {
-			p := resolvedPath(r.Path)
-			if len(p) > best && pathutil.Within(p, dir) {
-				ws, agent, best = w.Name, r.Agent, len(p)
-			}
-		}
-	}
-	return ws, agent
-}
-
-func resolvedPath(p string) string {
-	r, err := filepath.EvalSymlinks(p)
-	if err == nil {
-		return r
-	}
-	clean := filepath.Clean(p)
-	return clean
 }
 
 // WSWaitingCmd tells gitstead an agent is waiting for you: what an agent's own
@@ -118,50 +88,50 @@ type WSWaitingCmd struct {
 	Payload   string `arg:"" optional:"" help:"The agent's notification as JSON, as Codex passes it; Claude Code's comes on stdin."`
 }
 
-func (c *WSWaitingCmd) Run(ctx *Context) error {
-	ws := orDefault(c.Workspace, os.Getenv("GITSTEAD_WORKSPACE"))
-	agent := orDefault(c.Agent, os.Getenv("GITSTEAD_AGENT"))
+func (c *WSWaitingCmd) Run(ctx context.Context, rt *Runtime) error {
+	ws := cmp.Or(c.Workspace, rt.Getenv("GITSTEAD_WORKSPACE"))
+	agent := cmp.Or(c.Agent, rt.Getenv("GITSTEAD_AGENT"))
 	doc := map[string]any{"workspace": ws, "agent": agent, "recorded": false}
 	if ws != "" && agent != "" { // else not an agent gitstead runs
-		noteErr := c.note(ctx, ws, agent)
+		noteErr := c.note(ctx, rt, ws, agent)
 		if noteErr != nil {
-			fmt.Fprintf(os.Stderr, "gitstead: %s/%s waiting: %v\n", ws, agent, noteErr)
+			fmt.Fprintf(rt.Err, "gitstead: %s/%s waiting: %v\n", ws, agent, noteErr)
 		}
 		doc["recorded"] = noteErr == nil
 	}
-	err := ctx.finish(doc, nil)
+	err := rt.finish(doc, nil)
 	return err
 }
 
-func (c *WSWaitingCmd) note(ctx *Context, ws, agent string) error {
-	cfg, err := ctx.LoadConfig()
+func (c *WSWaitingCmd) note(ctx context.Context, rt *Runtime, ws, agent string) error {
+	cfg, err := rt.LoadConfig(ctx)
 	if err != nil {
 		return err
 	}
-	st, err := ctx.LoadState()
+	st, err := rt.LoadState()
 	if err != nil {
 		return err
 	}
 	// The run this hook's agent is: ws run gives its command GITSTEAD_RUN.
 	pid := 0
-	run := callerRunOf(ws, agent)
+	run := rt.caller().RunOf(ws, agent)
 	if run != nil {
 		pid = run.PID
 	}
 	if c.Clear {
-		err = clearWaiting(ctx.GoCtx(), cfg, st, ws, agent, pid)
+		err = clearWaiting(ctx, cfg, st, ws, agent, pid)
 		return err
 	}
 	what := c.Message
 	if what == "" {
 		payload := []byte(c.Payload)
-		if len(payload) == 0 && !term.IsTerminal(int(os.Stdin.Fd())) {
-			payload = readStdin(os.Stdin, 1<<20, 2*time.Second)
+		if len(payload) == 0 && !isTerminal(rt.In) {
+			payload = readStdin(rt.In, 1<<20, 2*time.Second)
 		}
 		what = waitingMessage(payload)
 	}
-	what = orDefault(what, "waiting for you")
-	err = noteWaiting(ctx.GoCtx(), cfg, st, ws, agent, pid, what, false)
+	what = cmp.Or(what, "waiting for you")
+	err = noteWaiting(ctx, cfg, st, ws, agent, pid, what, false)
 	return err
 }
 
@@ -316,7 +286,7 @@ func watchPane(ctx context.Context, cfg *config.Config, statePath, ws, agent str
 		return
 	}
 	waiting := func(quiet time.Duration) {
-		ago := activity.Ago(quiet)
+		ago := human.Ago(quiet)
 		what := "its pane has been quiet for " + strings.TrimSuffix(ago, " ago")
 		_ = noteWaiting(ctx, cfg, st, ws, agent, h.PID, what, true)
 	}

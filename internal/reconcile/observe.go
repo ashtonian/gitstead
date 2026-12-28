@@ -37,10 +37,12 @@ func (c Copy) Is(key, copyID string) bool {
 		return false
 	}
 	if copyID != "" && c.CopyID != "" {
-		return c.CopyID == copyID
+		same := c.CopyID == copyID
+		return same
 	}
 	id, err := repourl.Parse(c.Origin)
-	return err == nil && id.Key() == key
+	same := err == nil && id.Key() == key
+	return same
 }
 
 // Seen is what was observed, by path.
@@ -48,15 +50,20 @@ type Seen map[string]Copy
 
 // At is what was seen at path; nothing exists there if it wasn't observed.
 func (s Seen) At(path string) Copy {
-	if c, ok := s[path]; ok {
+	c, ok := s[path]
+	if ok {
 		return c
 	}
-	return Copy{Path: path}
+	found := Copy{Path: path}
+	return found
 }
 
 // Observe reads every path in paths, using up to concurrency git processes.
 func Observe(ctx context.Context, paths []string, concurrency int, timeout time.Duration) Seen {
-	paths = slices.DeleteFunc(slices.Clone(paths), func(p string) bool { return p == "" })
+	paths = slices.DeleteFunc(slices.Clone(paths), func(p string) bool {
+		empty := p == ""
+		return empty
+	})
 	slices.Sort(paths)
 	paths = slices.Compact(paths)
 	copies := make([]Copy, len(paths))
@@ -87,7 +94,8 @@ func ObserveCopy(ctx context.Context, path string) Copy {
 	if path == "" {
 		return c
 	}
-	if _, err := os.Lstat(path); err != nil {
+	_, err := os.Lstat(path)
+	if err != nil {
 		if !errors.Is(err, fs.ErrNotExist) {
 			c.Exists, c.Err = true, err
 		}
@@ -116,9 +124,13 @@ func RepoPaths(desired map[string]Repo, st *state.State) []string {
 	var paths []string
 	for key, d := range desired {
 		paths = append(paths, d.Path)
-		if a := st.Repos[key]; a != nil {
+		a := st.Repos[key]
+		if a != nil {
 			paths = append(paths, a.LocalPath)
-		} else if old := renamedFrom(d, desired, st); old != "" {
+			continue
+		}
+		old := renamedFrom(d, desired, st)
+		if old != "" {
 			paths = append(paths, st.Repos[old].LocalPath)
 		}
 	}

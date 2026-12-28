@@ -187,7 +187,8 @@ func Acquire(path string, holder Holder) (*Lease, error) {
 	f, err := lockFile(path, syscall.LOCK_EX)
 	if err != nil {
 		if errors.Is(err, syscall.EWOULDBLOCK) {
-			return nil, runningErr(path)
+			err = runningErr(path)
+			return nil, err
 		}
 		err = fmt.Errorf("locking %s: %w", path, err)
 		return nil, err
@@ -218,7 +219,8 @@ func AcquireShared(path string, holder Holder) (*Lease, error) {
 	replica, err := lockFile(path, syscall.LOCK_SH)
 	if err != nil {
 		if errors.Is(err, syscall.EWOULDBLOCK) {
-			return nil, runningErr(path)
+			err = runningErr(path)
+			return nil, err
 		}
 		err = fmt.Errorf("locking %s: %w", path, err)
 		return nil, err
@@ -292,7 +294,8 @@ func runningErr(path string) error {
 func Holders(path string) []Holder {
 	whole, held := Read(path)
 	if held {
-		return []Holder{whole}
+		alone := []Holder{whole}
+		return alone
 	}
 	var out []Holder
 	for _, p := range profileLeases(path) {
@@ -541,16 +544,18 @@ func runHolds(path string, run RunRef) bool {
 // Wait waits up to timeout for the lease at path to be released, checking
 // every poll. It reports whether it was.
 func Wait(path string, timeout, poll time.Duration) bool {
-	deadline := time.Now().Add(timeout)
+	expired := time.After(timeout)
 	for {
 		_, held := Read(path)
 		if !held {
 			return true
 		}
-		if time.Now().After(deadline) {
+		select {
+		case <-expired:
 			return false
+		default:
+			time.Sleep(poll)
 		}
-		time.Sleep(poll)
 	}
 }
 

@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"maps"
 	"os"
 	"os/exec"
@@ -16,6 +17,8 @@ import (
 	"time"
 
 	"github.com/ashtonian/gitstead/internal/config"
+	"github.com/ashtonian/gitstead/internal/human"
+	"github.com/ashtonian/gitstead/internal/reconcile"
 	"github.com/ashtonian/gitstead/internal/scheduler"
 	"github.com/ashtonian/gitstead/internal/state"
 )
@@ -39,34 +42,34 @@ type InstallAgentCmd struct {
 	Force     bool          `help:"Replace, or with --uninstall remove, a schedule of this name another tool installed (a dotfiles repo, home-manager); without it install-agent leaves one alone."`
 }
 
-func (c *InstallAgentCmd) Run(ctx *Context) error {
-	cfg, err := ctx.LoadConfig()
+func (c *InstallAgentCmd) Run(ctx context.Context, rt *Runtime) error {
+	cfg, err := rt.LoadConfig(ctx)
 	if err != nil {
 		return err
 	}
-	st, err := ctx.LoadState()
+	st, err := rt.LoadState()
 	if err != nil {
 		return err
 	}
 	if c.Name == "" {
 		c.Name = scheduler.DefaultName
 	}
-	host, err := newHost(ctx)
+	host, err := newHost(rt)
 	if err != nil {
 		return err
 	}
 
 	switch {
 	case c.List:
-		err = ctx.finish(scheduleList(st), listSchedules(st))
+		err = rt.finish(scheduleList(st), listSchedules(rt.Out, st))
 		return err
 	case c.Uninstall:
-		doc, err := c.uninstall(ctx, cfg, st, host)
-		err = ctx.finish(doc, err)
+		doc, err := c.uninstall(ctx, rt.Out, rt.home(), cfg, st, host)
+		err = rt.finish(doc, err)
 		return err
 	}
-	doc, err := c.install(ctx, cfg, st, host)
-	err = ctx.finish(doc, err)
+	doc, err := c.install(ctx, rt, cfg, st, host)
+	err = rt.finish(doc, err)
 	return err
 }
 
@@ -89,13 +92,13 @@ func scheduleList(st *state.State) []*state.ScheduleState {
 	return out
 }
 
-func (c *InstallAgentCmd) install(ctx *Context, cfg *config.Config, st *state.State, host scheduler.Host) (scheduleJSON, error) {
+func (c *InstallAgentCmd) install(ctx context.Context, rt *Runtime, cfg *config.Config, st *state.State, host scheduler.Host) (scheduleJSON, error) {
 	doc := scheduleJSON{Name: c.Name, Planned: c.Print, Actions: []string{}}
-	_, err := (selection{c.Repos, c.Tag, c.Set}).predicate(cfg)
+	_, err := reconcile.Selection{Repos: c.Repos, Tag: c.Tag, Set: c.Set}.Predicate(cfg)
 	if err != nil {
 		return doc, err
 	}
-	s, notes, err := c.schedule(ctx)
+	s, notes, err := c.schedule(rt)
 	if err != nil {
 		return doc, err
 	}
@@ -113,7 +116,7 @@ func (c *InstallAgentCmd) install(ctx *Context, cfg *config.Config, st *state.St
 		return doc, err
 	}
 	if len(others) > 0 && !c.Force {
-		err = &unmanagedError{defs: others, force: "replaces"}
+		err = &unmanagedError{defs: others, where: definitionsWhere(others, rt.home()), force: "replaces"}
 		return doc, err
 	}
 	for _, other := range others {
@@ -121,7 +124,7 @@ func (c *InstallAgentCmd) install(ctx *Context, cfg *config.Config, st *state.St
 			continue
 		}
 		actions, err := host.Uninstall(scheduler.Schedule{Name: other.Name, Kind: other.Kind, Daemon: other.Daemon}, c.Print)
-		printActions("remove the "+string(other.Kind)+" schedule another tool installed", actions)
+		printActions(rt.Out, "remove the "+string(other.Kind)+" schedule another tool installed", actions)
 		doc.Actions = append(doc.Actions, actions...)
 		if err != nil {
 			err = fmt.Errorf("removing another tool's %s schedule %q: %w", other.Kind, other.Name, err)
@@ -133,7 +136,7 @@ func (c *InstallAgentCmd) install(ctx *Context, cfg *config.Config, st *state.St
 	old := st.Schedules[s.Name]
 	if old != nil && (scheduler.Kind(old.Kind) != s.Kind || old.Daemon != s.Daemon) {
 		actions, err := host.Uninstall(scheduleOf(old), c.Print)
-		printActions("remove the "+old.Kind+" schedule", actions)
+		printActions(rt.Out, "remove the "+old.Kind+" schedule", actions)
 		doc.Actions = append(doc.Actions, actions...)
 		if err != nil {
 			err = fmt.Errorf("removing the %s schedule %q: %w", old.Kind, old.Name, err)
@@ -143,8 +146,8 @@ func (c *InstallAgentCmd) install(ctx *Context, cfg *config.Config, st *state.St
 	actions, err := host.Install(s, c.Print)
 	doc.Actions = append(doc.Actions, actions...)
 	if c.Print {
-		printActions(fmt.Sprintf("install plan (%s)", s.Kind), actions)
-		printNotes(notes)
+		printActions(rt.Out, fmt.Sprintf("install plan (%s)", s.Kind), actions)
+		printNotes(rt.Out, notes)
 		doc.Notes = notes
 		return doc, err
 	}
@@ -152,10 +155,10 @@ func (c *InstallAgentCmd) install(ctx *Context, cfg *config.Config, st *state.St
 		err = fmt.Errorf("installing the %s schedule %q: %w", s.Kind, s.Name, err)
 		return doc, err
 	}
-	printActions(fmt.Sprintf("Installed schedule %q (%s)", s.Name, s.Kind), actions)
+	printActions(rt.Out, fmt.Sprintf("Installed schedule %q (%s)", s.Name, s.Kind), actions)
 
-	err = st.Update(ctx.GoCtx(), cfg.LockTimeout, func(st *state.State) error {
-		st.Schedules[s.Name] = recordOf(s, time.Now())
+	err = st.Update(ctx, cfg.LockTimeout, func(st *state.State) error {
+		st.Schedules[s.Name] = recordOf(s, rt.Now())
 		return nil
 	})
 	if err != nil {
@@ -164,16 +167,16 @@ func (c *InstallAgentCmd) install(ctx *Context, cfg *config.Config, st *state.St
 	}
 
 	notes = append(notes, c.afterInstall(s, host)...)
-	printNotes(notes)
+	printNotes(rt.Out, notes)
 	doc.Notes = notes
-	fmt.Printf("\ngitstead will sync %s every %s. Check it with `gitstead doctor`; remove it with `gitstead install-agent --uninstall --name %s`.\n",
+	fmt.Fprintf(rt.Out, "\ngitstead will sync %s every %s. Check it with `gitstead doctor`; remove it with `gitstead install-agent --uninstall --name %s`.\n",
 		describeSelection(s.Sync), s.Every(), s.Name)
 	return doc, nil
 }
 
 // schedule builds the schedule the flags describe, with notes on what the
 // scheduled environment won't have.
-func (c *InstallAgentCmd) schedule(ctx *Context) (scheduler.Schedule, []string, error) {
+func (c *InstallAgentCmd) schedule(rt *Runtime) (scheduler.Schedule, []string, error) {
 	kind := scheduler.Kind(c.Kind)
 	if kind == "" {
 		kind = scheduler.DefaultKind()
@@ -190,13 +193,13 @@ func (c *InstallAgentCmd) schedule(ctx *Context) (scheduler.Schedule, []string, 
 			return scheduler.Schedule{}, nil, err
 		}
 	}
-	env, notes := scheduler.CaptureEnv(os.Getenv)
+	env, notes := scheduler.CaptureEnv(rt.Getenv)
 	var global []string
-	if ctx.Config != "" {
-		global = append(global, "--config", config.ExpandHome(ctx.Config))
+	if rt.Config != "" {
+		global = append(global, "--config", config.ExpandHome(rt.Config))
 	}
-	if ctx.State != "" {
-		global = append(global, "--state", config.ExpandHome(ctx.State))
+	if rt.State != "" {
+		global = append(global, "--state", config.ExpandHome(rt.State))
 	}
 	var sync []string
 	for _, f := range []struct{ flag, value string }{{"--repos", c.Repos}, {"--tag", c.Tag}, {"--set", c.Set}} {
@@ -254,7 +257,7 @@ func (c *InstallAgentCmd) afterInstall(s scheduler.Schedule, host scheduler.Host
 	return nil
 }
 
-func (c *InstallAgentCmd) uninstall(ctx *Context, cfg *config.Config, st *state.State, host scheduler.Host) (scheduleJSON, error) {
+func (c *InstallAgentCmd) uninstall(ctx context.Context, out io.Writer, home string, cfg *config.Config, st *state.State, host scheduler.Host) (scheduleJSON, error) {
 	s := scheduler.Schedule{Name: c.Name, Kind: scheduler.Kind(c.Kind), Daemon: c.Daemon}
 	rec := st.Schedules[c.Name]
 	if rec != nil {
@@ -275,22 +278,22 @@ func (c *InstallAgentCmd) uninstall(ctx *Context, cfg *config.Config, st *state.
 		})
 		if len(others) > 0 {
 			doc := scheduleJSON{Name: s.Name, Kind: string(s.Kind), Actions: []string{}}
-			err = &unmanagedError{defs: others, force: "removes"}
+			err = &unmanagedError{defs: others, where: definitionsWhere(others, home), force: "removes"}
 			return doc, err
 		}
 	}
 	actions, err := host.Uninstall(s, c.Print)
 	doc := scheduleJSON{Name: s.Name, Kind: string(s.Kind), Planned: c.Print, Actions: append([]string{}, actions...)}
 	if c.Print {
-		printActions(fmt.Sprintf("uninstall plan (%s)", s.Kind), actions)
+		printActions(out, fmt.Sprintf("uninstall plan (%s)", s.Kind), actions)
 		return doc, err
 	}
 	if err != nil {
 		err = fmt.Errorf("removing the %s schedule %q: %w", s.Kind, s.Name, err)
 		return doc, err
 	}
-	printActions(fmt.Sprintf("Removed schedule %q (%s)", s.Name, s.Kind), actions)
-	err = st.Update(ctx.GoCtx(), cfg.LockTimeout, func(st *state.State) error {
+	printActions(out, fmt.Sprintf("Removed schedule %q (%s)", s.Name, s.Kind), actions)
+	err = st.Update(ctx, cfg.LockTimeout, func(st *state.State) error {
 		delete(st.Schedules, c.Name)
 		return nil
 	})
@@ -313,8 +316,8 @@ func unmanagedSchedules(host scheduler.Host, st *state.State, name string) ([]sc
 }
 
 // unmanagedHere is unmanagedSchedules on this machine.
-func unmanagedHere(ctx *Context, st *state.State, name string) ([]scheduler.Definition, error) {
-	host, err := newHost(ctx)
+func unmanagedHere(rt *Runtime, st *state.State, name string) ([]scheduler.Definition, error) {
+	host, err := newHost(rt)
 	if err != nil {
 		return nil, err
 	}
@@ -323,11 +326,11 @@ func unmanagedHere(ctx *Context, st *state.State, name string) ([]scheduler.Defi
 }
 
 // definitionsWhere is where the definitions are, for a message.
-func definitionsWhere(defs []scheduler.Definition) string {
+func definitionsWhere(defs []scheduler.Definition, home string) string {
 	var where []string
 	for _, d := range defs {
 		for _, w := range d.Where {
-			where = append(where, tildify(w))
+			where = append(where, human.Tildify(w, home))
 		}
 	}
 	joined := strings.Join(where, ", ")
@@ -338,21 +341,22 @@ func definitionsWhere(defs []scheduler.Definition) string {
 // installed one of the name, and manages it.
 type unmanagedError struct {
 	defs  []scheduler.Definition // one schedule's
+	where string                 // where they are, for the message
 	force string                 // what --force does to it
 }
 
 func (e *unmanagedError) Error() string {
 	note := fmt.Sprintf("background sync %s is installed by another tool (%s), which manages it: gitstead has no record of installing it, so it leaves it alone; --force %s it",
-		e.defs[0].Job(), definitionsWhere(e.defs), e.force)
+		e.defs[0].Job(), e.where, e.force)
 	return note
 }
 
-func listSchedules(st *state.State) error {
+func listSchedules(out io.Writer, st *state.State) error {
 	if len(st.Schedules) == 0 {
-		fmt.Println("No schedules installed. Add one with `gitstead install-agent`.")
+		fmt.Fprintln(out, "No schedules installed. Add one with `gitstead install-agent`.")
 		return nil
 	}
-	tw := tabwriter.NewWriter(os.Stdout, 0, 4, 2, ' ', 0)
+	tw := tabwriter.NewWriter(out, 0, 4, 2, ' ', 0)
 	fmt.Fprintln(tw, "NAME\tKIND\tEVERY\tSYNCS\tBINARY")
 	for _, name := range slices.Sorted(maps.Keys(st.Schedules)) {
 		s := st.Schedules[name]
@@ -367,7 +371,7 @@ func listSchedules(st *state.State) error {
 }
 
 // newHost is the scheduler host for this machine and state file.
-func newHost(ctx *Context) (scheduler.Host, error) {
+func newHost(rt *Runtime) (scheduler.Host, error) {
 	home, err := os.UserHomeDir()
 	if err != nil {
 		return scheduler.Host{}, err
@@ -376,7 +380,7 @@ func newHost(ctx *Context) (scheduler.Host, error) {
 		Home:      home,
 		UID:       os.Getuid(),
 		Run:       runScheduler,
-		BackupDir: filepath.Join(filepath.Dir(ctx.StatePath()), "backups"),
+		BackupDir: filepath.Join(filepath.Dir(rt.StatePath()), "backups"),
 	}
 	return host, nil
 }
@@ -432,16 +436,16 @@ func describeSelection(sync []string) string {
 	return joined
 }
 
-func printActions(title string, actions []string) {
-	fmt.Printf("%s:\n", title)
+func printActions(out io.Writer, title string, actions []string) {
+	fmt.Fprintf(out, "%s:\n", title)
 	for _, a := range actions {
-		fmt.Printf("  - %s\n", a)
+		fmt.Fprintf(out, "  - %s\n", a)
 	}
 }
 
-func printNotes(notes []string) {
+func printNotes(out io.Writer, notes []string) {
 	for _, n := range notes {
-		fmt.Printf("Note: %s\n", n)
+		fmt.Fprintf(out, "Note: %s\n", n)
 	}
 }
 

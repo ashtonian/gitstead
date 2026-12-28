@@ -1,6 +1,7 @@
 package cmd
 
 import (
+	"context"
 	"maps"
 	"slices"
 	"time"
@@ -17,7 +18,7 @@ import (
 // does of such a replica at once, for those that were not vacant then, or
 // whose claim ended with its run. It returns the replicas it retired, as
 // workspace/agent, and those due that it couldn't.
-func shrinkWorkspaces(ctx *Context, cfg *config.Config, st *state.State, now time.Time) ([]string, []keptReplica) {
+func shrinkWorkspaces(ctx context.Context, rt *Runtime, cfg *config.Config, st *state.State, now time.Time) ([]string, []keptReplica) {
 	var retired []string
 	var kept []keptReplica
 	for _, name := range slices.Sorted(maps.Keys(st.Workspaces)) {
@@ -27,13 +28,13 @@ func shrinkWorkspaces(ctx *Context, cfg *config.Config, st *state.State, now tim
 		for i := range ws.Replicas {
 			r := &ws.Replicas[i]
 			agentState := workspace.AgentState(st.Dir(), name, r)
-			if !inUse(agentState) {
+			if !workspace.InUse(agentState) {
 				idle = append(idle, r.Agent)
 			}
 		}
-		for _, agent := range spec.Shrinkable(ctx.GoCtx(), ws, idle, now) {
+		for _, agent := range spec.Shrinkable(ctx, ws, idle, now) {
 			label := name + "/" + agent
-			removed, err := reapOnDemand(ctx, cfg, st, name, agent)
+			removed, err := reapOnDemand(ctx, rt, cfg, st, name, agent)
 			if err != nil {
 				kept = append(kept, keptReplica{label: label, err: err})
 				continue

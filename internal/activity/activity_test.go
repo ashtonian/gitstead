@@ -16,14 +16,6 @@ func TestParseMuxyActivity(t *testing.T) {
 	}
 }
 
-func TestAgo(t *testing.T) {
-	for d, want := range map[time.Duration]string{12 * time.Second: "12s ago", 4 * time.Minute: "4m ago", 3 * time.Hour: "3h ago", 72 * time.Hour: "3d ago"} {
-		if got := Ago(d); got != want {
-			t.Errorf("Ago(%s) = %s", d, got)
-		}
-	}
-}
-
 // An agent alone in its tmux window gets the window's last output time; one
 // sharing a window gets the time its screen was last seen to change.
 func TestTracker(t *testing.T) {
@@ -33,13 +25,16 @@ func TestTracker(t *testing.T) {
 	tr.now = func() time.Time { return now }
 	tr.tmux = func(_ context.Context, args ...string) ([]byte, error) {
 		if args[2] == "list-panes" {
-			return []byte(fmt.Sprintf("%%1\t%d\t1\n%%2\t%d\t2\n%%9\t1\t1\n", now.Unix()-90, now.Unix())), nil
+			listing := []byte(fmt.Sprintf("%%1\t%d\t1\n%%2\t%d\t2\n%%9\t1\t1\n", now.Unix()-90, now.Unix()))
+			return listing, nil
 		}
-		return []byte(screens[args[len(args)-1]]), nil
+		listing := []byte(screens[args[len(args)-1]])
+		return listing, nil
 	}
 	hs := []agents.Holder{{Launcher: "tmux", Socket: "/s", Session: "%1"}, {Launcher: "tmux", Socket: "/s", Session: "%2"}}
 	key := func(pane string) string {
-		return Key(agents.Holder{Launcher: "tmux", Socket: "/s", Session: pane})
+		key := Key(agents.Holder{Launcher: "tmux", Socket: "/s", Session: pane})
+		return key
 	}
 
 	got := tr.Read(context.Background(), hs)
@@ -47,14 +42,16 @@ func TestTracker(t *testing.T) {
 		t.Fatalf("first look = %v", got)
 	}
 	now = now.Add(30 * time.Second)
-	if got := tr.Read(context.Background(), hs); got[key("%2")].Text != "quiet ≥ 30s" {
+	got = tr.Read(context.Background(), hs)
+	if got[key("%2")].Text != "quiet ≥ 30s" {
 		t.Errorf("an unchanged screen = %v", got[key("%2")])
 	}
 	screens["%2"] = "b"
 	now = now.Add(10 * time.Second)
 	tr.Read(context.Background(), hs)
 	now = now.Add(20 * time.Second)
-	if got := tr.Read(context.Background(), hs); got[key("%2")].Text != "printed 20s ago" || got[key("%2")].Idle != 20*time.Second {
+	got = tr.Read(context.Background(), hs)
+	if got[key("%2")].Text != "printed 20s ago" || got[key("%2")].Idle != 20*time.Second {
 		t.Errorf("after a change = %v", got[key("%2")])
 	}
 }

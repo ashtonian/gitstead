@@ -18,10 +18,12 @@ import (
 func stalePastGrace(t *testing.T) (*state.State, string) {
 	t.Helper()
 	dir := filepath.Join(t.TempDir(), "host", "owner", "repo")
-	if err := os.MkdirAll(filepath.Join(dir, ".git"), 0o755); err != nil {
+	err := os.MkdirAll(filepath.Join(dir, ".git"), 0o755)
+	if err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(dir, "wip.txt"), []byte("uncommitted"), 0o644); err != nil {
+	err = os.WriteFile(filepath.Join(dir, "wip.txt"), []byte("uncommitted"), 0o644)
+	if err != nil {
 		t.Fatal(err)
 	}
 	st := &state.State{Repos: map[string]*state.RepoState{
@@ -29,34 +31,47 @@ func stalePastGrace(t *testing.T) (*state.State, string) {
 			LocalPath:  dir,
 			Cloned:     true,
 			Status:     "stale",
-			StaleSince: time.Now().Add(-time.Hour),
+			StaleSince: clock().Add(-time.Hour),
 		},
 	}}
 	return st, dir
 }
 
 func removeAndDelete() config.CleanupConfig {
-	return config.CleanupConfig{Policy: "remove_and_delete", GracePeriod: time.Minute, ProtectManual: true}
+	policy := config.CleanupConfig{Policy: "remove_and_delete", GracePeriod: time.Minute, ProtectManual: true}
+	return policy
 }
 
 // deleteFiles deletes unconditionally. Archiving unique work first is
 // gitops.RemoveClone's job and is tested there.
 func deleteFiles(_ string, repo *state.RepoState) (*state.ArchiveEntry, error) {
-	return nil, os.RemoveAll(repo.LocalPath)
+	err := os.RemoveAll(repo.LocalPath)
+	return nil, err
 }
 
 // mustNotRemove fails the test if a pass tries to delete anything.
 func mustNotRemove(t *testing.T) RemoveFunc {
-	return func(key string, _ *state.RepoState) (*state.ArchiveEntry, error) {
+	forbid := func(key string, _ *state.RepoState) (*state.ArchiveEntry, error) {
 		t.Errorf("unexpected removal of %s", key)
-		return nil, errors.New("unexpected removal")
+		err := errors.New("unexpected removal")
+		return nil, err
 	}
+	return forbid
+}
+
+// clock is the time every cleanup here runs at.
+func clock() time.Time {
+	now := time.Date(2026, 3, 1, 12, 0, 0, 0, time.UTC)
+	return now
 }
 
 // run is a Cleanup.Run whose state lives only in memory.
 func run(t *testing.T, st *state.State, discovered map[string]bool, scope StaleScope, cfg config.CleanupConfig, remove RemoveFunc) CleanupResult {
 	t.Helper()
-	c := Cleanup{Config: cfg, Remove: remove, Update: func(_ context.Context, change func(*state.State) error) error { return change(st) }}
+	c := Cleanup{Config: cfg, Remove: remove, Now: clock, Update: func(_ context.Context, change func(*state.State) error) error {
+		err := change(st)
+		return err
+	}}
 	res, err := c.Run(t.Context(), st, discovered, scope)
 	if err != nil {
 		t.Fatal(err)
@@ -69,12 +84,14 @@ func run(t *testing.T, st *state.State, discovered map[string]bool, scope StaleS
 func TestCleanup_PreviewNeverDeletes(t *testing.T) {
 	st, dir := stalePastGrace(t)
 
-	res := Cleanup{Config: removeAndDelete(), Remove: mustNotRemove(t)}.Preview(st, map[string]bool{}, StaleScope{all: true})
+	res := Cleanup{Config: removeAndDelete(), Remove: mustNotRemove(t), Now: clock}.Preview(st, map[string]bool{}, StaleScope{all: true})
 
-	if _, err := os.Stat(dir); err != nil {
+	_, err := os.Stat(dir)
+	if err != nil {
 		t.Fatalf("preview deleted the working tree: %v", err)
 	}
-	if _, ok := st.Repos["host/owner/repo"]; !ok {
+	_, ok := st.Repos["host/owner/repo"]
+	if !ok {
 		t.Fatal("preview untracked the repo")
 	}
 	if res.Reaped != 0 || len(res.Kept) != 0 {
@@ -90,10 +107,12 @@ func TestCleanup_ApplyDeletes(t *testing.T) {
 
 	res := run(t, st, map[string]bool{}, StaleScope{all: true}, removeAndDelete(), deleteFiles)
 
-	if _, err := os.Stat(dir); !os.IsNotExist(err) {
+	_, err := os.Stat(dir)
+	if !os.IsNotExist(err) {
 		t.Fatalf("apply should have deleted the working tree, stat err=%v", err)
 	}
-	if _, ok := st.Repos["host/owner/repo"]; ok {
+	_, ok := st.Repos["host/owner/repo"]
+	if ok {
 		t.Fatal("apply should have untracked the repo")
 	}
 	if res.Reaped != 1 || len(res.Kept) != 0 {
@@ -105,17 +124,23 @@ func TestCleanup_ApplyDeletes(t *testing.T) {
 // unsafe path) stays tracked and is reported with the reason.
 func TestCleanup_KeepsRepoWhenRemoveFails(t *testing.T) {
 	st, dir := stalePastGrace(t)
-	refuse := func(string, *state.RepoState) (*state.ArchiveEntry, error) { return nil, errors.New("cannot archive") }
+	refuse := func(string, *state.RepoState) (*state.ArchiveEntry, error) {
+		err := errors.New("cannot archive")
+		return nil, err
+	}
 
 	res := run(t, st, map[string]bool{}, StaleScope{all: true}, removeAndDelete(), refuse)
 
-	if _, err := os.Stat(dir); err != nil {
+	_, err := os.Stat(dir)
+	if err != nil {
 		t.Fatalf("kept repo's files are gone: %v", err)
 	}
-	if _, ok := st.Repos["host/owner/repo"]; !ok {
+	_, ok := st.Repos["host/owner/repo"]
+	if !ok {
 		t.Fatal("repo should stay tracked after a refused delete")
 	}
-	if err := res.Kept["host/owner/repo"]; err == nil || !strings.Contains(err.Error(), "cannot archive") || res.Reaped != 0 {
+	err = res.Kept["host/owner/repo"]
+	if err == nil || !strings.Contains(err.Error(), "cannot archive") || res.Reaped != 0 {
 		t.Fatalf("want the repo kept with its reason and nothing reaped, got %+v", res)
 	}
 }
@@ -130,7 +155,8 @@ func TestCleanup_KeepsRepoChangedMeanwhile(t *testing.T) {
 
 	res := run(t, st, map[string]bool{}, StaleScope{all: true}, removeAndDelete(), foundAgain)
 
-	if _, ok := st.Repos["host/owner/repo"]; !ok {
+	_, ok := st.Repos["host/owner/repo"]
+	if !ok {
 		t.Fatal("a repo found again meanwhile was untracked")
 	}
 	if res.Reaped != 0 || len(res.Kept) != 0 {
@@ -145,10 +171,12 @@ func TestCleanup_RemoveUntracksOnly(t *testing.T) {
 
 	res := run(t, st, map[string]bool{}, StaleScope{all: true}, cleanup, mustNotRemove(t))
 
-	if _, ok := st.Repos["host/owner/repo"]; ok || res.Reaped != 1 {
+	_, ok := st.Repos["host/owner/repo"]
+	if ok || res.Reaped != 1 {
 		t.Fatalf("remove should untrack the repo, got %+v", res)
 	}
-	if _, err := os.Stat(dir); err != nil {
+	_, err := os.Stat(dir)
+	if err != nil {
 		t.Fatalf("remove must keep the files: %v", err)
 	}
 }
@@ -161,7 +189,8 @@ func TestCleanup_MarkStaleNeverReaps(t *testing.T) {
 
 	res := run(t, st, map[string]bool{}, StaleScope{all: true}, cleanup, mustNotRemove(t))
 
-	if _, err := os.Stat(dir); err != nil {
+	_, err := os.Stat(dir)
+	if err != nil {
 		t.Fatalf("mark_stale must not delete: %v", err)
 	}
 	if res.Reapable != 0 || res.Reaped != 0 {
@@ -175,10 +204,12 @@ func TestCleanup_ProtectsManual(t *testing.T) {
 
 	res := run(t, st, map[string]bool{}, StaleScope{all: true}, removeAndDelete(), mustNotRemove(t))
 
-	if _, err := os.Stat(dir); err != nil {
+	_, err := os.Stat(dir)
+	if err != nil {
 		t.Fatalf("manually-added repo must not be deleted: %v", err)
 	}
-	if _, ok := st.Repos["host/owner/repo"]; !ok {
+	_, ok := st.Repos["host/owner/repo"]
+	if !ok {
 		t.Fatal("manually-added repo must stay tracked")
 	}
 	if res.Reapable != 0 || res.Reaped != 0 {
@@ -230,10 +261,12 @@ func TestCleanup_ScopedPassLeavesOtherRulesAlone(t *testing.T) {
 	scope := StaleScopeOf([]DiscoverResult{{Rule: "personal"}}, "", "personal")
 	res := run(t, st, map[string]bool{}, scope, removeAndDelete(), mustNotRemove(t))
 
-	if _, err := os.Stat(dir); err != nil {
+	_, err := os.Stat(dir)
+	if err != nil {
 		t.Fatalf("out-of-scope repo was deleted: %v", err)
 	}
-	if _, ok := st.Repos["host/owner/repo"]; !ok {
+	_, ok := st.Repos["host/owner/repo"]
+	if !ok {
 		t.Fatal("out-of-scope repo was untracked")
 	}
 	if res.NewlyStale != 0 || res.Reapable != 0 || res.Reaped != 0 {
@@ -321,7 +354,8 @@ func TestCleanup_ProtectsReposEntries(t *testing.T) {
 
 	res := run(t, st, map[string]bool{}, StaleScope{all: true}, removeAndDelete(), mustNotRemove(t))
 
-	if _, err := os.Stat(dir); err != nil || st.Repos["host/owner/repo"] == nil || res.Reapable != 0 {
+	_, err := os.Stat(dir)
+	if err != nil || st.Repos["host/owner/repo"] == nil || res.Reapable != 0 {
 		t.Errorf("a repos: entry was judged: %+v, %v", res, err)
 	}
 }
@@ -339,7 +373,8 @@ func TestCleanup_KeepsARepoWithWorkspaceCopies(t *testing.T) {
 		if st.Repos["host/owner/repo"] == nil || res.Reaped != 0 || !errors.Is(res.Kept["host/owner/repo"], state.ErrHasCopies) {
 			t.Errorf("%s: result %+v, repos %v", policy, res, st.Repos)
 		}
-		if _, err := os.Stat(dir); err != nil {
+		_, err := os.Stat(dir)
+		if err != nil {
 			t.Errorf("%s: the repo's files were deleted", policy)
 		}
 	}
@@ -349,7 +384,9 @@ func TestCleanup_KeepsARepoWithWorkspaceCopies(t *testing.T) {
 func TestCleanup_CatalogsArchives(t *testing.T) {
 	st, dir := stalePastGrace(t)
 	archived := func(key string, repo *state.RepoState) (*state.ArchiveEntry, error) {
-		return &state.ArchiveEntry{ID: "a1", Repo: key, Source: repo.LocalPath}, os.RemoveAll(repo.LocalPath)
+		archiveEntry := &state.ArchiveEntry{ID: "a1", Repo: key, Source: repo.LocalPath}
+		err := os.RemoveAll(repo.LocalPath)
+		return archiveEntry, err
 	}
 	res := run(t, st, map[string]bool{}, StaleScope{all: true}, removeAndDelete(), archived)
 	if res.Reaped != 1 || len(st.Archives) != 1 || st.Archives[0].ID != "a1" || st.Archives[0].Source != dir {
@@ -364,19 +401,24 @@ func TestCleanup_ArchiveMovesAndUntracks(t *testing.T) {
 	archiveDir := t.TempDir()
 	move := func(key string, repo *state.RepoState) (*state.ArchiveEntry, error) {
 		dest := filepath.Join(archiveDir, "a1")
-		return &state.ArchiveEntry{ID: "a1", Path: dest, Repo: key, Clone: true}, os.Rename(repo.LocalPath, dest)
+		archiveEntry := &state.ArchiveEntry{ID: "a1", Path: dest, Repo: key, Clone: true}
+		err := os.Rename(repo.LocalPath, dest)
+		return archiveEntry, err
 	}
 	cleanup := config.CleanupConfig{Policy: "archive", GracePeriod: time.Minute, ProtectManual: true}
 
 	res := run(t, st, map[string]bool{}, StaleScope{all: true}, cleanup, move)
 
-	if _, ok := st.Repos["host/owner/repo"]; ok || res.Reaped != 1 {
+	_, ok := st.Repos["host/owner/repo"]
+	if ok || res.Reaped != 1 {
 		t.Fatalf("archive should untrack the repo, got %+v", res)
 	}
-	if _, err := os.Stat(filepath.Join(archiveDir, "a1", "wip.txt")); err != nil {
+	_, err := os.Stat(filepath.Join(archiveDir, "a1", "wip.txt"))
+	if err != nil {
 		t.Errorf("the clone wasn't moved: %v", err)
 	}
-	if _, err := os.Stat(dir); !os.IsNotExist(err) {
+	_, err = os.Stat(dir)
+	if !os.IsNotExist(err) {
 		t.Errorf("the clone is still at %s: %v", dir, err)
 	}
 	if len(st.Archives) != 1 || !st.Archives[0].Clone {

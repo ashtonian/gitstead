@@ -80,6 +80,8 @@ type Runner struct {
 	Timeout time.Duration
 	// Echo also gets the output, as it comes; nil for none.
 	Echo io.Writer
+	// Now is the clock a log says its run started by.
+	Now func() time.Time
 }
 
 // Error reports a hook command that failed.
@@ -121,7 +123,7 @@ func (r Runner) Run(ctx context.Context, h Hook) error {
 		return err
 	}
 	defer log.Close()
-	started := time.Now().Format(time.RFC3339)
+	started := r.Now().Format(time.RFC3339)
 	fmt.Fprintf(log, "# %s in %s, %s\n", h.Event, h.Dir, started)
 
 	for _, command := range h.Commands {

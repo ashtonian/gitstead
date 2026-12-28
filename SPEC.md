@@ -373,7 +373,7 @@ and run once (`discovery.RunDiscovery`) against `--provider`'s provider, the
 only configured one, or, with none, a github.com provider whose token is
 `gh auth token --hostname github.com --user <login>` when gh is logged in
 there and `GITHUB_TOKEN` is unset. The repos it finds that aren't tracked are
-planned (`reconcile.Repos`, `PlanRepos`) and cloned or adopted; nothing else
+planned (`reconcile.Repos`, `Planner.PlanRepos`) and cloned or adopted; nothing else
 in the plan runs. On a terminal it asks whether to keep the rule; kept
 (`--save <name>`), it is upserted into the config file in place (`config.Document`,
 checked to load with its fragments first), with the provider when config lacked it, and the
@@ -1456,9 +1456,10 @@ schedules:
 ## Reconciliation
 
 Package `internal/reconcile` brings tracked repos on disk and in state in line
-with config, and is the plan engine the workspace subsystem
-(`internal/workspace`, see [Workspaces](#workspaces)) builds its actions on. Each
-run compares, for every repo and workspace:
+with config, `internal/workspace` does the same for workspaces (see
+[Workspaces](#workspaces)), and `internal/converge` plans across both and
+applies the result. All three build on `internal/plan`, the engine that holds a
+plan's actions and runs them. Each run compares, for every repo and workspace:
 
 - **desired** -- `reconcile.Repos` derives it from config and this run's
   discovery through one resolver: path (`base_dir`/`path_template` after
@@ -1497,7 +1498,7 @@ workspace, and a copy that would move into or out of its own folder are
 reported as blocked. A workspace naming an untracked local repo or URL adds an
 `adopt` or `clone` of it to the repo part of the plan.
 
-`workspace.Apply` runs repo actions first, then plans workspaces again against
+`workspace.Planner.Apply` runs repo actions first, then plans workspaces again against
 the updated state, since copies are made from repos (a copy of a repo the same
 run clones). The first plan is made against the state as it will be once the
 run's clones are done; a disruptive workspace action in the second plan runs
@@ -2166,15 +2167,16 @@ All dependencies pinned to latest stable versions at build time. No go-git.
   run when the binary (the root package) is affected or their own files
   (`e2e/`, `Dockerfile`, `scripts/build-binaries.sh`) change. internal/config's
   tests read `examples/*.yaml` and `config.example.yaml`, so those count as
-  its files. A pull request is measured from its base, a push from the last
-  green run on `master`. A change to `ci.yml`, `go.mod` or `go.sum`, a file no
-  package owns, or the `full-ci` label runs everything, as do the nightly
-  (skipped when `master` has not moved since the last green one) and a manual
-  run. A pull request builds the image for linux/amd64 only, without
-  provenance or an SBOM; `master` builds linux/amd64 + linux/arm64 and pushes
-  `ghcr.io/ashtonian/gitstead:edge` with the workflow's own token. The
-  binaries are cross-compiled on the runner with its remote build cache. A
-  pull request's run ends by recording a receipt of the tested merge tree and
+  its files; internal/layers' tests read every package's source, so they run
+  when any Go file changes. A pull request is measured from its base, a push
+  from the last green run on `master`. A change to `ci.yml`, `go.mod` or
+  `go.sum`, a file no package owns, or the `full-ci` label runs everything, as
+  do the nightly (skipped when `master` has not moved since the last green
+  one) and a manual run. A pull request builds the image for linux/amd64
+  only, without provenance or an SBOM; `master` builds linux/amd64 +
+  linux/arm64 and pushes `ghcr.io/ashtonian/gitstead:edge` with the
+  workflow's own token. The binaries are cross-compiled on the runner with
+  its remote build cache. A pull request's run ends by recording a receipt of the tested merge tree and
   the jobs that passed ([go-ci-actions acceptance](https://github.com/ashtonian/go-ci-actions#push-acceptance)).
   The push that merges it skips every check its own scope selects that
   passed on the same tree, when the commit it merges onto has a green run,
@@ -2222,10 +2224,11 @@ The tool is cron-safe because:
 | 75 | Another gitstead run holds the state lock, the shared manifest's or a repo's, and every target failed for that reason alone; try again (EX_TEMPFAIL). Commands aggregating targets keep each failure's error (`outcomeOf`): some busy and the rest done is 3, some busy and the rest failed otherwise is 1. |
 | 80 | Usage error: unknown command or flag. |
 
-   `--json` (global) prints one document on stdout: `main` keeps the real
-   stdout for `Context.Emit` and points `os.Stdout` at stderr (and sets
-   `--quiet`), so nothing else reaches it. Commands end with
-   `ctx.finish(doc, err)`, printing doc and returning err for the exit code;
+   `--json` (global) prints one document on stdout: `main` gives the
+   `Runtime` stdout as `Doc`, which only `Runtime.Emit` writes, and stderr as
+   `Out`, where commands print for people (and sets `--quiet`), so nothing
+   else reaches it. Commands end with `rt.finish(doc, err)`, printing doc and
+   returning err for the exit code;
    plan-applying commands share the change log `noteChanges` fills
    (`{changes: [action + ok/skipped/info/error], drift, blocked, errors}`);
    composite commands run steps through `captured`, which returns each step's
@@ -2353,7 +2356,8 @@ path from state, never from the remote.
 
 ### Desired state vs recorded
 
-`workspace.Compute` plans tracked repos (with `Scope.Repos`) and workspaces:
+`converge.Planner.Everything` plans tracked repos and workspaces, and `Ensure`
+only the workspaces it is asked for, both through `workspace.Planner.Compute`:
 declared ones, ones given on the command line (`Scope.Extra`, recorded as
 undeclared), and recorded undeclared ones, kept as they are. It adds an
 `adopt`/`clone` for each untracked path or URL a workspace names, plans repos,
@@ -2400,7 +2404,7 @@ neither. Untracked files are asked for by name because
 `status.showUntrackedFiles` can hide them. A submodule whose only change is
 files it doesn't track is `git diff --quiet`'s to judge, since that follows
 `diff.ignoreSubmodules` and `submodule.<name>.ignore` where status always
-lists it. A repository with no commit is an error (`gitops.ErrNoCommits`).
+lists it. A repository with no commit and no files shows as `empty`.
 Copies are read `gitops.ScanConcurrency` at a time: `concurrency`, and no
 more than a third of the CPUs, at least 2. On a 12-CPU machine with 112
 copies, twelve of them of a 76,000-file repository, `ws overview` runs 279
@@ -2984,7 +2988,7 @@ in conflict; each has 3 minutes. A failure is that copy's, and the exit code is
    archive, backup, mirror, cache and state folders -- or that holds another
    repo or copy on record that is on disk. A command makes the guard from
    config and state as they are when it deletes (`deletionGuard`; a plan's
-   action, `reconcile.Env.Guard`), `remove --delete` and stale cleanup from
+   action, `workspace.Planner`'s own), `remove --delete` and stale cleanup from
    state re-read once the repo's lock is held; `ws rm --delete` asks it of
    the workspace's cache folder too. Then `gitops.InspectUniqueWork`
    (working tree, index,

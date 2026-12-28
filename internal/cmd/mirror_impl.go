@@ -16,6 +16,7 @@ import (
 	"github.com/ashtonian/gitstead/internal/ctxutil"
 	"github.com/ashtonian/gitstead/internal/gitops"
 	"github.com/ashtonian/gitstead/internal/pathutil"
+	"github.com/ashtonian/gitstead/internal/reconcile"
 	"github.com/ashtonian/gitstead/internal/repourl"
 	"github.com/ashtonian/gitstead/internal/state"
 )
@@ -28,27 +29,27 @@ type MirrorCmd struct {
 	Force bool   `help:"Update every selected mirror, however recently it was."`
 }
 
-func (c *MirrorCmd) Run(ctx *Context) error {
-	cfg, err := ctx.LoadConfig()
+func (c *MirrorCmd) Run(ctx context.Context, rt *Runtime) error {
+	cfg, err := rt.LoadConfig(ctx)
 	if err != nil {
 		return err
 	}
-	st, err := ctx.LoadState()
+	st, err := rt.LoadState()
 	if err != nil {
 		return err
 	}
-	pass, err := selection{c.Repos, c.Tag, c.Set}.predicate(cfg)
+	pass, err := reconcile.Selection{Repos: c.Repos, Tag: c.Tag, Set: c.Set}.Predicate(cfg)
 	if err != nil {
 		return err
 	}
-	jobs, recent := mirrorJobs(cfg, st, pass, c.Force)
+	jobs, recent := mirrorJobs(cfg, st, pass, c.Force, rt.Now)
 	if len(jobs) == 0 && recent == 0 {
-		fmt.Println("No repo to mirror: turn mirror.enabled on, or mirror some with accounts[].mirror or overrides[].mirror.")
-		err = ctx.finish(map[string]any{"mirrors": []mirrorJSON{}, "skipped_recent": 0}, nil)
+		fmt.Fprintln(rt.Out, "No repo to mirror: turn mirror.enabled on, or mirror some with accounts[].mirror or overrides[].mirror.")
+		err = rt.finish(map[string]any{"mirrors": []mirrorJSON{}, "skipped_recent": 0}, nil)
 		return err
 	}
-	outcomes := runMirrors(ctx.GoCtx(), jobs, cfg.Concurrency)
-	err = recordMirrors(ctx.GoCtx(), cfg, st, outcomes)
+	outcomes := runMirrors(ctx, jobs, cfg.Concurrency)
+	err = recordMirrors(ctx, cfg, st, outcomes)
 	if err != nil {
 		return err
 	}
@@ -57,18 +58,18 @@ func (c *MirrorCmd) Run(ctx *Context) error {
 		switch {
 		case o.err != nil:
 			failed++
-			fmt.Fprintf(os.Stderr, "  x %s: %v\n", o.job.key, o.err)
-		case !ctx.Quiet && o.created:
-			fmt.Printf("  + %s: mirrored at %s\n", o.job.key, tildify(o.job.path))
-		case !ctx.Quiet:
-			fmt.Printf("  ~ %s: updated\n", o.job.key)
+			fmt.Fprintf(rt.Err, "  x %s: %v\n", o.job.key, o.err)
+		case !rt.Quiet && o.created:
+			fmt.Fprintf(rt.Out, "  + %s: mirrored at %s\n", o.job.key, rt.tildify(o.job.path))
+		case !rt.Quiet:
+			fmt.Fprintf(rt.Out, "  ~ %s: updated\n", o.job.key)
 		}
 	}
-	if !ctx.Quiet {
-		fmt.Printf("Mirrors: %d updated, %d skipped (within mirror.interval; --force updates them), %d failed\n", len(outcomes)-failed, recent, failed)
+	if !rt.Quiet {
+		fmt.Fprintf(rt.Out, "Mirrors: %d updated, %d skipped (within mirror.interval; --force updates them), %d failed\n", len(outcomes)-failed, recent, failed)
 	}
-	logEvent(ctx, "mirror", "", fmt.Sprintf("updated=%d failed=%d skipped_recent=%d", len(outcomes)-failed, failed, recent))
-	err = ctx.finish(map[string]any{"mirrors": mirrorsJSON(outcomes), "skipped_recent": recent},
+	rt.journal(ctx).Record(ctx, "mirror", "", fmt.Sprintf("updated=%d failed=%d skipped_recent=%d", len(outcomes)-failed, failed, recent))
+	err = rt.finish(map[string]any{"mirrors": mirrorsJSON(outcomes), "skipped_recent": recent},
 		outcome(failed, len(outcomes), "mirrors failed"))
 	return err
 }
@@ -92,20 +93,20 @@ type mirrorOutcome struct {
 // mirrorJobs lists the mirrors due: of each selected repo mirroring is on
 // for, last updated more than mirror.interval ago or failing (any, with
 // force). A stale repo's upstream is gone, so its mirror is left as it was.
-func mirrorJobs(cfg *config.Config, st *state.State, pass func(string, *state.RepoState) bool, force bool) (jobs []mirrorJob, recent int) {
+func mirrorJobs(cfg *config.Config, st *state.State, pass func(string, *state.RepoState) bool, force bool, now func() time.Time) (jobs []mirrorJob, recent int) {
 	for _, key := range slices.Sorted(maps.Keys(st.Repos)) {
 		repo := st.Repos[key]
 		m := cfg.MirrorFor(key, repo.DiscoveredBy)
 		if !m.Enabled || !pass(key, repo) || repo.CloneURL == "" || repo.Status == "stale" {
 			continue
 		}
-		if !force && repo.LastMirrorError == "" && !repo.LastMirror.IsZero() && time.Since(repo.LastMirror) < cfg.Mirror.Interval {
+		if !force && repo.LastMirrorError == "" && !repo.LastMirror.IsZero() && now().Sub(repo.LastMirror) < cfg.Mirror.Interval {
 			recent++
 			continue
 		}
 		job := mirrorJob{
 			key: key, url: repo.CloneURL, path: cfg.MirrorPath(key), from: repo.MirrorPath,
-			opts: gitops.MirrorOptions{LFS: m.LFS, KeepRewritten: cfg.Mirror.KeepRewritten}, timeout: cfg.Sync.CloneTimeout,
+			opts: gitops.MirrorOptions{LFS: m.LFS, KeepRewritten: cfg.Mirror.KeepRewritten, Now: now}, timeout: cfg.Sync.CloneTimeout,
 		}
 		if !repourl.IsHTTP(repo.CloneURL) {
 			job.opts.SSHKey = cfg.ResolveSSHKey(key, repo.DiscoveredBy)

@@ -17,13 +17,13 @@ func TestCheckSigning(t *testing.T) {
 		{Name: "me", Hosts: []string{"github.com"}, Owners: []string{"me"}},
 	}}
 	st := &state.State{Repos: map[string]*state.RepoState{"github.com/acme/api": {}, "github.com/me/notes": {}}}
-	ctx := &Context{}
 
-	err := checkSigning(ctx, cfg, st, []state.CopyState{{Repo: "github.com/acme/api"}})
+	err := checkSigning(t.Context(), cfg, st, []state.CopyState{{Repo: "github.com/acme/api"}})
 	if err == nil || !strings.Contains(err.Error(), `account "work" requires signing`) {
 		t.Errorf("a copy of the work account: %v", err)
 	}
-	if err := checkSigning(ctx, cfg, st, []state.CopyState{{Repo: "github.com/me/notes"}}); err != nil {
+	err = checkSigning(t.Context(), cfg, st, []state.CopyState{{Repo: "github.com/me/notes"}})
+	if err != nil {
 		t.Errorf("an account that doesn't require signing: %v", err)
 	}
 }

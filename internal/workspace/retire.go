@@ -35,6 +35,8 @@ type RetireOptions struct {
 	// Guard refuses a copy whose folder is, or holds, one gitstead keeps
 	// (see pathutil.NewGuard): it is kept, with nothing archived.
 	Guard pathutil.Guard
+	// Now dates the retirement and names its archives. Required.
+	Now func() time.Time
 }
 
 // Retired is what retiring copies did, and what to record of it.
@@ -111,10 +113,10 @@ func Retire(ctx context.Context, spec *Spec, ws *state.WorkspaceState, agent str
 		}
 	}
 
-	now := time.Now()
+	now := opts.Now()
 	for _, l := range targets {
 		rctx, cancel := ctxutil.WithTimeout(ctx, opts.Timeout)
-		how := Removal{ArchiveDir: opts.ArchiveDir, Name: ArchiveName(l), Discard: opts.Discard, Guard: opts.Guard}
+		how := Removal{ArchiveDir: opts.ArchiveDir, Name: ArchiveName(l), Discard: opts.Discard, Guard: opts.Guard, Now: opts.Now}
 		ignored, err := InspectIgnored(rctx, l.Copy)
 		if opts.Discard {
 			// Nothing is kept, so nothing need be known of them to go on.
@@ -174,10 +176,12 @@ func Occupied(ctx context.Context, ws *state.WorkspaceState, agent string) error
 // with it.
 func checkEmptied(ctx context.Context, dir string, wait time.Duration) error {
 	const poll = 250 * time.Millisecond
-	deadline := time.Now().Add(wait)
+	uncancelled := context.WithoutCancel(ctx)
+	limit, stop := context.WithTimeout(uncancelled, wait)
+	defer stop()
 	for {
 		err := gitops.CheckUnoccupied(ctx, dir)
-		if err == nil || !time.Now().Before(deadline) {
+		if err == nil || limit.Err() != nil {
 			return err
 		}
 		select {
@@ -211,7 +215,7 @@ func takeLease(ctx context.Context, opts RetireOptions, workspace, agent string)
 		return nil, false, nil
 	}
 	path := agents.LeasePath(opts.StateDir, workspace, agent)
-	holder := agents.Holder{PID: os.Getpid(), Command: "gitstead retire", Started: time.Now()}
+	holder := agents.Holder{PID: os.Getpid(), Command: "gitstead retire", Started: opts.Now()}
 	lease, err := agents.Acquire(path, holder)
 	if !errors.Is(err, agents.ErrRunning) {
 		return lease, false, err

@@ -3,7 +3,6 @@ package cmd
 import (
 	"context"
 	"errors"
-	"io"
 	"log/slog"
 	"path/filepath"
 	"time"
@@ -12,31 +11,10 @@ import (
 	"github.com/ashtonian/gitstead/internal/ctxutil"
 	"github.com/ashtonian/gitstead/internal/discovery"
 	"github.com/ashtonian/gitstead/internal/gitops"
-	"github.com/ashtonian/gitstead/internal/hook"
-	"github.com/ashtonian/gitstead/internal/oplog"
 	"github.com/ashtonian/gitstead/internal/pathutil"
 	"github.com/ashtonian/gitstead/internal/state"
 	"github.com/ashtonian/gitstead/internal/workspace"
 )
-
-// eventsPath is the operation-log file, kept next to the state file so it
-// follows GITSTEAD_STATE / --state.
-func eventsPath(ctx *Context) string {
-	dir := filepath.Dir(ctx.StatePath())
-	path := filepath.Join(dir, "events.jsonl")
-	return path
-}
-
-// logEvent appends a best-effort entry to the operation log (never fails the
-// caller). Honors log.events: false as an off-switch.
-func logEvent(ctx *Context, action, repo, detail string) {
-	cfg, err := ctx.LoadConfig()
-	if err == nil && !cfg.Log.Events {
-		return
-	}
-	event := oplog.Event{Time: time.Now(), Action: action, Repo: repo, Detail: detail}
-	_ = oplog.Append(ctx.GoCtx(), eventsPath(ctx), event)
-}
 
 // stateUpdater returns a func that applies a change to st under the state
 // lock: it waits up to lock_timeout for the lock, re-reads the file, applies
@@ -51,43 +29,13 @@ func stateUpdater(cfg *config.Config, st *state.State) func(ctx context.Context,
 	return update
 }
 
-// configuredRoots are the folders gitstead is configured to work in: where
-// repos, workspaces and their caches, archives, backups, mirrors and its own
-// state go. Each holds everything of its kind, so none is ever deleted.
-func configuredRoots(cfg *config.Config, st *state.State) []string {
-	roots := []string{
-		config.ExpandHome(cfg.BaseDir), cfg.WorkspaceDefaults.Root, cfg.WorkspaceDefaults.CacheRoot,
-		cfg.Backup.ArchiveDir, cfg.Backup.PatchDir, cfg.Mirror.Dir, st.Dir(),
-	}
-	for _, o := range cfg.Overrides {
-		if o.BaseDir != "" {
-			base := config.ExpandHome(o.BaseDir)
-			roots = append(roots, base)
-		}
-	}
-	for _, w := range cfg.Workspaces {
-		if w.Root != "" {
-			roots = append(roots, w.Root)
-		}
-	}
-	return roots
-}
-
 // deletionGuard refuses the deletion of a folder that is, or holds, a
-// configured one (see configuredRoots) or one st records, as st is now.
+// configured one (config.Config.KeepDirs) or one st records, as st is now.
 func deletionGuard(cfg *config.Config, st *state.State) pathutil.Guard {
-	roots := configuredRoots(cfg, st)
+	keep := cfg.KeepDirs(st.Dir())
 	recorded := st.Paths()
-	guard := pathutil.NewGuard(roots, recorded)
+	guard := pathutil.NewGuard(keep, recorded)
 	return guard
-}
-
-// hookRunner runs hooks within hooks.timeout, logging each checkout's last
-// run of each event under <state dir>/hooks; echo also gets the output.
-func hookRunner(cfg *config.Config, st *state.State, echo io.Writer) hook.Runner {
-	logDir := filepath.Join(st.Dir(), "hooks")
-	runner := hook.Runner{LogDir: logDir, Timeout: cfg.Hooks.Timeout, Echo: echo}
-	return runner
 }
 
 // agentEnv is the environment of agent's commands in workspace ws, giving
@@ -102,19 +50,20 @@ func agentEnv(ctx context.Context, cfg *config.Config, st *state.State, ws, agen
 // staleCleanup judges tracked repos against a discovery pass under the
 // configured cleanup policy, deleting clones through archivingRemover or
 // moving them into the archive through cloneArchiver.
-func staleCleanup(ctx *Context, cfg *config.Config, st *state.State) discovery.Cleanup {
+func staleCleanup(ctx context.Context, rt *Runtime, cfg *config.Config, st *state.State) discovery.Cleanup {
 	take := repoTaker(cfg, st)
-	remove := archivingRemover(ctx.GoCtx(), ctx.Logger(), cfg.Backup.ArchiveDir, cfg.Sync.CloneTimeout, take, func(key string) gitops.IgnoredRules {
+	remove := archivingRemover(ctx, rt.Logger(ctx), cfg.Backup.ArchiveDir, cfg.Sync.CloneTimeout, take, func(key string) gitops.IgnoredRules {
 		rules := ignoredRules(cfg, key)
 		return rules
-	})
+	}, rt.Now)
 	if cfg.Cleanup.Policy == "archive" {
-		remove = cloneArchiver(ctx.GoCtx(), ctx.Logger(), cfg.Backup.ArchiveDir, cfg.Sync.CloneTimeout, take)
+		remove = cloneArchiver(ctx, rt.Logger(ctx), cfg.Backup.ArchiveDir, cfg.Sync.CloneTimeout, take, rt.Now)
 	}
 	cleanup := discovery.Cleanup{
 		Config: cfg.Cleanup,
 		Remove: remove,
 		Update: stateUpdater(cfg, st),
+		Now:    rt.Now,
 	}
 	return cleanup
 }
@@ -203,7 +152,7 @@ func leansOn(st *state.State, archiveDir, key, path string) bool {
 // is bundled into archiveDir first, and a clone that can't be inspected or
 // archived is kept. A repo other archives lean on has its whole history
 // bundled. ignored says which of a repo's ignored files its archive keeps.
-func archivingRemover(ctx context.Context, log *slog.Logger, archiveDir string, timeout time.Duration, take func(context.Context, string, string) (takenRepo, error), ignored func(string) gitops.IgnoredRules) discovery.RemoveFunc {
+func archivingRemover(ctx context.Context, log *slog.Logger, archiveDir string, timeout time.Duration, take func(context.Context, string, string) (takenRepo, error), ignored func(string) gitops.IgnoredRules, now func() time.Time) discovery.RemoveFunc {
 	remove := func(key string, repo *state.RepoState) (*state.ArchiveEntry, error) {
 		taken, err := take(ctx, key, repo.LocalPath)
 		if err != nil {
@@ -219,7 +168,7 @@ func archivingRemover(ctx context.Context, log *slog.Logger, archiveDir string, 
 			log.Warn("stale repo kept", "repo", key, "path", repo.LocalPath, "error", err)
 			return nil, err
 		}
-		opts := gitops.RemoveOptions{KeepHistory: taken.leansOn, Repo: key, Guard: taken.guard, Ignored: rules}
+		opts := gitops.RemoveOptions{KeepHistory: taken.leansOn, Repo: key, Guard: taken.guard, Ignored: rules, Now: now}
 		archived, err := gitops.RemoveClone(rctx, repo.LocalPath, archiveDir, key, opts)
 		err = ctxutil.TimedOut(rctx, err, "archiving and deleting "+repo.LocalPath, timeout, "sync.clone_timeout")
 		if err != nil {
@@ -240,7 +189,7 @@ func archivingRemover(ctx context.Context, log *slog.Logger, archiveDir string, 
 }
 
 // cloneArchiver moves stale clones, whole, into archiveDir.
-func cloneArchiver(ctx context.Context, log *slog.Logger, archiveDir string, timeout time.Duration, take func(context.Context, string, string) (takenRepo, error)) discovery.RemoveFunc {
+func cloneArchiver(ctx context.Context, log *slog.Logger, archiveDir string, timeout time.Duration, take func(context.Context, string, string) (takenRepo, error), now func() time.Time) discovery.RemoveFunc {
 	archive := func(key string, repo *state.RepoState) (*state.ArchiveEntry, error) {
 		taken, err := take(ctx, key, repo.LocalPath)
 		if err != nil {
@@ -250,7 +199,7 @@ func cloneArchiver(ctx context.Context, log *slog.Logger, archiveDir string, tim
 		defer taken.release()
 		rctx, cancel := ctxutil.WithTimeout(ctx, timeout)
 		defer cancel()
-		entry, err := archiveClone(rctx, log, archiveDir, key, repo.LocalPath)
+		entry, err := archiveClone(rctx, log, archiveDir, key, repo.LocalPath, now())
 		err = ctxutil.TimedOut(rctx, err, "archiving "+repo.LocalPath, timeout, "sync.clone_timeout")
 		switch {
 		case err != nil:
@@ -267,8 +216,8 @@ func cloneArchiver(ctx context.Context, log *slog.Logger, archiveDir string, tim
 // returns its catalog entry, nil when the clone was already gone. A clone
 // moved into the archive counts as archived even when what came after the
 // move failed (see pathutil.MovedError); that is logged.
-func archiveClone(ctx context.Context, log *slog.Logger, archiveDir, key, path string) (*state.ArchiveEntry, error) {
-	archived, err := gitops.ArchiveClone(ctx, path, archiveDir, key)
+func archiveClone(ctx context.Context, log *slog.Logger, archiveDir, key, path string, at time.Time) (*state.ArchiveEntry, error) {
+	archived, err := gitops.ArchiveClone(ctx, path, archiveDir, key, at)
 	if archived == "" {
 		return nil, err
 	}

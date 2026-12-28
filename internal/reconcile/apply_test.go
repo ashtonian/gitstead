@@ -14,6 +14,7 @@ import (
 	"github.com/ashtonian/gitstead/internal/discovery"
 	"github.com/ashtonian/gitstead/internal/gitops"
 	"github.com/ashtonian/gitstead/internal/hook"
+	"github.com/ashtonian/gitstead/internal/plan"
 	"github.com/ashtonian/gitstead/internal/reconcile"
 	"github.com/ashtonian/gitstead/internal/state"
 	"github.com/ashtonian/gitstead/internal/testenv"
@@ -40,7 +41,8 @@ func bareRemote(t *testing.T, root, name string) string {
 	seed := filepath.Join(root, "seed-"+name)
 	mustGit(t, root, "init", "-q", "--bare", "-b", "main", remote)
 	mustGit(t, root, "init", "-q", "-b", "main", seed)
-	if err := os.WriteFile(filepath.Join(seed, "README"), []byte(name+"\n"), 0o644); err != nil {
+	err := os.WriteFile(filepath.Join(seed, "README"), []byte(name+"\n"), 0o644)
+	if err != nil {
 		t.Fatal(err)
 	}
 	mustGit(t, seed, "add", ".")
@@ -65,10 +67,22 @@ func newWorld(t *testing.T, root string) *world {
 	if err != nil {
 		t.Fatal(err)
 	}
-	return &world{t: t, cfg: cfg, st: st}
+	w := &world{t: t, cfg: cfg, st: st}
+	return w
 }
 
-func (w *world) plan() *reconcile.Plan {
+func (w *world) planner() *reconcile.Planner {
+	hooks := hook.Runner{LogDir: filepath.Join(w.st.Dir(), "hooks"), Now: time.Now}
+	planner := reconcile.NewPlanner(hooks, reconcile.Timeouts{}, []string{w.cfg.BaseDir})
+	return planner
+}
+
+func (w *world) update(ctx context.Context, change func(*state.State) error) error {
+	err := w.st.Update(ctx, time.Second, change)
+	return err
+}
+
+func (w *world) plan() *plan.Plan {
 	w.t.Helper()
 	ctx := context.Background()
 	results, discovered := []discovery.DiscoverResult(nil), w.found
@@ -79,7 +93,7 @@ func (w *world) plan() *reconcile.Plan {
 			w.t.Fatal(err)
 		}
 	}
-	p := reconcile.Compute(ctx, w.cfg, w.st, reconcile.Scope{
+	p := w.planner().Compute(ctx, w.cfg, w.st, reconcile.Scope{
 		Discovered: discovered, Rules: discovery.StaleScopeOf(results, "", ""),
 	})
 	if len(p.Blocked) > 0 {
@@ -88,19 +102,9 @@ func (w *world) plan() *reconcile.Plan {
 	return p
 }
 
-func (w *world) apply(p *reconcile.Plan, include func(reconcile.Action) bool) []reconcile.Result {
+func (w *world) apply(p *plan.Plan, include func(plan.Action) bool) []plan.Result {
 	w.t.Helper()
-	env := &reconcile.Env{
-		State: w.st,
-		Update: func(ctx context.Context, change func(*state.State) error) error {
-			return w.st.Update(ctx, time.Second, change)
-		},
-		Concurrency: w.cfg.Concurrency,
-		ArchiveDir:  w.cfg.Backup.ArchiveDir,
-		KeepDirs:    []string{w.cfg.BaseDir},
-		Hooks:       hook.Runner{LogDir: filepath.Join(w.st.Dir(), "hooks")},
-	}
-	results := p.Apply(context.Background(), env, include)
+	results := p.Apply(context.Background(), w.update, w.cfg.Concurrency, include)
 	for _, r := range results {
 		if r.Err != nil {
 			w.t.Fatalf("%s %s: %v", r.Action.Kind, r.Action.Target, r.Err)
@@ -124,13 +128,14 @@ func (w *world) edit(change func(*state.State)) {
 // converge applies everything and checks a second plan is empty.
 func (w *world) converge() {
 	w.t.Helper()
-	w.apply(w.plan(), reconcile.All)
-	if p := w.plan(); !p.Empty() {
+	w.apply(w.plan(), plan.All)
+	p := w.plan()
+	if !p.Empty() {
 		w.t.Fatalf("a second plan should be empty, got %+v", p)
 	}
 }
 
-func kinds(p *reconcile.Plan) []string {
+func kinds(p *plan.Plan) []string {
 	var out []string
 	for _, a := range p.Actions {
 		k := string(a.Kind)
@@ -142,9 +147,10 @@ func kinds(p *reconcile.Plan) []string {
 	return out
 }
 
-func assertKinds(t *testing.T, p *reconcile.Plan, want ...string) {
+func assertKinds(t *testing.T, p *plan.Plan, want ...string) {
 	t.Helper()
-	if got := strings.Join(kinds(p), ","); got != strings.Join(want, ",") {
+	got := strings.Join(kinds(p), ",")
+	if got != strings.Join(want, ",") {
 		t.Fatalf("plan kinds = %s, want %s\nplan: %+v", got, strings.Join(want, ","), p)
 	}
 }
@@ -162,7 +168,8 @@ func TestApply_RepoLifecycle(t *testing.T) {
 	p := w.plan()
 	assertKinds(t, p, "clone")
 	w.converge()
-	if got := mustGit(t, clonePath, "config", "--local", "core.sshCommand"); got != reconcile.SSHCommand("/keys/work") {
+	got := mustGit(t, clonePath, "config", "--local", "core.sshCommand")
+	if got != reconcile.SSHCommand("/keys/work") {
 		t.Errorf("core.sshCommand = %q", got)
 	}
 	a := w.st.Repos[key]
@@ -179,15 +186,18 @@ func TestApply_RepoLifecycle(t *testing.T) {
 	newPath := filepath.Join(w.cfg.BaseDir, "app")
 	p = w.plan()
 	assertKinds(t, p, "move!")
-	w.apply(p, reconcile.Safe)
-	if _, err := os.Stat(clonePath); err != nil {
+	w.apply(p, plan.Safe)
+	_, err := os.Stat(clonePath)
+	if err != nil {
 		t.Fatal("a safe-only apply must not move anything")
 	}
 	w.converge()
-	if _, err := os.Stat(filepath.Join(newPath, ".git")); err != nil {
+	_, err = os.Stat(filepath.Join(newPath, ".git"))
+	if err != nil {
 		t.Fatalf("repo not at %s: %v", newPath, err)
 	}
-	if _, err := os.Stat(filepath.Join(w.cfg.BaseDir, "local")); !os.IsNotExist(err) {
+	_, err = os.Stat(filepath.Join(w.cfg.BaseDir, "local"))
+	if !os.IsNotExist(err) {
 		t.Error("the move should remove the empty directories it left")
 	}
 	mustGit(t, wt, "status", "--short") // the linked worktree still works
@@ -195,10 +205,12 @@ func TestApply_RepoLifecycle(t *testing.T) {
 
 	// A move interrupted after the rename, before state was saved, is recorded.
 	w.cfg.PathTemplate = "{{.Host}}/{{.Owner}}/{{.Name}}"
-	if err := os.MkdirAll(filepath.Dir(clonePath), 0o755); err != nil {
+	err = os.MkdirAll(filepath.Dir(clonePath), 0o755)
+	if err != nil {
 		t.Fatal(err)
 	}
-	if err := os.Rename(newPath, clonePath); err != nil {
+	err = os.Rename(newPath, clonePath)
+	if err != nil {
 		t.Fatal(err)
 	}
 	p = w.plan()
@@ -209,7 +221,8 @@ func TestApply_RepoLifecycle(t *testing.T) {
 	w.cfg.Repos[0].SSHKey = ""
 	assertKinds(t, w.plan(), "config")
 	w.converge()
-	if _, err := gitops.Git(ctx, clonePath, "config", "--local", "core.sshCommand"); err == nil {
+	_, err = gitops.Git(ctx, clonePath, "config", "--local", "core.sshCommand")
+	if err == nil {
 		t.Error("core.sshCommand should be unset")
 	}
 
@@ -221,12 +234,14 @@ func TestApply_RepoLifecycle(t *testing.T) {
 	}
 	w.cfg.Reconcile.Drift = "overwrite"
 	w.converge()
-	if got := mustGit(t, clonePath, "remote", "get-url", "origin"); got != remote {
+	got = mustGit(t, clonePath, "remote", "get-url", "origin")
+	if got != remote {
 		t.Errorf("origin = %s, want it restored to %s", got, remote)
 	}
 
 	// A clone deleted by hand comes back.
-	if err := os.RemoveAll(clonePath); err != nil {
+	err = os.RemoveAll(clonePath)
+	if err != nil {
 		t.Fatal(err)
 	}
 	assertKinds(t, w.plan(), "clone")
@@ -249,12 +264,14 @@ func TestApply_RenameFollowsTheProviderID(t *testing.T) {
 	}}
 	w.converge()
 	oldPath := w.st.Repos["local/remotes/app"].LocalPath
-	if err := os.WriteFile(filepath.Join(oldPath, "wip.txt"), []byte("local work\n"), 0o644); err != nil {
+	err := os.WriteFile(filepath.Join(oldPath, "wip.txt"), []byte("local work\n"), 0o644)
+	if err != nil {
 		t.Fatal(err)
 	}
 
 	renamed := filepath.Join(root, "remotes", "app-v2.git")
-	if err := os.Rename(remote, renamed); err != nil {
+	err = os.Rename(remote, renamed)
+	if err != nil {
 		t.Fatal(err)
 	}
 	w.found = map[string]discovery.Repo{"local/remotes/app-v2": {
@@ -267,7 +284,8 @@ func TestApply_RenameFollowsTheProviderID(t *testing.T) {
 	if a == nil || w.st.Repos["local/remotes/app"] != nil {
 		t.Fatalf("state keys after rename: %v", w.st.Repos)
 	}
-	if got, _ := os.ReadFile(filepath.Join(a.LocalPath, "wip.txt")); string(got) != "local work\n" {
+	got, _ := os.ReadFile(filepath.Join(a.LocalPath, "wip.txt"))
+	if string(got) != "local work\n" {
 		t.Error("the local work must move with the repo")
 	}
 	mustGit(t, a.LocalPath, "fetch", "-q") // origin points at the renamed remote
@@ -285,11 +303,13 @@ func TestApply_AdoptKeepsConfigSetByHand(t *testing.T) {
 	mustGit(t, clonePath, "config", "core.sshCommand", "ssh -i /keys/mine")
 
 	assertKinds(t, w.plan(), "adopt")
-	w.apply(w.plan(), reconcile.All)
-	if got := mustGit(t, clonePath, "config", "--local", "core.sshCommand"); got != "ssh -i /keys/mine" {
+	w.apply(w.plan(), plan.All)
+	got := mustGit(t, clonePath, "config", "--local", "core.sshCommand")
+	if got != "ssh -i /keys/mine" {
 		t.Errorf("core.sshCommand = %q, want the value set by hand", got)
 	}
-	if managed := w.st.Repos["local/remotes/app"].ManagedConfig; managed["core.sshcommand"] != "" {
+	managed := w.st.Repos["local/remotes/app"].ManagedConfig
+	if managed["core.sshcommand"] != "" {
 		t.Errorf("a value set by hand must not be recorded as gitstead's: %v", managed)
 	}
 	p := w.plan()
@@ -310,13 +330,15 @@ func TestApply_AccountIdentity(t *testing.T) {
 	w.converge()
 
 	repo := w.st.Repos["local/remotes/app"].LocalPath
-	if got := mustGit(t, repo, "config", "--local", "user.email"); got != "me@work" {
+	got := mustGit(t, repo, "config", "--local", "user.email")
+	if got != "me@work" {
 		t.Errorf("user.email = %q", got)
 	}
 	w.cfg.Accounts[0].Git.Email = "me@new-work"
 	assertKinds(t, w.plan(), "config")
 	w.converge()
-	if got := mustGit(t, repo, "config", "--local", "user.email"); got != "me@new-work" {
+	got = mustGit(t, repo, "config", "--local", "user.email")
+	if got != "me@new-work" {
 		t.Errorf("user.email = %q after the account changed", got)
 	}
 }
@@ -333,23 +355,27 @@ func TestApply_AccountSigning(t *testing.T) {
 	w.converge()
 	repo := w.st.Repos["local/remotes/app"].LocalPath
 	for k, v := range map[string]string{"commit.gpgsign": "true", "gpg.format": "ssh", "user.signingkey": "/keys/sign.pub"} {
-		if got := mustGit(t, repo, "config", "--local", k); got != v {
+		got := mustGit(t, repo, "config", "--local", k)
+		if got != v {
 			t.Errorf("%s = %q, want %q", k, got, v)
 		}
 	}
 
 	w.cfg.Accounts[0].Signing = config.Signing{Mode: "off"}
 	w.converge()
-	if got := mustGit(t, repo, "config", "--local", "commit.gpgsign"); got != "false" {
+	got := mustGit(t, repo, "config", "--local", "commit.gpgsign")
+	if got != "false" {
 		t.Errorf("commit.gpgsign = %q after turning signing off", got)
 	}
-	if _, err := gitops.Git(context.Background(), repo, "config", "--local", "gpg.format"); err == nil {
+	_, err := gitops.Git(context.Background(), repo, "config", "--local", "gpg.format")
+	if err == nil {
 		t.Error("gpg.format should be unset once signing is off")
 	}
 
 	w.cfg.Accounts[0].Signing = config.Signing{}
 	w.converge()
-	if _, err := gitops.Git(context.Background(), repo, "config", "--local", "commit.gpgsign"); err == nil {
+	_, err = gitops.Git(context.Background(), repo, "config", "--local", "commit.gpgsign")
+	if err == nil {
 		t.Error("commit.gpgsign should be unset under inherit")
 	}
 }
@@ -375,12 +401,14 @@ func TestApply_ManyReposAtOnce(t *testing.T) {
 	w.converge()
 	for key, r := range w.found {
 		want := filepath.Join(w.cfg.BaseDir, r.Name)
-		if got := w.st.Repos[key].LocalPath; got != want {
+		got := w.st.Repos[key].LocalPath
+		if got != want {
 			t.Errorf("%s recorded at %s, want %s", key, got, want)
 		}
 		mustGit(t, want, "status", "--short")
 	}
-	if _, err := os.Stat(filepath.Join(w.cfg.BaseDir, "local")); !os.IsNotExist(err) {
+	_, err := os.Stat(filepath.Join(w.cfg.BaseDir, "local"))
+	if !os.IsNotExist(err) {
 		t.Error("the moves should remove the directories they emptied")
 	}
 }
@@ -406,7 +434,7 @@ func TestApply_KeepsConcurrentWrites(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	w.apply(p, reconcile.All)
+	w.apply(p, plan.All)
 
 	fresh, err := state.Load(filepath.Join(root, "state.yaml"))
 	if err != nil {
@@ -433,7 +461,8 @@ func TestApply_CloneFilterAndDepth(t *testing.T) {
 		if !gitops.IsPartial(context.Background(), r.LocalPath) {
 			t.Error("the clone isn't partial")
 		}
-		if _, err := os.Stat(filepath.Join(r.LocalPath, ".git", "shallow")); err != nil {
+		_, err := os.Stat(filepath.Join(r.LocalPath, ".git", "shallow"))
+		if err != nil {
 			t.Error("the clone isn't shallow")
 		}
 	}
@@ -452,21 +481,15 @@ func TestApply_CloneWithAnUnreachableSubmoduleIsRecorded(t *testing.T) {
 	mustGit(t, seed, "submodule", "add", "-q", "file://"+lib, "lib")
 	mustGit(t, seed, "commit", "-qm", "add lib")
 	mustGit(t, seed, "push", "-q", remote, "main")
-	if err := os.RemoveAll(lib); err != nil {
+	err := os.RemoveAll(lib)
+	if err != nil {
 		t.Fatal(err)
 	}
 
 	w := newWorld(t, root)
 	w.cfg.Clone.Submodules = true
 	w.cfg.Repos = []config.ManualRepo{{URL: remote}}
-	env := &reconcile.Env{
-		State: w.st,
-		Update: func(ctx context.Context, change func(*state.State) error) error {
-			return w.st.Update(ctx, time.Second, change)
-		},
-		Concurrency: w.cfg.Concurrency,
-	}
-	results := w.plan().Apply(context.Background(), env, reconcile.All)
+	results := w.plan().Apply(context.Background(), w.update, w.cfg.Concurrency, plan.All)
 	var sub *gitops.SubmoduleError
 	if len(results) != 1 || !errors.As(results[0].Err, &sub) {
 		t.Fatalf("want one result failing on the submodule, got %+v", results)
@@ -475,10 +498,12 @@ func TestApply_CloneWithAnUnreachableSubmoduleIsRecorded(t *testing.T) {
 	if repo == nil || !repo.Cloned {
 		t.Fatalf("the clone should be recorded, got %+v", repo)
 	}
-	if _, err := os.Stat(filepath.Join(repo.LocalPath, "README")); err != nil {
+	_, err = os.Stat(filepath.Join(repo.LocalPath, "README"))
+	if err != nil {
 		t.Errorf("the clone should be on disk: %v", err)
 	}
-	if p := w.plan(); !p.Empty() {
+	p := w.plan()
+	if !p.Empty() {
 		t.Errorf("the next run should have nothing to do, got %+v", p)
 	}
 }
@@ -497,10 +522,12 @@ func TestApply_PostCloneHooks(t *testing.T) {
 	w.converge()
 
 	appPath := w.st.Repos["local/remotes/app"].LocalPath
-	if got, err := os.ReadFile(filepath.Join(appPath, "hooked")); err != nil || string(got) != "local/remotes/app" {
+	got, err := os.ReadFile(filepath.Join(appPath, "hooked"))
+	if err != nil || string(got) != "local/remotes/app" {
 		t.Errorf("post_clone in the new clone: %q, %v", got, err)
 	}
-	if _, err := os.Stat(filepath.Join(libPath, "hooked")); err == nil {
+	_, err = os.Stat(filepath.Join(libPath, "hooked"))
+	if err == nil {
 		t.Error("post_clone ran in an adopted clone")
 	}
 }
@@ -513,23 +540,17 @@ func TestApply_FailingPostCloneIsRecorded(t *testing.T) {
 	w := newWorld(t, root)
 	w.cfg.Hooks.PostClone = []string{"echo nope >&2; exit 4"}
 	w.cfg.Repos = []config.ManualRepo{{URL: remote}}
-	env := &reconcile.Env{
-		State: w.st,
-		Update: func(ctx context.Context, change func(*state.State) error) error {
-			return w.st.Update(ctx, time.Second, change)
-		},
-		Concurrency: 1,
-		Hooks:       hook.Runner{LogDir: filepath.Join(root, "hooks")},
-	}
-	results := w.plan().Apply(context.Background(), env, reconcile.All)
+	results := w.plan().Apply(context.Background(), w.update, 1, plan.All)
 	var hookErr *hook.Error
 	if len(results) != 1 || !errors.As(results[0].Err, &hookErr) || !strings.Contains(hookErr.Tail, "nope") {
 		t.Fatalf("want the hook's failure, got %+v", results)
 	}
-	if r := w.st.Repos["local/remotes/app"]; r == nil || !r.Cloned {
+	r := w.st.Repos["local/remotes/app"]
+	if r == nil || !r.Cloned {
 		t.Fatalf("the clone should be recorded, got %+v", r)
 	}
-	if p := w.plan(); !p.Empty() {
+	p := w.plan()
+	if !p.Empty() {
 		t.Errorf("the next run should have nothing to do, got %+v", p)
 	}
 }

@@ -6,6 +6,8 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"io"
+	"log/slog"
 	"maps"
 	"os"
 	"path/filepath"
@@ -16,6 +18,8 @@ import (
 
 	"github.com/ashtonian/gitstead/internal/config"
 	"github.com/ashtonian/gitstead/internal/gitops"
+	"github.com/ashtonian/gitstead/internal/human"
+	"github.com/ashtonian/gitstead/internal/reconcile"
 	"github.com/ashtonian/gitstead/internal/repourl"
 	"github.com/ashtonian/gitstead/internal/state"
 	"github.com/ashtonian/gitstead/internal/workspace"
@@ -87,12 +91,12 @@ type offsitePush struct {
 // dry run.
 func (s offsiteSpec) run(ctx context.Context, path string, latest *gitops.Latest, off gitops.Offsite, last gitops.OffsiteRecord) offsitePush {
 	if s.dryRun {
-		plan, err := gitops.PlanOffsite(ctx, path, latest, off, last)
-		push := offsitePush{plan: plan, err: err}
+		planned, err := gitops.PlanOffsite(ctx, path, latest, off, last)
+		push := offsitePush{plan: planned, err: err}
 		return push
 	}
-	rec, plan, err := gitops.PushOffsite(ctx, path, latest, off, last)
-	push := offsitePush{rec: &rec, plan: plan, err: err}
+	rec, planned, err := gitops.PushOffsite(ctx, path, latest, off, last)
+	push := offsitePush{rec: &rec, plan: planned, err: err}
 	return push
 }
 
@@ -219,7 +223,7 @@ func (o copyOutcome) recordOffsite(s *state.OffsiteStatus) {
 		if push.rec != nil {
 			setOffsite(&sub, *push.rec, push.err, o.at)
 		} else {
-			sub.LastOffsiteError = errString(push.err)
+			sub.LastOffsiteError = human.ErrText(push.err)
 		}
 		if !offsiteRecord(sub).Empty() || sub.LastOffsiteError != "" {
 			subs[path] = sub
@@ -234,7 +238,7 @@ func (o copyOutcome) recordOffsite(s *state.OffsiteStatus) {
 func setOffsite(s *state.OffsiteStatus, r gitops.OffsiteRecord, err error, at time.Time) {
 	s.OffsiteRemote, s.OffsiteNamespace = r.Remote, r.Namespace
 	s.OffsiteWIP, s.OffsiteBranch, s.OffsiteHeads, s.OffsiteBundled = r.WIP, r.Branch, r.Heads, r.Bundled
-	s.LastOffsite, s.LastOffsiteError = at, errString(err)
+	s.LastOffsite, s.LastOffsiteError = at, human.ErrText(err)
 }
 
 func offsiteRecord(s state.OffsiteStatus) gitops.OffsiteRecord {
@@ -336,12 +340,12 @@ func identityOf(r *state.RepoState) repourl.Identity {
 // -- skipping a working copy jobs already has: a copy adopted from a tracked
 // repo's directory is that repo, and two jobs on one copy at once would race
 // on its refs. build returns nil to leave a copy out.
-func addCopyJobs(jobs []copyJob, st *state.State, sel selection, pass func(string, *state.RepoState) bool, build func(ws *state.WorkspaceState, agent string, c state.CopyState) *copyJob) []copyJob {
+func addCopyJobs(jobs []copyJob, st *state.State, sel reconcile.Selection, pass func(string, *state.RepoState) bool, build func(ws *state.WorkspaceState, agent string, c state.CopyState) *copyJob) []copyJob {
 	queued := make(map[string]bool, len(jobs))
 	for _, j := range jobs {
 		queued[j.path] = true
 	}
-	all := sel.empty()
+	all := sel.Empty()
 	for _, name := range slices.Sorted(maps.Keys(st.Workspaces)) {
 		ws := st.Workspaces[name]
 		for _, r := range ws.Replicas {
@@ -378,7 +382,7 @@ func copyRemoteSync(cfg *config.Config, st *state.State, workspace string, c sta
 
 // copyJobFor is the job for a workspace copy, under the policy of the repo
 // it is a copy of, so overrides and accounts apply to copies as to repos.
-func copyJobFor(cfg *config.Config, st *state.State, ws *state.WorkspaceState, agent string, c state.CopyState, backup bool) copyJob {
+func copyJobFor(cfg *config.Config, st *state.State, ws *state.WorkspaceState, agent string, c state.CopyState, backup bool, log *slog.Logger) copyJob {
 	rule := ""
 	repo := st.Repos[c.Repo]
 	if repo != nil {
@@ -391,7 +395,7 @@ func copyJobFor(cfg *config.Config, st *state.State, ws *state.WorkspaceState, a
 		sshKey: cfg.ResolveSSHKey(c.Repo, rule),
 	}
 	if backup && copyCfg.Backup.Enabled {
-		b := backupConfigFor(copyCfg)
+		b := backupConfigFor(copyCfg, log)
 		job.backup = &b
 	}
 	return job
@@ -419,25 +423,25 @@ func copyIdentity(st *state.State, c state.CopyState) repourl.Identity {
 	return repourl.Identity{}
 }
 
-func (c *RemoteSyncCmd) Run(ctx *Context) error {
-	cfg, err := ctx.LoadConfig()
+func (c *RemoteSyncCmd) Run(ctx context.Context, rt *Runtime) error {
+	cfg, err := rt.LoadConfig(ctx)
 	if err != nil {
 		return err
 	}
-	st, err := ctx.LoadState()
+	st, err := rt.LoadState()
 	if err != nil {
 		return err
 	}
-	sel := selection{c.Repos, c.Tag, c.Set}
-	pass, err := sel.predicate(cfg)
+	sel := reconcile.Selection{Repos: c.Repos, Tag: c.Tag, Set: c.Set}
+	pass, err := sel.Predicate(cfg)
 	if err != nil {
 		return err
 	}
 	if c.List {
-		err = listOffsite(ctx, cfg, st, pass)
+		err = listOffsite(ctx, rt, cfg, st, pass)
 		return err
 	}
-	machine, err := ensureMachine(ctx.GoCtx(), cfg, st)
+	machine, err := ensureMachine(ctx, cfg, st)
 	if err != nil {
 		return err
 	}
@@ -453,7 +457,7 @@ func (c *RemoteSyncCmd) Run(ctx *Context) error {
 		repoCfg := cfg.ResolveForRepo(key)
 		var backup *gitops.BackupConfig
 		if repoCfg.Backup.Enabled {
-			b := backupConfigFor(repoCfg)
+			b := backupConfigFor(repoCfg, rt.Logger(ctx))
 			backup = &b
 		}
 		job := repoJob(cfg, key, repo, backup)
@@ -461,7 +465,7 @@ func (c *RemoteSyncCmd) Run(ctx *Context) error {
 		jobs = append(jobs, job)
 	}
 	jobs = addCopyJobs(jobs, st, sel, pass, func(ws *state.WorkspaceState, agent string, c state.CopyState) *copyJob {
-		job := copyJobFor(cfg, st, ws, agent, c, true)
+		job := copyJobFor(cfg, st, ws, agent, c, true, rt.Logger(ctx))
 		job.offsite = copyOffsite(cfg, st, machine, ws.Name, c, job.sshKey)
 		selected := &job
 		return selected
@@ -481,9 +485,9 @@ func (c *RemoteSyncCmd) Run(ctx *Context) error {
 		}
 	}
 
-	outcomes := runCopies(ctx.GoCtx(), ctx.Logger(), jobs, cfg.Concurrency)
+	outcomes := runCopies(ctx, rt.Logger(ctx), jobs, cfg.Concurrency)
 	if !c.DryRun {
-		err = st.Update(ctx.GoCtx(), cfg.LockTimeout, func(st *state.State) error {
+		err = st.Update(ctx, cfg.LockTimeout, func(st *state.State) error {
 			recordCopies(st, outcomes)
 			return nil
 		})
@@ -498,33 +502,33 @@ func (c *RemoteSyncCmd) Run(ctx *Context) error {
 		errs := o.failed()
 		if len(errs) > 0 {
 			failed++
-			fmt.Fprintf(os.Stderr, "  %s: %v\n", o.job.label, errors.Join(errs...))
+			fmt.Fprintf(rt.Err, "  %s: %v\n", o.job.label, errors.Join(errs...))
 			continue
 		}
 		if !o.offsitePlanned() {
 			continue
 		}
 		pushed++
-		if !ctx.Quiet || c.DryRun {
+		if !rt.Quiet || c.DryRun {
 			if !o.offsitePlan.Empty() {
-				fmt.Printf("  %s: %s\n", o.job.label, describeOffsite(o.offsitePlan, c.DryRun))
+				fmt.Fprintf(rt.Out, "  %s: %s\n", o.job.label, describeOffsite(o.offsitePlan, c.DryRun))
 			}
 			for _, path := range slices.Sorted(maps.Keys(o.offsiteSubs)) {
-				plan := o.offsiteSubs[path].plan
-				if !plan.Empty() {
-					fmt.Printf("  %s, submodule %s: %s\n", o.job.label, path, describeOffsite(plan, c.DryRun))
+				planned := o.offsiteSubs[path].plan
+				if !planned.Empty() {
+					fmt.Fprintf(rt.Out, "  %s, submodule %s: %s\n", o.job.label, path, describeOffsite(planned, c.DryRun))
 				}
 			}
 		}
 	}
-	if !ctx.Quiet {
+	if !rt.Quiet {
 		verb := "Updated"
 		if c.DryRun {
 			verb = "Would update"
 		}
-		fmt.Printf("%s offsite copies of %d of %d working copies\n", verb, pushed, len(outcomes))
+		fmt.Fprintf(rt.Out, "%s offsite copies of %d of %d working copies\n", verb, pushed, len(outcomes))
 	}
-	err = ctx.finish(copiesJSON(outcomes), outcome(failed, len(outcomes), "working copies failed to go offsite"))
+	err = rt.finish(copiesJSON(outcomes), outcome(failed, len(outcomes), "working copies failed to go offsite"))
 	return err
 }
 
@@ -561,7 +565,7 @@ func describeOffsite(p gitops.OffsitePlan, dryRun bool) string {
 
 // listOffsite shows, for each selected repo, what every machine and copy left
 // on its backup remote, and how to get it back.
-func listOffsite(ctx *Context, cfg *config.Config, st *state.State, pass func(string, *state.RepoState) bool) error {
+func listOffsite(ctx context.Context, rt *Runtime, cfg *config.Config, st *state.State, pass func(string, *state.RepoState) bool) error {
 	failed, listed := 0, 0
 	doc := map[string]remoteRefs{}
 	for _, key := range slices.Sorted(maps.Keys(st.Repos)) {
@@ -570,12 +574,12 @@ func listOffsite(ctx *Context, cfg *config.Config, st *state.State, pass func(st
 			continue
 		}
 		policy := cfg.RemoteSyncFor(key, repo.DiscoveredBy)
-		lctx, cancel := context.WithTimeout(ctx.GoCtx(), cfg.ResolveForRepo(key).Sync.TimeoutPerRepo)
+		lctx, cancel := context.WithTimeout(ctx, cfg.ResolveForRepo(key).Sync.TimeoutPerRepo)
 		refs, err := offsiteRefsOf(lctx, repo.LocalPath, policy.Remote, identityOf(repo), cfg.ResolveSSHKey(key, repo.DiscoveredBy))
 		cancel()
 		if err != nil {
 			failed++
-			fmt.Fprintf(os.Stderr, "  %s: %v\n", key, err)
+			fmt.Fprintf(rt.Err, "  %s: %v\n", key, err)
 			continue
 		}
 		listed++
@@ -583,16 +587,16 @@ func listOffsite(ctx *Context, cfg *config.Config, st *state.State, pass func(st
 			continue
 		}
 		doc[key] = refs
-		printOffsiteRefs(key, refs)
+		printOffsiteRefs(rt.Out, key, refs)
 	}
 	if listed > 0 {
-		fmt.Println(`
+		fmt.Fprintln(rt.Out, `
 Restore from inside a clone of the repo (a submodule's, from inside it):
   uncommitted work:   git fetch <remote> <.../wip/<id>> && git stash apply --index FETCH_HEAD
   a visible WIP ref:  git fetch <remote> <refs/heads/gitstead/wip/...> && git cherry-pick --no-commit FETCH_HEAD
   unpushed commits:   git fetch <remote> <.../heads/<branch>>:refs/heads/<branch>-recovered`)
 	}
-	err := ctx.finish(doc, outcome(failed, failed+listed, "repos' remotes could not be listed"))
+	err := rt.finish(doc, outcome(failed, failed+listed, "repos' remotes could not be listed"))
 	return err
 }
 
@@ -663,17 +667,17 @@ func offsiteRefsAt(ctx context.Context, path, remoteTmpl string, id repourl.Iden
 	return refs, nil
 }
 
-func printOffsiteRefs(key string, refs remoteRefs) {
+func printOffsiteRefs(out io.Writer, key string, refs remoteRefs) {
 	if len(refs.Refs) > 0 {
-		fmt.Printf("%s (%s):\n", key, refs.Remote)
+		fmt.Fprintf(out, "%s (%s):\n", key, refs.Remote)
 		for _, ref := range refs.Refs {
-			fmt.Printf("  %s\n", ref)
+			fmt.Fprintf(out, "  %s\n", ref)
 		}
 	}
 	for _, sub := range slices.Sorted(maps.Keys(refs.Submodules)) {
-		fmt.Printf("%s, submodule %s (%s):\n", key, sub, refs.Submodules[sub].Remote)
+		fmt.Fprintf(out, "%s, submodule %s (%s):\n", key, sub, refs.Submodules[sub].Remote)
 		for _, ref := range refs.Submodules[sub].Refs {
-			fmt.Printf("  %s\n", ref)
+			fmt.Fprintf(out, "  %s\n", ref)
 		}
 	}
 }

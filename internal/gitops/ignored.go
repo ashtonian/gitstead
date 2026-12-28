@@ -13,6 +13,7 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/ashtonian/gitstead/internal/human"
 	"github.com/ashtonian/gitstead/internal/pathutil"
 )
 
@@ -87,7 +88,7 @@ func (f IgnoredFiles) String() string {
 	if f.Files == 0 {
 		return "no ignored files"
 	}
-	text := fmt.Sprintf("%s (%s)", countIgnored(f.Files), FormatBytes(f.Bytes))
+	text := fmt.Sprintf("%s (%s)", countIgnored(f.Files), human.Bytes(f.Bytes))
 	return text
 }
 

@@ -5,7 +5,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/ashtonian/gitstead/internal/activity"
+	"github.com/ashtonian/gitstead/internal/human"
 	"github.com/ashtonian/gitstead/internal/state"
 	"github.com/ashtonian/gitstead/internal/workspace"
 )
@@ -27,38 +27,26 @@ type idleView struct {
 	Kept          string    `json:"kept,omitempty"`
 }
 
-// inspectIdle tells, for each agent of spec in runs that no run or claim is
-// in, what its replica holds (workspace.Spec.InspectIdle), and keeps it in
-// runs.
-func inspectIdle(ctx context.Context, spec *workspace.Spec, st *state.State, runs map[string]agentRun) {
+// inspectIdle tells what the replica of each agent of spec that no run or
+// claim in runs is in holds (workspace.Spec.InspectIdle), by the agent's name.
+func inspectIdle(ctx context.Context, spec *workspace.Spec, st *state.State, runs map[string]workspace.AgentRun) map[string]idleView {
+	views := map[string]idleView{}
 	ws := st.Workspaces[spec.Name]
 	if ws == nil {
-		return
+		return views
 	}
 	var names []string
 	for _, r := range ws.Replicas {
-		if inUse(runs[r.Agent].state) {
+		if workspace.InUse(runs[r.Agent].State) {
 			continue
 		}
 		names = append(names, r.Agent)
 	}
 	idle := spec.InspectIdle(ctx, ws, names)
 	for i, name := range names {
-		view := idleViewOf(idle[i], spec.ReclaimAfter)
-		ar := runs[name]
-		ar.idle = &view
-		runs[name] = ar
+		views[name] = idleViewOf(idle[i], spec.ReclaimAfter)
 	}
-}
-
-// inUse reports whether an agent in state has a run or a claim in its
-// replica.
-func inUse(agentState string) bool {
-	switch agentState {
-	case workspace.AgentRunning, workspace.AgentStopping, workspace.AgentClaimed:
-		return true
-	}
-	return false
+	return views
 }
 
 // idleViewOf describes idle replica i of a workspace whose claims reclaim
@@ -83,7 +71,7 @@ func idleViewOf(i workspace.IdleReplica, reclaimAfter time.Duration) idleView {
 func keptWhy(h workspace.HeldReplica, reclaimAfter time.Duration) string {
 	switch {
 	case h.Err != nil:
-		why := firstLineOf(h.Err.Error())
+		why := human.FirstLine(h.Err.Error())
 		return why
 	case len(h.Worktrees) > 0:
 		why := "linked worktree " + strings.Join(h.Worktrees, ", ") + " depends on it"
@@ -106,7 +94,7 @@ func (v idleView) text(now time.Time) string {
 	}
 	text := "holds work"
 	if !v.LastActive.IsZero() {
-		text += ", last active " + activity.Ago(now.Sub(v.LastActive))
+		text += ", last active " + human.Ago(now.Sub(v.LastActive))
 	}
 	switch {
 	case v.Kept != "":

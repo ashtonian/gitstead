@@ -9,9 +9,9 @@ import (
 	"strings"
 	"time"
 
-	"github.com/ashtonian/gitstead/internal/activity"
 	"github.com/ashtonian/gitstead/internal/config"
 	"github.com/ashtonian/gitstead/internal/gitops"
+	"github.com/ashtonian/gitstead/internal/human"
 	"github.com/ashtonian/gitstead/internal/state"
 	"github.com/ashtonian/gitstead/internal/workspace"
 )
@@ -87,7 +87,7 @@ func standingFailure(fetch, backup, offsite string) string {
 	kinds := []struct{ kind, err string }{{"fetch", fetch}, {"backup", backup}, {"offsite push", offsite}}
 	for _, k := range kinds {
 		if k.err != "" {
-			standing := k.kind + ": " + firstLineOf(k.err)
+			standing := k.kind + ": " + human.FirstLine(k.err)
 			return standing
 		}
 	}
@@ -102,7 +102,7 @@ func failureSummary(failures []error) string {
 		return ""
 	}
 	first := failures[0]
-	summary := firstLineOf(first.Error())
+	summary := human.FirstLine(first.Error())
 	var gitErr *gitops.CommandError
 	if !errors.As(first, &gitErr) {
 		return summary
@@ -140,7 +140,7 @@ func (f failingCopy) describe(now time.Time) string {
 		return described
 	}
 	since := f.FailingSince.Local().Format("2006-01-02 15:04")
-	age := activity.Ago(now.Sub(f.FailingSince))
+	age := human.Ago(now.Sub(f.FailingSince))
 	described := fmt.Sprintf("%s: failed %d runs in a row, since %s (%s): %s", f.Label, f.FailedRuns, since, age, why)
 	return described
 }
@@ -188,11 +188,11 @@ func syncStopped(st *state.State, scheduled bool, limit time.Duration, now time.
 // machine: one gitstead installed, or one another tool defined under
 // gitstead's naming. When the machine's schedules can't be read, only
 // gitstead's own count.
-func syncScheduled(ctx *Context, st *state.State) bool {
+func syncScheduled(rt *Runtime, st *state.State) bool {
 	if len(st.Schedules) > 0 {
 		return true
 	}
-	others, err := unmanagedHere(ctx, st, "")
+	others, err := unmanagedHere(rt, st, "")
 	if err != nil {
 		return false
 	}

@@ -1,14 +1,16 @@
 package cmd
 
 import (
+	"context"
 	"fmt"
 	"maps"
-	"os"
 	"slices"
 
 	"golang.org/x/sync/errgroup"
 
 	"github.com/ashtonian/gitstead/internal/gitops"
+	"github.com/ashtonian/gitstead/internal/human"
+	"github.com/ashtonian/gitstead/internal/reconcile"
 	"github.com/ashtonian/gitstead/internal/state"
 	"github.com/ashtonian/gitstead/internal/workspace"
 )
@@ -22,17 +24,17 @@ type MaintainCmd struct {
 	DryRun bool   `help:"List the temporary packs that would be removed, and change nothing." name:"dry-run"`
 }
 
-func (c *MaintainCmd) Run(ctx *Context) error {
-	cfg, err := ctx.LoadConfig()
+func (c *MaintainCmd) Run(ctx context.Context, rt *Runtime) error {
+	cfg, err := rt.LoadConfig(ctx)
 	if err != nil {
 		return err
 	}
-	st, err := ctx.LoadState()
+	st, err := rt.LoadState()
 	if err != nil {
 		return err
 	}
-	sel := selection{c.Repos, c.Tag, c.Set}
-	pass, err := sel.predicate(cfg)
+	sel := reconcile.Selection{Repos: c.Repos, Tag: c.Tag, Set: c.Set}
+	pass, err := sel.Predicate(cfg)
 	if err != nil {
 		return err
 	}
@@ -48,7 +50,8 @@ func (c *MaintainCmd) Run(ctx *Context) error {
 		if !ownsObjects(ws) {
 			return nil
 		}
-		return &copyJob{label: workspace.LabelOf(ws, agent, cs.Path), workspace: ws.Name, agent: agent, path: cs.Path}
+		job := &copyJob{label: workspace.LabelOf(ws, agent, cs.Path), workspace: ws.Name, agent: agent, path: cs.Path}
+		return job
 	})
 
 	outcomes := make([]copyOutcome, len(jobs))
@@ -57,7 +60,7 @@ func (c *MaintainCmd) Run(ctx *Context) error {
 	for i, job := range jobs {
 		g.Go(func() error {
 			o := copyOutcome{job: job}
-			o.upkeep, o.upkeepSkipped, o.upkeepErr = upkeep(ctx.GoCtx(), job.path, cfg.Maintenance, c.DryRun)
+			o.upkeep, o.upkeepSkipped, o.upkeepErr = upkeep(ctx, job.path, cfg.Maintenance, c.DryRun)
 			outcomes[i] = o
 			return nil
 		})
@@ -74,11 +77,11 @@ func (c *MaintainCmd) Run(ctx *Context) error {
 		switch {
 		case o.upkeepErr != nil:
 			failed++
-			fmt.Fprintf(os.Stderr, "  %s: %v\n", o.job.label, o.upkeepErr)
+			fmt.Fprintf(rt.Err, "  %s: %v\n", o.job.label, o.upkeepErr)
 		case o.upkeepSkipped != "":
 			skipped++
-			if !ctx.Quiet {
-				fmt.Printf("  %s: skipped, %s\n", o.job.label, o.upkeepSkipped)
+			if !rt.Quiet {
+				fmt.Fprintf(rt.Out, "  %s: skipped, %s\n", o.job.label, o.upkeepSkipped)
 			}
 		case o.upkeep.Maintained:
 			maintained++
@@ -88,19 +91,20 @@ func (c *MaintainCmd) Run(ctx *Context) error {
 		}
 		bytes += o.upkeep.Bytes
 		if !c.DryRun {
-			logEvent(ctx, "maintain", o.job.repoKey, fmt.Sprintf("path=%s temp_packs=%d bytes=%d", o.job.path, len(o.upkeep.Removed), o.upkeep.Bytes))
+			rt.journal(ctx).Record(ctx, "maintain", o.job.repoKey, fmt.Sprintf("path=%s temp_packs=%d bytes=%d", o.job.path, len(o.upkeep.Removed), o.upkeep.Bytes))
 		}
-		if !ctx.Quiet {
-			fmt.Printf("  %s: %s %d temporary packs, %s\n", o.job.label, verb, len(o.upkeep.Removed), gitops.FormatBytes(o.upkeep.Bytes))
+		if !rt.Quiet {
+			fmt.Fprintf(rt.Out, "  %s: %s %d temporary packs, %s\n", o.job.label, verb, len(o.upkeep.Removed), human.Bytes(o.upkeep.Bytes))
 		}
 	}
-	if !ctx.Quiet {
+	if !rt.Quiet {
 		if c.DryRun {
-			fmt.Printf("Would remove %s of temporary packs from %d copies.\n", gitops.FormatBytes(bytes), len(jobs))
+			fmt.Fprintf(rt.Out, "Would remove %s of temporary packs from %d copies.\n", human.Bytes(bytes), len(jobs))
 		} else {
-			fmt.Printf("Upkeep: %d copies, %s of temporary packs removed, %d maintained, %d skipped (busy), %d failed.\n",
-				len(jobs), gitops.FormatBytes(bytes), maintained, skipped, failed)
+			fmt.Fprintf(rt.Out, "Upkeep: %d copies, %s of temporary packs removed, %d maintained, %d skipped (busy), %d failed.\n",
+				len(jobs), human.Bytes(bytes), maintained, skipped, failed)
 		}
 	}
-	return ctx.finish(copiesJSON(outcomes), outcome(failed, len(jobs), "copies failed upkeep"))
+	err = rt.finish(copiesJSON(outcomes), outcome(failed, len(jobs), "copies failed upkeep"))
+	return err
 }

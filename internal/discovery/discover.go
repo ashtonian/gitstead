@@ -14,16 +14,20 @@ import (
 
 // ProviderForConfig creates the right Provider for a given provider config.
 // apiTimeout bounds each API request, retries included; 0 means none.
-func ProviderForConfig(cfg config.Provider, apiTimeout time.Duration) (Provider, error) {
+func ProviderForConfig(ctx context.Context, cfg config.Provider, apiTimeout time.Duration) (Provider, error) {
 	switch config.NormalizeProviderType(cfg.Type) {
 	case "github":
-		return NewGitHubProvider(cfg, apiTimeout)
+		provider, err := NewGitHubProvider(ctx, cfg, apiTimeout)
+		return provider, err
 	case "gitlab":
-		return NewGitLabProvider(cfg, apiTimeout)
+		provider, err := NewGitLabProvider(ctx, cfg, apiTimeout)
+		return provider, err
 	case "gitea":
-		return NewGiteaProvider(cfg, apiTimeout)
+		provider, err := NewGiteaProvider(ctx, cfg, apiTimeout)
+		return provider, err
 	default:
-		return nil, fmt.Errorf("unknown provider type: %s", cfg.Type)
+		err := fmt.Errorf("unknown provider type: %s", cfg.Type)
+		return nil, err
 	}
 }
 
@@ -89,7 +93,7 @@ func RunDiscovery(ctx context.Context, cfg *config.Config, ruleFilter, tagFilter
 			continue
 		}
 
-		provider, err := ProviderForConfig(*provCfg, cfg.Sync.APITimeout)
+		provider, err := ProviderForConfig(ctx, *provCfg, cfg.Sync.APITimeout)
 		if err != nil {
 			results = append(results, DiscoverResult{
 				Rule: rule.Name, Provider: provCfg.Name,
@@ -121,7 +125,8 @@ func RunDiscovery(ctx context.Context, cfg *config.Config, ruleFilter, tagFilter
 			r.DiscoveredBy = rule.Name
 			// A repo can match several rules; union their tags and keep the
 			// first matching rule as discoverer (drives ssh-key resolution).
-			if existing, ok := discovered[r.Key()]; ok {
+			existing, ok := discovered[r.Key()]
+			if ok {
 				r.DiscoveredBy = existing.DiscoveredBy
 				r.Tags = mergeTags(existing.Tags, rule.Tags)
 			}
@@ -139,7 +144,8 @@ func RunDiscovery(ctx context.Context, cfg *config.Config, ruleFilter, tagFilter
 
 	// If every rule that ran failed, report an aggregate error so callers don't
 	// treat an all-failed run as "nothing exists upstream".
-	if n := len(results); n > 0 {
+	n := len(results)
+	if n > 0 {
 		failed := 0
 		for _, r := range results {
 			if r.Err != nil {
@@ -151,11 +157,13 @@ func RunDiscovery(ctx context.Context, cfg *config.Config, ruleFilter, tagFilter
 			for _, r := range results {
 				errs = append(errs, r.Err)
 			}
-			return results, discovered, errors.Join(errs...)
+			err := errors.Join(errs...)
+			return results, discovered, err
 		}
 	}
 
-	if err := addManualRepos(cfg.Repos, tagFilter, discovered); err != nil {
+	err := addManualRepos(cfg.Repos, tagFilter, discovered)
+	if err != nil {
 		return nil, nil, err
 	}
 	return results, discovered, nil
@@ -168,12 +176,14 @@ func addManualRepos(entries []config.ManualRepo, tagFilter string, discovered ma
 	for _, mr := range entries {
 		parsed, err := parseManualRepo(mr)
 		if err != nil {
-			return fmt.Errorf("manual repo %q: %w", mr.Ref(), err)
+			err = fmt.Errorf("manual repo %q: %w", mr.Ref(), err)
+			return err
 		}
 		if tagFilter != "" && !hasTag(parsed.Tags, tagFilter) {
 			continue
 		}
-		if existing, ok := discovered[parsed.Key()]; ok {
+		existing, ok := discovered[parsed.Key()]
+		if ok {
 			parsed.Tags = mergeTags(existing.Tags, parsed.Tags)
 			if existing.DiscoveredBy != "" && existing.DiscoveredBy != ManualRule {
 				parsed.DiscoveredBy = existing.DiscoveredBy
@@ -209,7 +219,8 @@ func applyFilters(ctx context.Context, provider Provider, res ProviderResult, ru
 	// panic when driven without config.Validate); surface that as a warning so a
 	// bad pattern doesn't look like "nothing matched".
 	if rule.NamePattern != "" && !skip.Has(FilterName) {
-		if _, err := regexp.Compile(rule.NamePattern); err != nil {
+		_, err := regexp.Compile(rule.NamePattern)
+		if err != nil {
 			warnings = append(warnings, fmt.Sprintf("rule %q: invalid name_pattern %q (%v); name filter not applied", rule.Name, rule.NamePattern, err))
 		}
 	}
@@ -221,7 +232,8 @@ func applyFilters(ctx context.Context, provider Provider, res ProviderResult, ru
 	// and drop out, which leaves the rule's result incomplete.
 	if req.Has(FilterLanguage) && !res.Applied.Has(FilterLanguage) {
 		if res.Capabilities.CanEnrichLanguages {
-			if err := provider.EnrichLanguages(ctx, repos, concurrency); err != nil {
+			err := provider.EnrichLanguages(ctx, repos, concurrency)
+			if err != nil {
 				incomplete = append(incomplete, fmt.Sprintf("rule %q: some language lookups failed (%v); repos whose lookup failed are left out", rule.Name, err))
 			}
 			repos = filterByLanguage(repos, rule.Languages)
@@ -232,7 +244,8 @@ func applyFilters(ctx context.Context, provider Provider, res ProviderResult, ru
 
 	// Topics via enrichment (providers that don't return them inline).
 	if deferTopics {
-		if err := provider.EnrichTopics(ctx, repos, concurrency); err != nil {
+		err := provider.EnrichTopics(ctx, repos, concurrency)
+		if err != nil {
 			incomplete = append(incomplete, fmt.Sprintf("rule %q: some topic lookups failed (%v); repos whose lookup failed are left out", rule.Name, err))
 		}
 		repos = filterByTopics(repos, rule.Topics)

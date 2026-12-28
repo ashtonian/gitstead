@@ -2,6 +2,7 @@ package cmd
 
 import (
 	"cmp"
+	"context"
 	"errors"
 	"fmt"
 	"io/fs"
@@ -13,10 +14,9 @@ import (
 	"text/tabwriter"
 	"time"
 
-	"golang.org/x/term"
-
 	"github.com/ashtonian/gitstead/internal/config"
 	"github.com/ashtonian/gitstead/internal/gitops"
+	"github.com/ashtonian/gitstead/internal/human"
 	"github.com/ashtonian/gitstead/internal/pathutil"
 	"github.com/ashtonian/gitstead/internal/repourl"
 	"github.com/ashtonian/gitstead/internal/state"
@@ -37,12 +37,12 @@ type ArchivesListCmd struct {
 	Repo      string `help:"Only archives of repos matching this glob."`
 }
 
-func (c *ArchivesListCmd) Run(ctx *Context) error {
-	cfg, err := ctx.LoadConfig()
+func (c *ArchivesListCmd) Run(ctx context.Context, rt *Runtime) error {
+	cfg, err := rt.LoadConfig(ctx)
 	if err != nil {
 		return err
 	}
-	st, err := ctx.LoadState()
+	st, err := rt.LoadState()
 	if err != nil {
 		return err
 	}
@@ -62,21 +62,21 @@ func (c *ArchivesListCmd) Run(ctx *Context) error {
 		newestFirst := b.Created.Compare(a.Created)
 		return newestFirst
 	})
-	if ctx.JSON {
+	if rt.JSON {
 		if rows == nil {
 			rows = []state.ArchiveEntry{}
 		}
-		err = ctx.Emit(rows)
+		err = rt.Emit(rows)
 		return err
 	}
 	if len(rows) == 0 {
-		fmt.Println("No archives on record.")
+		fmt.Fprintln(rt.Out, "No archives on record.")
 		return nil
 	}
-	tw := tabwriter.NewWriter(os.Stdout, 0, 0, 2, ' ', 0)
+	tw := tabwriter.NewWriter(rt.Out, 0, 0, 2, ' ', 0)
 	fmt.Fprintln(tw, "ID\tCREATED\tFROM\tREPO\tSAVED")
 	for _, a := range rows {
-		from := tildify(a.Source)
+		from := rt.tildify(a.Source)
 		if a.Workspace != "" {
 			from = a.Workspace + "/" + a.Agent
 		}
@@ -84,7 +84,7 @@ func (c *ArchivesListCmd) Run(ctx *Context) error {
 		if a.Uncatalogued {
 			work += " (not on record: found in the archive directory)"
 		}
-		fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\n", a.ID, a.Created.Local().Format(time.DateTime), from, dashIfEmpty(a.Repo), work)
+		fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\n", a.ID, a.Created.Local().Format(time.DateTime), from, cmp.Or(a.Repo, "-"), work)
 	}
 	err = tw.Flush()
 	return err
@@ -95,12 +95,12 @@ type ArchivesShowCmd struct {
 	ID string `arg:"" help:"Archive ID, from archives ls." predictor:"archive"`
 }
 
-func (c *ArchivesShowCmd) Run(ctx *Context) error {
-	cfg, err := ctx.LoadConfig()
+func (c *ArchivesShowCmd) Run(ctx context.Context, rt *Runtime) error {
+	cfg, err := rt.LoadConfig(ctx)
 	if err != nil {
 		return err
 	}
-	st, err := ctx.LoadState()
+	st, err := rt.LoadState()
 	if err != nil {
 		return err
 	}
@@ -113,54 +113,54 @@ func (c *ArchivesShowCmd) Run(ctx *Context) error {
 		err = fmt.Errorf("reading %s: %w (was the archive moved or deleted?)", a.Path, err)
 		return err
 	}
-	if ctx.JSON {
-		err = ctx.Emit(struct {
+	if rt.JSON {
+		err = rt.Emit(struct {
 			state.ArchiveEntry
 			Description gitops.ArchiveMeta `json:"description"`
 		}{a, meta})
 		return err
 	}
-	fmt.Printf("Archive %s, made %s\n", a.ID, a.Created.Local().Format(time.DateTime))
+	fmt.Fprintf(rt.Out, "Archive %s, made %s\n", a.ID, a.Created.Local().Format(time.DateTime))
 	if a.Workspace != "" {
-		fmt.Printf("  from:      %s/%s's copy at %s\n", a.Workspace, a.Agent, tildify(a.Source))
+		fmt.Fprintf(rt.Out, "  from:      %s/%s's copy at %s\n", a.Workspace, a.Agent, rt.tildify(a.Source))
 	} else {
-		fmt.Printf("  from:      %s\n", tildify(a.Source))
+		fmt.Fprintf(rt.Out, "  from:      %s\n", rt.tildify(a.Source))
 	}
 	if a.Repo != "" {
-		fmt.Printf("  repo:      %s\n", a.Repo)
+		fmt.Fprintf(rt.Out, "  repo:      %s\n", a.Repo)
 	}
 	if meta.Branch != "" {
-		fmt.Printf("  branch:    %s\n", meta.Branch)
+		fmt.Fprintf(rt.Out, "  branch:    %s\n", meta.Branch)
 	}
-	fmt.Printf("  saved:     %s\n", meta.Work)
+	fmt.Fprintf(rt.Out, "  saved:     %s\n", meta.Work)
 	for name, url := range meta.Remotes {
-		fmt.Printf("  remote:    %s %s\n", name, url)
+		fmt.Fprintf(rt.Out, "  remote:    %s %s\n", name, url)
 	}
 	switch {
 	case meta.Clone != "":
-		fmt.Printf("  clone:     %s\n", tildify(meta.Clone))
-		fmt.Printf("\nRestore:\n  gitstead archives restore %s\n", a.ID)
+		fmt.Fprintf(rt.Out, "  clone:     %s\n", rt.tildify(meta.Clone))
+		fmt.Fprintf(rt.Out, "\nRestore:\n  gitstead archives restore %s\n", a.ID)
 	case meta.Bundle != "":
-		fmt.Printf("  bundle:    %s\n", tildify(meta.Bundle))
+		fmt.Fprintf(rt.Out, "  bundle:    %s\n", rt.tildify(meta.Bundle))
 		switch {
 		case meta.Complete:
-			fmt.Println("             all of the repository's history: it restores on its own")
+			fmt.Fprintln(rt.Out, "             all of the repository's history: it restores on its own")
 		case meta.Base != "":
-			fmt.Printf("             only what %s lacked: it restores into a clone of that, or of origin\n", tildify(meta.Base))
+			fmt.Fprintf(rt.Out, "             only what %s lacked: it restores into a clone of that, or of origin\n", rt.tildify(meta.Base))
 		}
-		fmt.Printf("\nRestore:\n  gitstead archives restore %s --to <dir>\nor by hand:\n  %s\n", a.ID, strings.ReplaceAll(meta.Restore, " && ", " &&\n    "))
+		fmt.Fprintf(rt.Out, "\nRestore:\n  gitstead archives restore %s --to <dir>\nor by hand:\n  %s\n", a.ID, strings.ReplaceAll(meta.Restore, " && ", " &&\n    "))
 	}
 	if meta.Ignored != "" {
-		fmt.Printf("  ignored files: %s -- restoring puts them back\n", tildify(meta.Ignored))
+		fmt.Fprintf(rt.Out, "  ignored files: %s -- restoring puts them back\n", rt.tildify(meta.Ignored))
 	}
 	if meta.Clone == "" && meta.Bundle == "" {
-		fmt.Printf("\nRestore:\n  gitstead archives restore %s --to <dir>\n", a.ID)
+		fmt.Fprintf(rt.Out, "\nRestore:\n  gitstead archives restore %s --to <dir>\n", a.ID)
 	}
 	for _, sub := range slices.Sorted(maps.Keys(meta.Submodules)) {
-		fmt.Printf("  submodule %s: gitstead archives show %s\n", sub, archiveID(meta.Submodules[sub]))
+		fmt.Fprintf(rt.Out, "  submodule %s: gitstead archives show %s\n", sub, archiveID(meta.Submodules[sub]))
 	}
 	if meta.LFS != "" {
-		fmt.Printf("  LFS objects: %s -- copy them into the restored repo's .git/lfs/objects\n", tildify(meta.LFS))
+		fmt.Fprintf(rt.Out, "  LFS objects: %s -- copy them into the restored repo's .git/lfs/objects\n", rt.tildify(meta.LFS))
 	}
 	return nil
 }
@@ -172,12 +172,12 @@ type ArchivesRestoreCmd struct {
 	Base string `help:"For a bundle that holds only what its base lacked: clone this instead of the base it records, such as a restored archive of that repo." type:"path"`
 }
 
-func (c *ArchivesRestoreCmd) Run(ctx *Context) error {
-	cfg, err := ctx.LoadConfig()
+func (c *ArchivesRestoreCmd) Run(ctx context.Context, rt *Runtime) error {
+	cfg, err := rt.LoadConfig(ctx)
 	if err != nil {
 		return err
 	}
-	st, err := ctx.LoadState()
+	st, err := rt.LoadState()
 	if err != nil {
 		return err
 	}
@@ -197,7 +197,7 @@ func (c *ArchivesRestoreCmd) Run(ctx *Context) error {
 	}
 	tracked := st.Repos[repoKey]
 	if tracked != nil && c.To == "" {
-		err = fmt.Errorf("%s is tracked again, at %s; restore the archive elsewhere with --to", repoKey, tildify(tracked.LocalPath))
+		err = fmt.Errorf("%s is tracked again, at %s; restore the archive elsewhere with --to", repoKey, rt.tildify(tracked.LocalPath))
 		return err
 	}
 
@@ -209,13 +209,13 @@ func (c *ArchivesRestoreCmd) Run(ctx *Context) error {
 				err = fmt.Errorf("restoring %s: %w", a.ID, err)
 				return err
 			}
-			ctx.Logger().Warn("archive restored, but not cleanly", "archive", a.ID, "path", dest, "error", err)
+			rt.Logger(ctx).Warn("archive restored, but not cleanly", "archive", a.ID, "path", dest, "error", err)
 		}
 		err = os.Remove(a.Path + ".json")
 		if err != nil && !errors.Is(err, fs.ErrNotExist) {
-			ctx.Logger().Warn("restored archive's description left behind", "archive", a.ID, "error", err)
+			rt.Logger(ctx).Warn("restored archive's description left behind", "archive", a.ID, "error", err)
 		}
-		err = st.Update(ctx.GoCtx(), cfg.LockTimeout, func(st *state.State) error {
+		err = st.Update(ctx, cfg.LockTimeout, func(st *state.State) error {
 			st.Archives = slices.DeleteFunc(st.Archives, func(e state.ArchiveEntry) bool {
 				same := e.ID == a.ID
 				return same
@@ -228,32 +228,32 @@ func (c *ArchivesRestoreCmd) Run(ctx *Context) error {
 		}
 	} else {
 		// A bundle stays in the catalog: restoring it copies it out.
-		err = gitops.RestoreArchive(ctx.GoCtx(), a.Path, dest, c.Base)
+		err = gitops.RestoreArchive(ctx, a.Path, dest, c.Base)
 		if err != nil {
 			return err
 		}
 	}
-	logEvent(ctx, "restore", a.Repo, dest)
-	fmt.Printf("Restored %s to %s\n", a.ID, tildify(dest))
+	rt.journal(ctx).Record(ctx, "restore", a.Repo, dest)
+	fmt.Fprintf(rt.Out, "Restored %s to %s\n", a.ID, rt.tildify(dest))
 	doc := map[string]any{"id": a.ID, "repo": a.Repo, "path": dest, "tracked": false}
 	if tracked != nil {
-		fmt.Printf("  Not tracked: %s is already tracked at %s\n", repoKey, tildify(tracked.LocalPath))
-		err = ctx.finish(doc, nil)
+		fmt.Fprintf(rt.Out, "  Not tracked: %s is already tracked at %s\n", repoKey, rt.tildify(tracked.LocalPath))
+		err = rt.finish(doc, nil)
 		return err
 	}
 	if repoKey == "" {
-		err = ctx.finish(doc, nil)
+		err = rt.finish(doc, nil)
 		return err
 	}
 	// Tracked by hand, its repo is never judged stale again: it is gone
 	// upstream, and you asked for it back.
-	err = (&AdoptCmd{}).adoptSingle(ctx, cfg, st, dest)
+	err = (&AdoptCmd{}).adoptSingle(ctx, rt, cfg, st, dest)
 	if err != nil {
-		err = ctx.finish(doc, fmt.Errorf("restored %s to %s, but tracking it: %w; run gitstead adopt %s", a.ID, dest, err, dest))
+		err = rt.finish(doc, fmt.Errorf("restored %s to %s, but tracking it: %w; run gitstead adopt %s", a.ID, dest, err, dest))
 		return err
 	}
 	doc["tracked"] = true
-	err = ctx.finish(doc, nil)
+	err = rt.finish(doc, nil)
 	return err
 }
 
@@ -263,12 +263,12 @@ type ArchivesRemoveCmd struct {
 	Yes bool     `help:"Skip confirmation."`
 }
 
-func (c *ArchivesRemoveCmd) Run(ctx *Context) error {
-	cfg, err := ctx.LoadConfig()
+func (c *ArchivesRemoveCmd) Run(ctx context.Context, rt *Runtime) error {
+	cfg, err := rt.LoadConfig(ctx)
 	if err != nil {
 		return err
 	}
-	st, err := ctx.LoadState()
+	st, err := rt.LoadState()
 	if err != nil {
 		return err
 	}
@@ -281,19 +281,17 @@ func (c *ArchivesRemoveCmd) Run(ctx *Context) error {
 		doomed = append(doomed, a)
 	}
 	if !c.Yes {
-		if ctx.JSON || !term.IsTerminal(int(os.Stdin.Fd())) {
+		if rt.JSON || !isTerminal(rt.In) {
 			err = errors.New("deleting archives needs confirmation; pass --yes")
 			return err
 		}
-		fmt.Printf("Will delete %d archives for good:\n", len(doomed))
+		fmt.Fprintf(rt.Out, "Will delete %d archives for good:\n", len(doomed))
 		for _, a := range doomed {
-			fmt.Printf("  %s  %s\n", a.ID, a.Work)
+			fmt.Fprintf(rt.Out, "  %s  %s\n", a.ID, a.Work)
 		}
-		fmt.Print("Continue? (y/n): ")
-		var answer string
-		fmt.Scanln(&answer)
-		if answer != "y" && answer != "Y" {
-			fmt.Println("Cancelled.")
+		fmt.Fprint(rt.Out, "Continue? (y/n): ")
+		if !readYes(rt.In) {
+			fmt.Fprintln(rt.Out, "Cancelled.")
 			return nil
 		}
 	}
@@ -302,14 +300,14 @@ func (c *ArchivesRemoveCmd) Run(ctx *Context) error {
 	for _, a := range doomed {
 		err = gitops.DeleteArchive(a.Path)
 		if err != nil {
-			fmt.Fprintf(os.Stderr, "  %s: %v\n", a.ID, err)
+			fmt.Fprintf(rt.Err, "  %s: %v\n", a.ID, err)
 			failed = append(failed, a.ID)
 			continue
 		}
 		deleted[a.ID] = true
-		fmt.Printf("  Deleted %s\n", a.ID)
+		fmt.Fprintf(rt.Out, "  Deleted %s\n", a.ID)
 	}
-	err = st.Update(ctx.GoCtx(), cfg.LockTimeout, func(st *state.State) error {
+	err = st.Update(ctx, cfg.LockTimeout, func(st *state.State) error {
 		st.Archives = slices.DeleteFunc(st.Archives, func(e state.ArchiveEntry) bool { return deleted[e.ID] })
 		return nil
 	})
@@ -320,7 +318,7 @@ func (c *ArchivesRemoveCmd) Run(ctx *Context) error {
 	if removed == nil {
 		removed = []string{}
 	}
-	err = ctx.finish(map[string][]string{"deleted": removed, "failed": failed},
+	err = rt.finish(map[string][]string{"deleted": removed, "failed": failed},
 		outcome(len(failed), len(doomed), "archives could not be deleted: %s", strings.Join(failed, ", ")))
 	return err
 }
@@ -330,40 +328,40 @@ type ArchivesPruneCmd struct {
 	DryRun bool `help:"List what would be deleted, and what is kept past its retention and why." name:"dry-run"`
 }
 
-func (c *ArchivesPruneCmd) Run(ctx *Context) error {
-	cfg, err := ctx.LoadConfig()
+func (c *ArchivesPruneCmd) Run(ctx context.Context, rt *Runtime) error {
+	cfg, err := rt.LoadConfig(ctx)
 	if err != nil {
 		return err
 	}
-	st, err := ctx.LoadState()
+	st, err := rt.LoadState()
 	if err != nil {
 		return err
 	}
 	if cfg.Backup.ArchiveRetention == 0 {
-		fmt.Println("backup.archive_retention is 0: archives are kept forever.")
-		err = ctx.finish(archivePrune{Deleted: []prunedArchive{}}, nil)
+		fmt.Fprintln(rt.Out, "backup.archive_retention is 0: archives are kept forever.")
+		err = rt.finish(archivePrune{Deleted: []prunedArchive{}}, nil)
 		return err
 	}
-	res, err := pruneArchives(ctx, cfg, st, time.Now(), c.DryRun)
+	res, err := pruneArchives(ctx, rt, cfg, st, rt.Now(), c.DryRun)
 	verb := "Deleted"
 	if c.DryRun {
 		verb = "Would delete"
 	}
 	for _, a := range res.Deleted {
-		fmt.Printf("  %s %s, made %s (%s)\n", verb, a.ID, a.Created.Local().Format(time.DateOnly), gitops.FormatBytes(a.Bytes))
+		fmt.Fprintf(rt.Out, "  %s %s, made %s (%s)\n", verb, a.ID, a.Created.Local().Format(time.DateOnly), human.Bytes(a.Bytes))
 	}
 	for _, k := range res.Kept {
-		fmt.Printf("  Kept %s: %s\n", k.ID, k.Reason)
+		fmt.Fprintf(rt.Out, "  Kept %s: %s\n", k.ID, k.Reason)
 	}
 	for _, f := range res.Failed {
-		fmt.Fprintf(os.Stderr, "  %s: %s\n", f.Target, f.Error)
+		fmt.Fprintf(rt.Err, "  %s: %s\n", f.Target, f.Error)
 	}
-	fmt.Printf("%s %d archives older than %s, %s.\n", verb, len(res.Deleted), cfg.Backup.ArchiveRetention, gitops.FormatBytes(res.Bytes))
+	fmt.Fprintf(rt.Out, "%s %d archives older than %s, %s.\n", verb, len(res.Deleted), cfg.Backup.ArchiveRetention, human.Bytes(res.Bytes))
 	if err != nil {
-		err = ctx.finish(res, err)
+		err = rt.finish(res, err)
 		return err
 	}
-	err = ctx.finish(res, outcome(len(res.Failed), len(res.Deleted)+len(res.Failed), "archives could not be deleted"))
+	err = rt.finish(res, outcome(len(res.Failed), len(res.Deleted)+len(res.Failed), "archives could not be deleted"))
 	return err
 }
 
@@ -397,7 +395,7 @@ type keptArchive struct {
 // nothing. Weighing the whole-history archives is O(whole x thin): retention
 // bounds both, and whole-history archives are made only of a deleted repo
 // other archives lean on, or by cleanup's archive-clone.
-func pruneArchives(ctx *Context, cfg *config.Config, st *state.State, now time.Time, dryRun bool) (archivePrune, error) {
+func pruneArchives(ctx context.Context, rt *Runtime, cfg *config.Config, st *state.State, now time.Time, dryRun bool) (archivePrune, error) {
 	res := archivePrune{Deleted: []prunedArchive{}}
 	cutoff := now.Add(-cfg.Backup.ArchiveRetention)
 
@@ -434,7 +432,7 @@ func pruneArchives(ctx *Context, cfg *config.Config, st *state.State, now time.T
 				return false
 			}
 			deleted[a.entry.ID] = true
-			logEvent(ctx, "archive-prune", a.entry.Repo, a.entry.ID)
+			rt.journal(ctx).Record(ctx, "archive-prune", a.entry.Repo, a.entry.ID)
 		}
 		res.Deleted = append(res.Deleted, prunedArchive{ID: a.entry.ID, Repo: a.entry.Repo, Created: a.created, Bytes: a.bytes})
 		res.Bytes += a.bytes
@@ -468,7 +466,7 @@ func pruneArchives(ctx *Context, cfg *config.Config, st *state.State, now time.T
 	if len(deleted) == 0 {
 		return res, nil
 	}
-	err := st.Update(ctx.GoCtx(), cfg.LockTimeout, func(st *state.State) error {
+	err := st.Update(ctx, cfg.LockTimeout, func(st *state.State) error {
 		st.Archives = slices.DeleteFunc(st.Archives, func(e state.ArchiveEntry) bool { return deleted[e.ID] })
 		return nil
 	})

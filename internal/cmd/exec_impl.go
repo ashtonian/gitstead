@@ -1,12 +1,14 @@
 package cmd
 
 import (
+	"context"
 	"errors"
 	"fmt"
-	"os"
 	"os/exec"
 
 	"github.com/ashtonian/gitstead/internal/gitops"
+	"github.com/ashtonian/gitstead/internal/human"
+	"github.com/ashtonian/gitstead/internal/reconcile"
 	"golang.org/x/sync/errgroup"
 )
 
@@ -14,20 +16,20 @@ import (
 // concurrently (bounded by concurrency), and prints per-repo output. It is the
 // managed-repo counterpart to `ws exec`. Output is buffered per repo and printed
 // in a stable order so concurrent runs stay readable.
-func (c *ExecCmd) Run(ctx *Context) error {
+func (c *ExecCmd) Run(ctx context.Context, rt *Runtime) error {
 	if len(c.Command) == 0 {
 		err := errors.New("no command given; usage: gitstead exec [--set/--tag/--repos] -- <command> [args]")
 		return err
 	}
-	cfg, err := ctx.LoadConfig()
+	cfg, err := rt.LoadConfig(ctx)
 	if err != nil {
 		return err
 	}
-	st, err := ctx.LoadState()
+	st, err := rt.LoadState()
 	if err != nil {
 		return err
 	}
-	keys, err := selectRepos(cfg, st, selection{c.Repos, c.Tag, c.Set})
+	keys, err := reconcile.Selection{Repos: c.Repos, Tag: c.Tag, Set: c.Set}.Keys(cfg, st)
 	if err != nil {
 		return err
 	}
@@ -50,7 +52,7 @@ func (c *ExecCmd) Run(ctx *Context) error {
 		err error
 	}
 	results := make([]result, len(targets))
-	g, gctx := errgroup.WithContext(ctx.GoCtx())
+	g, gctx := errgroup.WithContext(ctx)
 	conc := cfg.Concurrency
 	if conc < 1 {
 		conc = 1
@@ -81,29 +83,29 @@ func (c *ExecCmd) Run(ctx *Context) error {
 			OK:       r.err == nil,
 			ExitCode: exitStatus(r.err),
 			Output:   string(r.out),
-			Error:    errString(r.err),
+			Error:    human.ErrText(r.err),
 		}
 		doc = append(doc, ran)
 		if r.err != nil {
 			failed++
 		}
-		if ctx.Quiet && r.err == nil {
+		if rt.Quiet && r.err == nil {
 			continue
 		}
 		status := "ok"
 		if r.err != nil {
 			status = "FAIL: " + r.err.Error()
 		}
-		fmt.Printf("== %s (%s) ==\n", r.key, status)
-		_, _ = os.Stdout.Write(r.out)
+		fmt.Fprintf(rt.Out, "== %s (%s) ==\n", r.key, status)
+		_, _ = rt.Out.Write(r.out)
 		n := len(r.out)
 		if n > 0 && r.out[n-1] != '\n' {
-			fmt.Println()
+			fmt.Fprintln(rt.Out)
 		}
 	}
-	fmt.Printf("\nran in %d repos, %d failed\n", len(targets), failed)
+	fmt.Fprintf(rt.Out, "\nran in %d repos, %d failed\n", len(targets), failed)
 	failures := outcome(failed, len(targets), "repos failed")
-	err = ctx.finish(doc, failures)
+	err = rt.finish(doc, failures)
 	return err
 }
 
@@ -125,7 +127,8 @@ func exitStatus(err error) int {
 	case err == nil:
 		return 0
 	case errors.As(err, &exit):
-		return exit.ExitCode()
+		exitCode := exit.ExitCode()
+		return exitCode
 	default:
 		return -1
 	}

@@ -2,10 +2,10 @@ package reconcile
 
 import (
 	"context"
-	"strings"
 
 	"github.com/ashtonian/gitstead/internal/config"
 	"github.com/ashtonian/gitstead/internal/discovery"
+	"github.com/ashtonian/gitstead/internal/plan"
 	"github.com/ashtonian/gitstead/internal/state"
 )
 
@@ -18,10 +18,10 @@ type Scope struct {
 }
 
 // Compute plans every change config asks for of tracked repos within scope.
-func Compute(ctx context.Context, cfg *config.Config, st *state.State, scope Scope) *Plan {
+func (pl *Planner) Compute(ctx context.Context, cfg *config.Config, st *state.State, scope Scope) *plan.Plan {
 	desired, blocked := Repos(cfg, st, scope.Discovered, scope.Rules)
 	seen := Observe(ctx, RepoPaths(desired, st), cfg.Concurrency, cfg.Sync.InspectTimeout)
-	p := PlanRepos(desired, st, seen, cfg.Reconcile.Drift == "overwrite")
+	p := pl.PlanRepos(desired, st, seen, cfg.Reconcile.Drift == "overwrite")
 	p.Blocked = append(p.Blocked, blocked...)
 	return p
 }
@@ -31,13 +31,15 @@ func Compute(ctx context.Context, cfg *config.Config, st *state.State, scope Sco
 // and URL it will get, so a workspace built on a repo the same plan clones
 // can be planned. Tracked repos keep their recorded path.
 func Projected(st *state.State, desired map[string]Repo) *state.State {
-	projected := *st
+	shallow := *st
+	projected := &shallow
 	projected.Repos = make(map[string]*state.RepoState, len(st.Repos)+len(desired))
 	for k, r := range st.Repos {
 		projected.Repos[k] = r
 	}
 	for k, d := range desired {
-		if _, tracked := projected.Repos[k]; !tracked {
+		_, tracked := projected.Repos[k]
+		if !tracked {
 			projected.Repos[k] = &state.RepoState{
 				Host: d.Host, Owner: d.Owner, Name: d.Name, FullName: d.FullName,
 				LocalPath: d.Path, CloneURL: d.URL, DiscoveredBy: d.Rule, Tags: d.Tags,
@@ -45,22 +47,5 @@ func Projected(st *state.State, desired map[string]Repo) *state.State {
 			}
 		}
 	}
-	return &projected
-}
-
-// AutoFilter returns the actions reconcile.auto lets sync apply on its own.
-func AutoFilter(auto string) func(Action) bool {
-	switch auto {
-	case "all":
-		return All
-	case "none":
-		return None
-	default:
-		return Safe
-	}
-}
-
-// Identity distinguishes actions that make the same change.
-func (a Action) Identity() string {
-	return strings.Join([]string{string(a.Kind), a.Target, a.Field, a.From, a.To}, "\x00")
+	return projected
 }

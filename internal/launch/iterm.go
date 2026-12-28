@@ -31,17 +31,22 @@ func (t *ITerm) Open(ctx context.Context, p Plan) error {
 		return err
 	}
 	if t.run != nil {
-		return t.run(ctx, script)
+		err = t.run(ctx, script)
+		return err
 	}
 	out, err := exec.CommandContext(ctx, "osascript", "-e", script).CombinedOutput()
 	if err != nil {
-		return fmt.Errorf("osascript: %w: %s (does the terminal gitstead runs in have Automation permission for iTerm?)", err, strings.TrimSpace(string(out)))
+		err = fmt.Errorf("osascript: %w: %s (does the terminal gitstead runs in have Automation permission for iTerm?)", err, strings.TrimSpace(string(out)))
+		return err
 	}
 	return nil
 }
 
 // Print is the AppleScript that opens the plan.
-func (t *ITerm) Print(p Plan) (string, error) { return t.Script(p) }
+func (t *ITerm) Print(_ context.Context, p Plan) (string, error) {
+	script, err := t.Script(p)
+	return script, err
+}
 
 // Script is the AppleScript that opens the plan.
 func (t *ITerm) Script(p Plan) (string, error) {
@@ -88,7 +93,8 @@ func (t *ITerm) Script(p Plan) (string, error) {
 		}
 	}
 	b.WriteString("end tell\n")
-	return b.String(), nil
+	text := b.String()
+	return text, nil
 }
 
 // tabAgent is an agent in a tab, with its workspace.
@@ -133,7 +139,8 @@ func (t *ITerm) line(p Plan, a tabAgent) (string, error) {
 	}
 	// iTerm's badge escape sequence takes the text base64-encoded.
 	set := fmt.Sprintf(`printf '\033]1337;SetBadgeFormat=%%s\007' %s`, base64.StdEncoding.EncodeToString([]byte(badge)))
-	return set + "; " + cmd, nil
+	text := set + "; " + cmd
+	return text, nil
 }
 
 // split makes session number n+2 from session number from.
@@ -187,5 +194,6 @@ func gridSplits(n int, layout string) []split {
 
 // asString quotes s as an AppleScript string.
 func asString(s string) string {
-	return `"` + strings.NewReplacer(`\`, `\\`, `"`, `\"`).Replace(s) + `"`
+	text := `"` + strings.NewReplacer(`\`, `\\`, `"`, `\"`).Replace(s) + `"`
+	return text
 }

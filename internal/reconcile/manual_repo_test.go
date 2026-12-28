@@ -70,7 +70,8 @@ func TestRepos_EntryByKeyTakesCloneProtocol(t *testing.T) {
 		"github.com/me/notes": "git@github.com:me/notes.git",
 		"github.com/acme/web": "git@github.com:acme/web.git",
 	} {
-		if got := repos[key].URL; got != want {
+		got := repos[key].URL
+		if got != want {
 			t.Errorf("%s clones from %s, want %s", key, got, want)
 		}
 	}

@@ -1,6 +1,7 @@
 package cmd
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -8,11 +9,8 @@ import (
 	"io"
 	"os"
 	"path/filepath"
-	"strconv"
 	"strings"
 	"time"
-
-	"golang.org/x/term"
 
 	agents "github.com/ashtonian/gitstead/internal/agent"
 	"github.com/ashtonian/gitstead/internal/config"
@@ -20,7 +18,6 @@ import (
 	"github.com/ashtonian/gitstead/internal/gitops"
 	"github.com/ashtonian/gitstead/internal/hook"
 	"github.com/ashtonian/gitstead/internal/pathutil"
-	"github.com/ashtonian/gitstead/internal/reconcile"
 	"github.com/ashtonian/gitstead/internal/state"
 	"github.com/ashtonian/gitstead/internal/workspace"
 )
@@ -44,21 +41,22 @@ type claimJSON struct {
 	New     bool   `json:"new"`
 }
 
-func (c *WSClaimCmd) Run(ctx *Context) error {
-	out, restore := answerTo(ctx, c.Hook != "")
-	defer restore()
+func (c *WSClaimCmd) Run(ctx context.Context, rt *Runtime) error {
+	answer, chatter := answerTo(rt, c.Hook != "")
+	rt.Out = chatter
+	defer func() { rt.Out = answer }()
 	if c.Hook != "" {
-		in, err := claudeHookInputFor(c.Hook)
+		in, err := claudeHookInputFor(rt.In, c.Hook)
 		if err != nil {
 			return err
 		}
-		c.At, c.Label = orDefault(c.At, in.Cwd), orDefault(c.Label, in.Name)
+		c.At, c.Label = cmp.Or(c.At, in.Cwd), cmp.Or(c.Label, in.Name)
 	}
-	cfg, err := ctx.LoadConfig()
+	cfg, err := rt.LoadConfig(ctx)
 	if err != nil {
 		return err
 	}
-	st, err := ctx.LoadState()
+	st, err := rt.LoadState()
 	if err != nil {
 		return err
 	}
@@ -66,12 +64,12 @@ func (c *WSClaimCmd) Run(ctx *Context) error {
 	if err != nil {
 		return err
 	}
-	name, parent, err := c.parent(st, at)
+	name, parent, err := c.parent(st, at, rt.caller())
 	if err != nil {
 		return err
 	}
-	holder := agents.Holder{Started: time.Now(), Parent: &parent, Label: c.Label}
-	picked, err := claimReplica(ctx, cfg, st, name, holder)
+	holder := agents.Holder{Started: rt.Now(), Parent: &parent, Label: c.Label}
+	picked, err := claimReplica(ctx, rt, cfg, st, name, holder)
 	if err != nil {
 		return err
 	}
@@ -81,14 +79,14 @@ func (c *WSClaimCmd) Run(ctx *Context) error {
 		Workspace: name, Agent: picked.Agent, For: name + "/" + parent.Agent,
 		Path: counterpart(ws, parent.Agent, at, r), Replica: r.Path, New: picked.New,
 	}
-	if ctx.JSON {
-		err = ctx.Emit(doc)
+	if rt.JSON {
+		err = rt.Emit(doc)
 		return err
 	}
-	if !ctx.Quiet && c.Hook == "" {
-		fmt.Fprintf(os.Stderr, "gitstead: claimed %s/%s for a subagent of %s\n", name, picked.Agent, parent.Agent)
+	if !rt.Quiet && c.Hook == "" {
+		fmt.Fprintf(rt.Err, "gitstead: claimed %s/%s for a subagent of %s\n", name, picked.Agent, parent.Agent)
 	}
-	_, err = fmt.Fprintln(out, doc.Path)
+	_, err = fmt.Fprintln(answer, doc.Path)
 	return err
 }
 
@@ -99,17 +97,17 @@ func (c *WSClaimCmd) Run(ctx *Context) error {
 // since ended, it claims for no later run of the same agent. In a replica
 // several profiles' runs share, the run is the one it was started under;
 // without one, it must be the only run there.
-func (c *WSClaimCmd) parent(st *state.State, at string) (string, agents.RunRef, error) {
+func (c *WSClaimCmd) parent(st *state.State, at string, caller agents.Caller) (string, agents.RunRef, error) {
 	name, agent, found := strings.Cut(c.For, "/")
 	if c.For != "" && !found {
 		err := fmt.Errorf("--for %q: give workspace/agent", c.For)
 		return "", agents.RunRef{}, err
 	}
 	if c.For == "" {
-		name, agent = os.Getenv("GITSTEAD_WORKSPACE"), os.Getenv("GITSTEAD_AGENT")
+		name, agent = caller.Workspace, caller.Agent
 	}
 	if name == "" || agent == "" {
-		name, agent = placeOf(st, at)
+		name, agent = workspace.PlaceOf(st, at)
 	}
 	if name == "" || agent == "" {
 		err := fmt.Errorf("%s is in no agent's replica, and no agent is named: claim from inside a run 'gitstead ws run' started, or pass --for workspace/agent", at)
@@ -125,15 +123,15 @@ func (c *WSClaimCmd) parent(st *state.State, at string) (string, agents.RunRef, 
 		parent := *held[0].Parent
 		return name, parent, nil
 	}
-	caller := callerRunOf(name, agent)
-	if caller != nil {
+	under := caller.RunOf(name, agent)
+	if under != nil {
 		for _, h := range held {
 			run := h.Ref(agent)
-			if run.Is(*caller) {
+			if run.Is(*under) {
 				return name, run, nil
 			}
 		}
-		err := fmt.Errorf("the run of %s/%s this was started under (pid %d) has ended", name, agent, caller.PID)
+		err := fmt.Errorf("the run of %s/%s this was started under (pid %d) has ended", name, agent, under.PID)
 		return "", agents.RunRef{}, err
 	}
 	if len(held) > 1 {
@@ -144,34 +142,6 @@ func (c *WSClaimCmd) parent(st *state.State, at string) (string, agents.RunRef, 
 	return name, run, nil
 }
 
-// callerRun is the run this command was started under, from the
-// environment ws run gives an agent's command; nil outside one, as in the
-// shell a run leaves behind.
-func callerRun() *agents.RunRef {
-	agent := os.Getenv("GITSTEAD_AGENT")
-	run := os.Getenv(config.RunVar)
-	pid, err := strconv.Atoi(run)
-	if agent == "" || err != nil {
-		return nil
-	}
-	ref := &agents.RunRef{Agent: agent, PID: pid}
-	return ref
-}
-
-// callerRunOf is callerRun when that is a run of workspace's agent, nil
-// otherwise: agents of different workspaces have the same names, so the
-// agent's alone doesn't say whose run this was started under.
-func callerRunOf(workspace, agent string) *agents.RunRef {
-	run := callerRun()
-	if run == nil || run.Agent != agent {
-		return nil
-	}
-	if os.Getenv("GITSTEAD_WORKSPACE") != workspace {
-		return nil
-	}
-	return run
-}
-
 // counterpart is r's folder that corresponds to at, in parent's replica:
 // the same copy's, or wherever at is within the replica, else r's own.
 func counterpart(ws *state.WorkspaceState, parent, at string, r *state.ReplicaState) string {
@@ -179,7 +149,7 @@ func counterpart(ws *state.WorkspaceState, parent, at string, r *state.ReplicaSt
 	if from == nil {
 		return r.Path
 	}
-	root := resolvedPath(from.Path)
+	root := pathutil.Resolved(from.Path)
 	rel, inside := pathutil.Below(root, at)
 	if !inside || rel == "." {
 		return r.Path
@@ -201,8 +171,8 @@ type WSWhereCmd struct {
 	Dir string `arg:"" optional:"" help:"The folder (default the current one)."`
 }
 
-func (c *WSWhereCmd) Run(ctx *Context) error {
-	st, err := ctx.LoadState()
+func (c *WSWhereCmd) Run(ctx context.Context, rt *Runtime) error {
+	st, err := rt.LoadState()
 	if err != nil {
 		return err
 	}
@@ -210,7 +180,7 @@ func (c *WSWhereCmd) Run(ctx *Context) error {
 	if err != nil {
 		return err
 	}
-	name, agent := placeOf(st, at)
+	name, agent := workspace.PlaceOf(st, at)
 	if name == "" {
 		err = fmt.Errorf("%s is in no workspace's folder", at)
 		return err
@@ -219,13 +189,13 @@ func (c *WSWhereCmd) Run(ctx *Context) error {
 		err = fmt.Errorf("%s is %s's shared folder, which every agent works in: name the agent to run", at, name)
 		return err
 	}
-	if ctx.JSON {
+	if rt.JSON {
 		doc := map[string]string{"workspace": name, "agent": agent}
-		err = ctx.Emit(doc)
+		err = rt.Emit(doc)
 		return err
 	}
 	where := strings.TrimSpace(name + " " + agent)
-	fmt.Println(where)
+	fmt.Fprintln(rt.Out, where)
 	return nil
 }
 
@@ -236,21 +206,22 @@ type WSReleaseCmd struct {
 	Hook   string `help:"Read what to release from an agent's hook input on stdin: claude-worktree-remove." enum:",claude-worktree-remove" default:""`
 }
 
-func (c *WSReleaseCmd) Run(ctx *Context) error {
-	_, restore := answerTo(ctx, c.Hook != "")
-	defer restore()
+func (c *WSReleaseCmd) Run(ctx context.Context, rt *Runtime) error {
+	answer, chatter := answerTo(rt, c.Hook != "")
+	rt.Out = chatter
+	defer func() { rt.Out = answer }()
 	if c.Hook != "" {
-		in, err := claudeHookInputFor(c.Hook)
+		in, err := claudeHookInputFor(rt.In, c.Hook)
 		if err != nil {
 			return err
 		}
-		c.Target = orDefault(c.Target, in.WorktreePath)
+		c.Target = cmp.Or(c.Target, in.WorktreePath)
 	}
-	cfg, err := ctx.LoadConfig()
+	cfg, err := rt.LoadConfig(ctx)
 	if err != nil {
 		return err
 	}
-	st, err := ctx.LoadState()
+	st, err := rt.LoadState()
 	if err != nil {
 		return err
 	}
@@ -261,7 +232,7 @@ func (c *WSReleaseCmd) Run(ctx *Context) error {
 	// From inside a run, only that run's own claims: a late release never
 	// ends a claim another run took since.
 	path := agents.LeasePath(st.Dir(), name, agent)
-	err = agents.Unclaim(path, callerRun())
+	err = agents.Unclaim(path, rt.caller().Run())
 	switch {
 	case errors.Is(err, agents.ErrRunning):
 		err = fmt.Errorf("%s/%s is an agent's own run, not a subagent's claim; 'gitstead ws stop %s %s' ends runs", name, agent, name, agent)
@@ -274,18 +245,18 @@ func (c *WSReleaseCmd) Run(ctx *Context) error {
 	}
 	doc := map[string]any{"workspace": name, "agent": agent, "released": true, "removed": false}
 	if !c.Keep {
-		removed, err := reapOnDemand(ctx, cfg, st, name, agent)
+		removed, err := reapOnDemand(ctx, rt, cfg, st, name, agent)
 		if err != nil {
-			fmt.Fprintf(os.Stderr, "gitstead: %s/%s released, but %v\n", name, agent, err)
+			fmt.Fprintf(rt.Err, "gitstead: %s/%s released, but %v\n", name, agent, err)
 		}
 		doc["removed"] = removed
 	}
-	if ctx.JSON {
-		err = ctx.Emit(doc)
+	if rt.JSON {
+		err = rt.Emit(doc)
 		return err
 	}
-	if !ctx.Quiet {
-		fmt.Fprintf(os.Stderr, "gitstead: released %s/%s\n", name, agent)
+	if !rt.Quiet {
+		fmt.Fprintf(rt.Err, "gitstead: released %s/%s\n", name, agent)
 	}
 	return nil
 }
@@ -307,7 +278,7 @@ func (c *WSReleaseCmd) target(st *state.State) (string, string, error) {
 	if err != nil {
 		return "", "", err
 	}
-	name, agent = placeOf(st, at)
+	name, agent = workspace.PlaceOf(st, at)
 	if agent == "" {
 		err = fmt.Errorf("%s is in no workspace's replica", at)
 		return "", "", err
@@ -338,7 +309,7 @@ func (c *WSReleaseCmd) target(st *state.State) (string, string, error) {
 // With still none free, the claim reclaims the replica holding work that
 // has been idle longest past reclaim_after (reclaimForClaim), else refuses,
 // saying of each held replica how to free it.
-func claimReplica(ctx *Context, cfg *config.Config, st *state.State, name string, holder agents.Holder) (*workspace.Picked, error) {
+func claimReplica(ctx context.Context, rt *Runtime, cfg *config.Config, st *state.State, name string, holder agents.Holder) (*workspace.Picked, error) {
 	var unready []string
 	// fetched is the refusal before the refetch, which the passes after it
 	// take for what no fetch changes.
@@ -358,18 +329,18 @@ func claimReplica(ctx *Context, cfg *config.Config, st *state.State, name string
 			err = fmt.Errorf("every agent of %q works in its one folder, so it has no replica to claim", name)
 			return nil, err
 		}
-		picked, err := workspace.Pick(ctx.GoCtx(), spec, ws, st.Dir(), holder, unready, fetched)
+		picked, err := workspace.Pick(ctx, spec, ws, st.Dir(), holder, unready, fetched)
 		var none *workspace.NoneFreeError
 		refused := errors.As(err, &none)
 		// Only a replica commits alone hold can turn vacant by fetching: with
 		// none, another pass would find what this one did.
 		if refused && len(none.Freeable) > 0 && fetched == nil {
 			fetched = none
-			refetchReplicas(ctx.GoCtx(), cfg, st, spec, none.Freeable)
+			refetchReplicas(ctx, rt.Err, cfg, st, spec, none.Freeable)
 			continue
 		}
 		if refused {
-			picked, err = reclaimForClaim(ctx, cfg, st, spec, holder, none)
+			picked, err = reclaimForClaim(ctx, rt, cfg, st, spec, holder, none)
 			return picked, err
 		}
 		if err != nil {
@@ -385,17 +356,17 @@ func claimReplica(ctx *Context, cfg *config.Config, st *state.State, name string
 			picked.Release()
 			continue
 		}
-		vacant, landed, err := readyReplica(ctx, cfg, st, name, picked, false)
-		reportLanded(ctx, name, picked.Agent, landed)
+		vacant, landed, err := readyReplica(ctx, rt, cfg, st, name, picked, false)
+		reportLanded(rt, name, picked.Agent, landed)
 		if err != nil {
 			picked.Release()
-			endsClaim := picked.New || failsEveryReplica(ctx.GoCtx(), err)
+			endsClaim := picked.New || failsEveryReplica(ctx, err)
 			if endsClaim {
 				err = fmt.Errorf("readying %s/%s: %w", name, picked.Agent, err)
 				return nil, err
 			}
 			unready = append(unready, picked.Agent)
-			fmt.Fprintf(os.Stderr, "gitstead: passing over %s/%s: %v\n", name, picked.Agent, err)
+			fmt.Fprintf(rt.Err, "gitstead: passing over %s/%s: %v\n", name, picked.Agent, err)
 			continue
 		}
 		if vacant {
@@ -406,7 +377,7 @@ func claimReplica(ctx *Context, cfg *config.Config, st *state.State, name string
 		if picked.New {
 			found = "was made on a branch holding its last agent's work"
 		}
-		fmt.Fprintf(os.Stderr, "gitstead: %s/%s %s; kept it for that work, claiming another\n", name, picked.Agent, found)
+		fmt.Fprintf(rt.Err, "gitstead: %s/%s %s; kept it for that work, claiming another\n", name, picked.Agent, found)
 	}
 }
 
@@ -433,27 +404,28 @@ func failsEveryReplica(ctx context.Context, err error) bool {
 // a claim reclaimed starts afresh whatever its branch brings back: the work
 // its last agent left there, which starting afresh archives. It returns the
 // archives starting afresh made, recorded already, failing or not.
-func readyReplica(ctx *Context, cfg *config.Config, st *state.State, name string, picked *workspace.Picked, reclaimed bool) (bool, []state.ArchiveEntry, error) {
+func readyReplica(ctx context.Context, rt *Runtime, cfg *config.Config, st *state.State, name string, picked *workspace.Picked, reclaimed bool) (bool, []state.ArchiveEntry, error) {
 	if picked.New {
-		err := makeReplica(ctx, cfg, st, name, picked.Agent)
+		made, err := rt.converger(ctx, cfg, st).MakeReplica(ctx, name, picked.Agent)
+		rt.noteChanges(made)
 		if err != nil {
 			return false, nil, err
 		}
 	}
 	spec := workspace.FromState(cfg, st, st.Workspaces[name])
-	err := fetchReplica(ctx.GoCtx(), cfg, st, spec, picked.Agent)
+	err := fetchReplica(ctx, cfg, st, spec, picked.Agent)
 	if err != nil {
 		return false, nil, err
 	}
 	vacant := reclaimed
 	if !reclaimed {
-		vacant, err = workspace.Vacant(ctx.GoCtx(), spec, picked.Agent)
+		vacant, err = workspace.Vacant(ctx, spec, picked.Agent)
 	}
 	if err != nil || !vacant {
 		return false, nil, err
 	}
 	used := !picked.New
-	archives, err := startAfresh(ctx, cfg, st, spec, picked.Agent, used)
+	archives, err := startAfresh(ctx, rt, cfg, st, spec, picked.Agent, used)
 	if err != nil {
 		return false, archives, err
 	}
@@ -463,12 +435,12 @@ func readyReplica(ctx *Context, cfg *config.Config, st *state.State, name string
 // reportLanded says where starting agent's replica of workspace name afresh
 // archived its last agent's landed commits, and the ignored files kept of
 // those it cleaned.
-func reportLanded(ctx *Context, name, agent string, archives []state.ArchiveEntry) {
-	if ctx.Quiet {
+func reportLanded(rt *Runtime, name, agent string, archives []state.ArchiveEntry) {
+	if rt.Quiet {
 		return
 	}
 	for _, a := range archives {
-		fmt.Fprintf(os.Stderr, "gitstead: %s/%s: what its last agent left, merged since or ignored by git, archived to %s (%s)\n", name, agent, tildify(a.Path), a.Work)
+		fmt.Fprintf(rt.Err, "gitstead: %s/%s: what its last agent left, merged since or ignored by git, archived to %s (%s)\n", name, agent, rt.tildify(a.Path), a.Work)
 	}
 }
 
@@ -495,7 +467,7 @@ const refetchLimit = 30 * time.Second
 // couldn't read (NoneFreeError.Freeable) -- saying which it couldn't: those
 // go by what they knew. Fetching one it can't read prunes refs to commits
 // the replica doesn't have.
-func refetchReplicas(ctx context.Context, cfg *config.Config, st *state.State, spec *workspace.Spec, names []string) {
+func refetchReplicas(ctx context.Context, errOut io.Writer, cfg *config.Config, st *state.State, spec *workspace.Spec, names []string) {
 	var targets []workspace.Located
 	for _, agent := range names {
 		targets = append(targets, workspace.OfAgent(spec.Targets(), agent)...)
@@ -505,12 +477,12 @@ func refetchReplicas(ctx context.Context, cfg *config.Config, st *state.State, s
 	results := fetchCopies(fctx, cfg, st, spec, targets, fetchPushed(spec))
 	timedOut := errors.Is(fctx.Err(), context.DeadlineExceeded)
 	if timedOut {
-		fmt.Fprintf(os.Stderr, "gitstead: fetching the replicas of %s that hold work took over %s; going by the last fetch ('gitstead ws fetch %s' has longer)\n", spec.Name, refetchLimit, spec.Name)
+		fmt.Fprintf(errOut, "gitstead: fetching the replicas of %s that hold work took over %s; going by the last fetch ('gitstead ws fetch %s' has longer)\n", spec.Name, refetchLimit, spec.Name)
 		return
 	}
 	for _, r := range results {
 		if r.Err != nil {
-			fmt.Fprintf(os.Stderr, "gitstead: fetching %s: %v\n", r.Path, r.Err)
+			fmt.Fprintf(errOut, "gitstead: fetching %s: %v\n", r.Path, r.Err)
 		}
 	}
 }
@@ -541,64 +513,16 @@ func fetchReplica(ctx context.Context, cfg *config.Config, st *state.State, spec
 	return err
 }
 
-// makeReplica makes the copies of agent's new replica of workspace name,
-// which a claim holds, as ws ensure makes missing copies, and nothing else
-// of the workspace.
-func makeReplica(ctx *Context, cfg *config.Config, st *state.State, name, agent string) error {
-	decl := cfg.FindWorkspace(name)
-	if decl == nil {
-		err := fmt.Errorf("workspace %q isn't declared in config, so it has no max_agents to grow to", name)
-		return err
-	}
-	scope := workspace.Scope{
-		Only: func(n string) bool {
-			same := n == name
-			return same
-		},
-		Grow: map[string][]string{name: {agent}},
-	}
-	prefix := name + "/" + agent
-	include := func(a reconcile.Action) bool {
-		mine := a.Target == prefix || strings.HasPrefix(a.Target, prefix+"/")
-		included := mine && reconcile.Safe(a)
-		return included
-	}
-	plan := workspace.Compute(ctx.GoCtx(), cfg, st, scope)
-	results := workspace.Apply(ctx.GoCtx(), cfg, reconcileEnv(cfg, st), plan, scope, include)
-	ctx.noteChanges(plan, results)
-	var errs []error
-	for _, r := range results {
-		if r.Err != nil && include(r.Action) {
-			errs = append(errs, fmt.Errorf("%s: %w", r.Action.Target, r.Err))
-		}
-	}
-	for _, b := range plan.Blocked {
-		if b.Target == prefix || strings.HasPrefix(b.Target, prefix+"/") {
-			errs = append(errs, fmt.Errorf("%s: %s", b.Target, b.Reason))
-		}
-	}
-	err := errors.Join(errs...)
-	if err != nil {
-		return err
-	}
-	made := st.Workspaces[name].Replica(agent)
-	if made == nil {
-		err = fmt.Errorf("no copy of %s was made", prefix)
-		return err
-	}
-	return nil
-}
-
 // startAfresh puts each copy of agent's replica, fetched, back on the
 // agent's branch at its base, records the archives of the commits that
 // leaves on no branch -- a vacant replica's are its last agent's landed
 // ones -- and forgets the pull request that agent published from it. With
 // used, the replica was another agent's: copies whose ignored files are to be
-// cleaned are, and get their post_create hooks again. It returns those
-// archives, failing or not.
-func startAfresh(ctx *Context, cfg *config.Config, st *state.State, spec *workspace.Spec, agent string, used bool) ([]state.ArchiveEntry, error) {
-	archives, startErr := spec.StartAfresh(ctx.GoCtx(), st.Workspaces[spec.Name], agent, cfg.Backup.ArchiveDir, used)
-	err := st.Update(ctx.GoCtx(), cfg.LockTimeout, func(st *state.State) error {
+// cleaned are, and get their post_create hooks again. It returns the
+// archives failing or not.
+func startAfresh(ctx context.Context, rt *Runtime, cfg *config.Config, st *state.State, spec *workspace.Spec, agent string, used bool) ([]state.ArchiveEntry, error) {
+	archives, startErr := spec.StartAfresh(ctx, st.Workspaces[spec.Name], agent, cfg.Backup.ArchiveDir, used, rt.Now)
+	err := st.Update(ctx, cfg.LockTimeout, func(st *state.State) error {
 		st.Bury(nil, archives)
 		ws := st.Workspaces[spec.Name]
 		if ws == nil || startErr != nil {
@@ -617,7 +541,7 @@ func startAfresh(ctx *Context, cfg *config.Config, st *state.State, spec *worksp
 	if err != nil || !used {
 		return archives, err
 	}
-	err = rerunPostCreate(ctx, cfg, st, spec, agent)
+	err = rerunPostCreate(ctx, rt, cfg, st, spec, agent)
 	return archives, err
 }
 
@@ -626,7 +550,7 @@ func startAfresh(ctx *Context, cfg *config.Config, st *state.State, spec *worksp
 // one resumes such a replica by name. It reports whether it removed it.
 // Retiring takes the lease, so a replica a new run or claim took meanwhile
 // is kept.
-func reapOnDemand(ctx *Context, cfg *config.Config, st *state.State, name, agent string) (bool, error) {
+func reapOnDemand(ctx context.Context, rt *Runtime, cfg *config.Config, st *state.State, name, agent string) (bool, error) {
 	ws := st.Workspaces[name]
 	if ws == nil {
 		return false, nil
@@ -636,7 +560,7 @@ func reapOnDemand(ctx *Context, cfg *config.Config, st *state.State, name, agent
 	if r == nil || !r.OnDemand {
 		return false, nil
 	}
-	vacant, err := vacantOnceFetched(ctx.GoCtx(), cfg, st, spec, agent)
+	vacant, err := vacantOnceFetched(ctx, cfg, st, spec, agent)
 	if err != nil {
 		err = fmt.Errorf("kept: %w", err)
 		return false, err
@@ -645,11 +569,11 @@ func reapOnDemand(ctx *Context, cfg *config.Config, st *state.State, name, agent
 		return false, nil
 	}
 	guard := deletionGuard(cfg, st)
-	opts := workspace.RetireOptions{StateDir: st.Dir(), ArchiveDir: cfg.Backup.ArchiveDir, Timeout: cfg.Sync.CloneTimeout, Guard: guard}
-	retired := workspace.Retire(ctx.GoCtx(), spec, ws, agent, nil, opts)
-	reportIgnoredDeleted(ctx, spec, retired)
+	opts := workspace.RetireOptions{StateDir: st.Dir(), ArchiveDir: cfg.Backup.ArchiveDir, Timeout: cfg.Sync.CloneTimeout, Guard: guard, Now: rt.Now}
+	retired := workspace.Retire(ctx, spec, ws, agent, nil, opts)
+	reportIgnoredDeleted(rt, spec, retired)
 	byAgent := map[string]workspace.Retired{agent: retired}
-	err = recordRetired(ctx.GoCtx(), cfg, st, name, byAgent, false)
+	err = recordRetired(ctx, cfg, st, name, byAgent, false)
 	if err != nil {
 		err = fmt.Errorf("recording %s/%s's removal: %w", name, agent, err)
 		return false, err
@@ -660,26 +584,6 @@ func reapOnDemand(ctx *Context, cfg *config.Config, st *state.State, name, agent
 	}
 	removed := len(retired.Removed) > 0
 	return removed, nil
-}
-
-// placeOf finds dir among recorded workspaces: the workspace whose folder
-// it is in, and the agent whose replica it is in (replicaAt) -- "" in the
-// workspace's own folder, or in a shared one, which is every agent's.
-func placeOf(st *state.State, dir string) (name, agent string) {
-	name, agent = replicaAt(st, dir)
-	if agent != "" && st.Workspaces[name].Isolation != config.IsolationShared {
-		return name, agent
-	}
-	name, agent = "", ""
-	dir = resolvedPath(dir)
-	best := -1
-	for _, w := range st.Workspaces {
-		root := resolvedPath(w.Dir)
-		if len(root) > best && pathutil.Within(root, dir) {
-			name, best = w.Name, len(root)
-		}
-	}
-	return name, agent
 }
 
 // absDir is dir, default the current folder, absolute and with its symlinks
@@ -696,22 +600,18 @@ func absDir(dir string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	resolved := resolvedPath(abs)
+	resolved := pathutil.Resolved(abs)
 	return resolved, nil
 }
 
-// answerTo returns where a command's answer goes: for a hook, the real
-// stdout, the one line the hook reads, with everything else sent to stderr
-// until restore, as --json does.
-func answerTo(ctx *Context, hook bool) (out io.Writer, restore func()) {
-	if !hook || ctx.JSON {
-		restore = func() {}
-		return os.Stdout, restore
+// answerTo returns where a command's answer goes and where the rest of what
+// it prints does. A hook reads one line on stdout, so everything else goes to
+// stderr, as --json has it.
+func answerTo(rt *Runtime, hook bool) (answer, chatter io.Writer) {
+	if hook && !rt.JSON {
+		return rt.Out, rt.Err
 	}
-	stdout := os.Stdout
-	ctx.Out, os.Stdout = stdout, os.Stderr
-	restore = func() { os.Stdout = stdout }
-	return stdout, restore
+	return rt.Out, rt.Out
 }
 
 // claudeHookInput is what a Claude Code hook passes on stdin.
@@ -723,14 +623,13 @@ type claudeHookInput struct {
 }
 
 // claudeHookInputFor reads hook's input from stdin.
-func claudeHookInputFor(hook string) (claudeHookInput, error) {
+func claudeHookInputFor(stdin io.Reader, hook string) (claudeHookInput, error) {
 	var in claudeHookInput
-	stdin := int(os.Stdin.Fd())
-	if term.IsTerminal(stdin) {
+	if isTerminal(stdin) {
 		err := fmt.Errorf("--hook %s reads the hook's input on stdin", hook)
 		return in, err
 	}
-	data := readStdin(os.Stdin, 1<<20, 5*time.Second)
+	data := readStdin(stdin, 1<<20, 5*time.Second)
 	err := json.Unmarshal(data, &in)
 	if err != nil {
 		err = fmt.Errorf("reading %s hook input: %w", hook, err)

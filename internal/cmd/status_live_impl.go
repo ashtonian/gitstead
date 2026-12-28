@@ -1,8 +1,9 @@
 package cmd
 
 import (
+	"cmp"
+	"context"
 	"fmt"
-	"os"
 	"sort"
 	"strings"
 	"text/tabwriter"
@@ -27,7 +28,7 @@ type liveRepo struct {
 // + ahead/behind vs upstream) instead of rendering the cached state. It is
 // read-only and makes no network calls, so it answers "what needs attention
 // right now?" without a sync.
-func (c *StatusCmd) runLive(ctx *Context, st *state.State, pass func(string, *state.RepoState) bool) error {
+func (c *StatusCmd) runLive(ctx context.Context, rt *Runtime, st *state.State, pass func(string, *state.RepoState) bool) error {
 	type cand struct {
 		key  string
 		repo *state.RepoState
@@ -41,14 +42,13 @@ func (c *StatusCmd) runLive(ctx *Context, st *state.State, pass func(string, *st
 	}
 
 	concurrency := 8
-	cfg, cfgErr := ctx.LoadConfig()
+	cfg, cfgErr := rt.LoadConfig(ctx)
 	if cfgErr == nil && cfg.Concurrency > 0 {
 		concurrency = cfg.Concurrency
 	}
 
 	rows := make([]liveRepo, len(cands))
-	goCtx := ctx.GoCtx()
-	g, gctx := errgroup.WithContext(goCtx)
+	g, gctx := errgroup.WithContext(ctx)
 	scans := gitops.ScanConcurrency(concurrency)
 	sem := make(chan struct{}, scans)
 	for i, cd := range cands {
@@ -92,18 +92,18 @@ func (c *StatusCmd) runLive(ctx *Context, st *state.State, pass func(string, *st
 		return before
 	})
 
-	if ctx.JSON {
-		err := ctx.Emit(filtered)
+	if rt.JSON {
+		err := rt.Emit(filtered)
 		return err
 	}
 
-	tw := tabwriter.NewWriter(os.Stdout, 0, 0, 2, ' ', 0)
+	tw := tabwriter.NewWriter(rt.Out, 0, 0, 2, ' ', 0)
 	fmt.Fprintln(tw, "REPO\tSTATE\tBRANCH\tAHEAD/BEHIND\tUPSTREAM\tTAGS")
 	counts := map[string]int{}
 	for _, r := range filtered {
 		counts[r.State]++
 		fmt.Fprintf(tw, "%s\t%s\t%s\t%d/%d\t%s\t%s\n",
-			r.Key, r.State, dashIfEmpty(r.Branch), r.Ahead, r.Behind, dashIfEmpty(r.Upstream), r.Tags)
+			r.Key, r.State, cmp.Or(r.Branch, "-"), r.Ahead, r.Behind, cmp.Or(r.Upstream, "-"), r.Tags)
 	}
 	tw.Flush()
 
@@ -113,10 +113,10 @@ func (c *StatusCmd) runLive(ctx *Context, st *state.State, pass func(string, *st
 			parts = append(parts, fmt.Sprintf("%d %s", counts[s], s))
 		}
 	}
-	fmt.Printf("\n%d repos", len(filtered))
+	fmt.Fprintf(rt.Out, "\n%d repos", len(filtered))
 	if len(parts) > 0 {
-		fmt.Printf(" (%s)", strings.Join(parts, ", "))
+		fmt.Fprintf(rt.Out, " (%s)", strings.Join(parts, ", "))
 	}
-	fmt.Println()
+	fmt.Fprintln(rt.Out)
 	return nil
 }

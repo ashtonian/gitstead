@@ -1,6 +1,7 @@
 package cmd
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"maps"
@@ -27,21 +28,22 @@ func reapable(h workspace.CopyHealth, onDemand bool) bool {
 	if !h.Present || h.Dirty || h.Untracked || h.Stuck != "" {
 		return false
 	}
-	return onDemand || h.Upstream != "" && h.Ahead == 0
+	landed := onDemand || h.Upstream != "" && h.Ahead == 0
+	return landed
 }
 
-func (c *WSPruneCmd) Run(ctx *Context) error {
+func (c *WSPruneCmd) Run(ctx context.Context, rt *Runtime) error {
 	if c.Name == "" && !c.All {
 		err := errors.New("give a workspace name or --all")
 		return err
 	}
-	cfg, err := ctx.LoadConfig()
+	cfg, err := rt.LoadConfig(ctx)
 	if err != nil {
 		return err
 	}
 	// Unlocked through inspection, prompts and removals; each workspace's
 	// removals are recorded with one locked write.
-	st, err := ctx.LoadState()
+	st, err := rt.LoadState()
 	if err != nil {
 		return err
 	}
@@ -50,7 +52,7 @@ func (c *WSPruneCmd) Run(ctx *Context) error {
 		names = slices.Sorted(maps.Keys(st.Workspaces))
 	}
 
-	if !c.Yes && !c.DryRun && ctx.JSON {
+	if !c.Yes && !c.DryRun && rt.JSON {
 		err = errNeedsYes("ws prune")
 		return err
 	}
@@ -60,7 +62,7 @@ func (c *WSPruneCmd) Run(ctx *Context) error {
 	for _, name := range names {
 		ws, ok := st.Workspaces[name]
 		if !ok {
-			fmt.Printf("%s: not a created workspace, skipping\n", name)
+			fmt.Fprintf(rt.Out, "%s: not a created workspace, skipping\n", name)
 			continue
 		}
 		spec := workspace.FromState(cfg, st, ws)
@@ -74,7 +76,7 @@ func (c *WSPruneCmd) Run(ctx *Context) error {
 		}
 		var candidates []workspace.CopyHealth
 		var targets []workspace.Located
-		for _, h := range workspace.Health(ctx.GoCtx(), spec, spec.Copies()) {
+		for _, h := range workspace.Health(ctx, spec, spec.Copies()) {
 			if reapable(h, onDemand(h.Agent)) {
 				candidates = append(candidates, h)
 				targets = append(targets, h.Located)
@@ -82,34 +84,34 @@ func (c *WSPruneCmd) Run(ctx *Context) error {
 		}
 		// A remote branch deleted since the last fetch no longer keeps the
 		// commits it had, so each is fetched before it is asked about.
-		fetched := fetchCopies(ctx.GoCtx(), cfg, st, spec, targets, fetchPushed(spec))
+		fetched := fetchCopies(ctx, cfg, st, spec, targets, fetchPushed(spec))
 		var reap []workspace.Located
 		for i, h := range candidates {
 			if fetched[i].Err != nil {
-				fmt.Printf("  keeping %s: can't tell what its remote still has: %v\n", h.Label(spec), fetched[i].Err)
+				fmt.Fprintf(rt.Out, "  keeping %s: can't tell what its remote still has: %v\n", h.Label(spec), fetched[i].Err)
 				continue
 			}
 			// Health is a summary; deletion needs the full inspection, and
 			// anything it can't vouch for is kept.
-			work, lost, werr := spec.UnfinishedWork(ctx.GoCtx(), h.Located)
+			work, lost, werr := spec.UnfinishedWork(ctx, h.Located)
 			if werr != nil {
-				fmt.Printf("  keeping %s: %s, and can't tell whether it can go: %v\n", h.Label(spec), work, werr)
+				fmt.Fprintf(rt.Out, "  keeping %s: %s, and can't tell whether it can go: %v\n", h.Label(spec), work, werr)
 				continue
 			}
 			if lost {
-				fmt.Printf("  keeping %s: %s\n", h.Label(spec), work)
+				fmt.Fprintf(rt.Out, "  keeping %s: %s\n", h.Label(spec), work)
 				continue
 			}
 			if onDemand(h.Agent) {
 				// A worktree's branch outlives it, where the next replica of
 				// this name would pick it up; keep the replica that shows it.
-				only, oerr := spec.UnfinishedOnBranch(ctx.GoCtx(), h.Located)
+				only, oerr := spec.UnfinishedOnBranch(ctx, h.Located)
 				if oerr != nil {
-					fmt.Printf("  keeping %s: can't tell whether %s's commits can go: %v\n", h.Label(spec), h.Branch, oerr)
+					fmt.Fprintf(rt.Out, "  keeping %s: can't tell whether %s's commits can go: %v\n", h.Label(spec), h.Branch, oerr)
 					continue
 				}
 				if only > 0 {
-					fmt.Printf("  keeping %s: %d commits only %s has\n", h.Label(spec), only, h.Branch)
+					fmt.Fprintf(rt.Out, "  keeping %s: %d commits only %s has\n", h.Label(spec), only, h.Branch)
 					continue
 				}
 			}
@@ -119,16 +121,16 @@ func (c *WSPruneCmd) Run(ctx *Context) error {
 			continue
 		}
 		if c.DryRun {
-			refs := wouldRemove(ctx.GoCtx(), spec, reap, false)
+			refs := wouldRemove(ctx, rt.Out, spec, reap, false)
 			would = append(would, refs...)
 			reaped += len(reap)
 			continue
 		}
 		question := fmt.Sprintf("Remove %d copies of %q (no unfinished work; merged commits are archived)?", len(reap), name)
 		if !c.Yes {
-			printIgnored(ctx.GoCtx(), spec, reap, false, false)
-			if !confirm(question) {
-				fmt.Println("Skipped.")
+			printIgnored(ctx, rt.Out, spec, reap, false, false)
+			if !rt.confirm(question) {
+				fmt.Fprintln(rt.Out, "Skipped.")
 				continue
 			}
 		}
@@ -139,16 +141,16 @@ func (c *WSPruneCmd) Run(ctx *Context) error {
 		}
 		retired := map[string]workspace.Retired{}
 		guard := deletionGuard(cfg, st)
-		opts := workspace.RetireOptions{StateDir: st.Dir(), ArchiveDir: cfg.Backup.ArchiveDir, Timeout: cfg.Sync.CloneTimeout, Guard: guard}
+		opts := workspace.RetireOptions{StateDir: st.Dir(), ArchiveDir: cfg.Backup.ArchiveDir, Timeout: cfg.Sync.CloneTimeout, Guard: guard, Now: rt.Now}
 		for _, agent := range slices.Sorted(maps.Keys(byAgent)) {
-			r := workspace.Retire(ctx.GoCtx(), spec, ws, agent, byAgent[agent], opts)
+			r := workspace.Retire(ctx, spec, ws, agent, byAgent[agent], opts)
 			retired[agent] = r
 			reaped += len(r.Removed)
 			failedRemovals += len(r.Kept)
-			reportRetired(spec, r, ctx.Quiet)
+			reportRetired(rt.Out, rt.Err, rt.home(), spec, r, rt.Quiet)
 			doc.add(spec, r)
 		}
-		err = recordRetired(ctx.GoCtx(), cfg, st, name, retired, true)
+		err = recordRetired(ctx, cfg, st, name, retired, true)
 		if err != nil {
 			err = fmt.Errorf("recording %s's removed copies: %w", name, err)
 			return err
@@ -156,19 +158,19 @@ func (c *WSPruneCmd) Run(ctx *Context) error {
 	}
 
 	if c.DryRun {
-		fmt.Printf("%d copies can be removed.\n", reaped)
+		fmt.Fprintf(rt.Out, "%d copies can be removed.\n", reaped)
 		if would == nil {
 			would = []copyRefJSON{}
 		}
 		listed := map[string][]copyRefJSON{"would_remove": would}
-		err = ctx.finish(listed, nil)
+		err = rt.finish(listed, nil)
 		return err
 	}
-	fmt.Printf("Removed %d copies.\n", reaped)
+	fmt.Fprintf(rt.Out, "Removed %d copies.\n", reaped)
 	if doc.Removed == nil {
 		doc.Removed = []copyRefJSON{}
 	}
 	failed := outcome(failedRemovals, reaped+failedRemovals, "copies could not be removed")
-	err = ctx.finish(doc, failed)
+	err = rt.finish(doc, failed)
 	return err
 }

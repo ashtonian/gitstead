@@ -105,7 +105,7 @@ func TestGitHubSelfScopeSendsAffiliation(t *testing.T) {
 	}))
 	defer srv.Close()
 
-	p, err := NewGitHubProvider(config.Provider{Name: "gh", Type: "github", URL: srv.URL + "/api/v3/", Token: "t"}, time.Minute)
+	p, err := NewGitHubProvider(t.Context(), config.Provider{Name: "gh", Type: "github", URL: srv.URL + "/api/v3/", Token: "t"}, time.Minute)
 	if err != nil {
 		t.Fatal(err)
 	}

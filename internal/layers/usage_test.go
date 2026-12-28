@@ -1,0 +1,244 @@
+package layers
+
+import (
+	"fmt"
+	"go/ast"
+	"path"
+	"slices"
+	"testing"
+)
+
+const (
+	cliPackage = "internal/cmd"
+	wireFile   = "internal/cmd/wire.go"
+)
+
+// violation is a name a file uses against the rules.
+type violation struct {
+	name   string // as the pending list writes it: "fmt.Println", ".Update", "os/exec"
+	line   int
+	reason string
+}
+
+// processStreams are the process's own streams, which only main.go names.
+var processStreams = []string{"os.Stderr", "os.Stdin", "os.Stdout"}
+
+// ambientCalls read the clock or start a context, which main.go does for all.
+var ambientCalls = []string{"context.Background", "context.TODO", "time.Now"}
+
+// cliCalls are the standard library calls the CLI makes none of, and why.
+var cliCalls = map[string]string{
+	"fmt.Print":   "writes to the process's stdout without naming it",
+	"fmt.Printf":  "writes to the process's stdout without naming it",
+	"fmt.Println": "writes to the process's stdout without naming it",
+	"fmt.Scan":    "reads the process's stdin without naming it",
+	"fmt.Scanf":   "reads the process's stdin without naming it",
+	"fmt.Scanln":  "reads the process's stdin without naming it",
+
+	"os.Environ":   "reads the environment past the Runtime",
+	"os.Getenv":    "reads the environment past the Runtime",
+	"os.LookupEnv": "reads the environment past the Runtime",
+
+	"os.Chdir":      "changes the process",
+	"os.Create":     "changes the filesystem",
+	"os.CreateTemp": "changes the filesystem",
+	"os.Mkdir":      "changes the filesystem",
+	"os.MkdirAll":   "changes the filesystem",
+	"os.MkdirTemp":  "changes the filesystem",
+	"os.OpenFile":   "changes the filesystem",
+	"os.Remove":     "changes the filesystem",
+	"os.RemoveAll":  "changes the filesystem",
+	"os.Rename":     "changes the filesystem",
+	"os.WriteFile":  "changes the filesystem",
+	"syscall.Exec":  "replaces the process",
+}
+
+// stateMethods write state or take its locks. Nothing here knows types, so
+// the CLI gives none of its own methods these names.
+var stateMethods = []string{"ReleaseLock", "Reload", "RunLock", "Save", "Update", "WaitRunLock"}
+
+// purePackages are the packages whose every export is pure, so the CLI may
+// call any of them.
+var purePackages = map[string]string{
+	"internal/ctxutil":      "derives contexts and words their errors",
+	"internal/human":        "writes values as people read them",
+	"internal/pathtemplate": "resolves a template to a string",
+	"internal/repourl":      "parses and prints remote URLs",
+	"internal/shellutil":    "quotes strings",
+}
+
+// allowedCalls are the functions below the use cases the CLI may call, and
+// why: each only reads, or is pure.
+var allowedCalls = map[string]string{
+	"pathutil.OnDisk":     "reads one path",
+	"pathutil.Resolved":   "reads one path's symlinks",
+	"plan.AutoFilter":     "pure",
+	"plan.Safe":           "pure",
+	"scheduler.Kind":      "a conversion to a string type",
+	"workspace.AgentRuns": "reads the leases of a workspace's agents",
+	"workspace.InUse":     "pure",
+	"workspace.PlaceOf":   "compares a path with those in state",
+	"workspace.ReplicaAt": "compares a path with those in state",
+}
+
+func TestSourceUsesOnlyWhatItsLayerMay(t *testing.T) {
+	found := map[string]map[string]bool{}
+	for _, file := range moduleSource(t) {
+		names := map[string]bool{}
+		for _, v := range violations(file) {
+			names[v.name] = true
+			if !slices.Contains(pending[file.path], v.name) {
+				t.Errorf("%s:%d: %s %s", file.path, v.line, v.name, v.reason)
+			}
+		}
+		found[file.path] = names
+	}
+	for name, entries := range pending {
+		for _, entry := range entries {
+			if !found[name][entry] {
+				t.Errorf("%s no longer uses %s: remove it from the pending list", name, entry)
+			}
+		}
+	}
+}
+
+func violations(file *sourceFile) []violation {
+	problems := processGlobals(file)
+	if file.dir() == cliPackage && file.path != wireFile {
+		changes := cliChanges(file)
+		problems = append(problems, changes...)
+	}
+	return problems
+}
+
+// processGlobals finds the process's streams, clock and root context outside
+// main.go.
+func processGlobals(file *sourceFile) []violation {
+	if file.path == "main.go" {
+		return nil
+	}
+	// It stands in for the machine in every other package's tests.
+	if file.dir() == "internal/testenv" {
+		return nil
+	}
+	var problems []violation
+	inspect := func(node ast.Node) bool {
+		switch node := node.(type) {
+		case *ast.SelectorExpr:
+			name := file.qualifiedName(node)
+			if slices.Contains(processStreams, name) {
+				found := violation{name: name, line: file.line(node), reason: "is named outside main.go"}
+				problems = append(problems, found)
+			}
+		case *ast.CallExpr:
+			name := file.qualifiedName(called(node))
+			if slices.Contains(ambientCalls, name) {
+				found := violation{name: name, line: file.line(node), reason: "is called outside main.go"}
+				problems = append(problems, found)
+			}
+		}
+		return true
+	}
+	for _, decl := range file.syntax.Decls {
+		// It loads the built-in defaults: nothing is read, so there is
+		// nothing a caller's context could cancel.
+		function, ok := decl.(*ast.FuncDecl)
+		if ok && file.dir() == "internal/config" && function.Name.Name == "Defaults" {
+			continue
+		}
+		ast.Inspect(decl, inspect)
+	}
+	return problems
+}
+
+// cliChanges finds what a command does itself instead of asking a use case.
+func cliChanges(file *sourceFile) []violation {
+	var problems []violation
+	for _, spec := range file.syntax.Imports {
+		if importPathOf(spec) == "os/exec" {
+			found := violation{name: "os/exec", line: file.line(spec), reason: "is imported by the CLI, which starts no process"}
+			problems = append(problems, found)
+		}
+	}
+	inspect := func(node ast.Node) bool {
+		call, ok := node.(*ast.CallExpr)
+		if !ok {
+			return true
+		}
+		name, reason := cliCallProblem(file, call)
+		if reason != "" {
+			found := violation{name: name, line: file.line(call), reason: reason}
+			problems = append(problems, found)
+		}
+		return true
+	}
+	ast.Inspect(file.syntax, inspect)
+	return problems
+}
+
+// cliCallProblem names what call calls and says why the CLI may not, or
+// returns no reason when it may.
+func cliCallProblem(file *sourceFile, call *ast.CallExpr) (name, reason string) {
+	selector, ok := called(call).(*ast.SelectorExpr)
+	if !ok {
+		return "", ""
+	}
+	importPath := file.packageOf(selector.X)
+	if importPath == "" {
+		method := selector.Sel.Name
+		if !slices.Contains(stateMethods, method) {
+			return "", ""
+		}
+		name = "." + method
+		return name, "writes state or takes its lock"
+	}
+	name = file.qualifiedName(selector)
+	pkg, ours := inModule(importPath)
+	if !ours {
+		return name, cliCalls[name]
+	}
+	own, placed := layerOf[pkg]
+	if !placed || own >= useCases {
+		return name, ""
+	}
+	_, pure := purePackages[pkg]
+	_, allowed := allowedCalls[name]
+	if pure || allowed {
+		return name, ""
+	}
+	reason = fmt.Sprintf("is below the use cases (%s) and not on the allowlist", own)
+	return name, reason
+}
+
+// qualifiedName names a package's member by the package's own name, whatever
+// the file calls it, or returns "" when expr is not one.
+func (f *sourceFile) qualifiedName(expr ast.Expr) string {
+	selector, ok := expr.(*ast.SelectorExpr)
+	if !ok {
+		return ""
+	}
+	importPath := f.packageOf(selector.X)
+	if importPath == "" {
+		return ""
+	}
+	name := path.Base(importPath) + "." + selector.Sel.Name
+	return name
+}
+
+// called is the expression a call calls, without parentheses or type
+// arguments.
+func called(call *ast.CallExpr) ast.Expr {
+	function := call.Fun
+	for {
+		switch wrapped := function.(type) {
+		case *ast.ParenExpr:
+			function = wrapped.X
+		case *ast.IndexExpr:
+			function = wrapped.X
+		case *ast.IndexListExpr:
+			function = wrapped.X
+		default:
+			return function
+		}
+	}
+}

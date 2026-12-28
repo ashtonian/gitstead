@@ -14,6 +14,7 @@ import (
 	"github.com/ashtonian/gitstead/internal/discovery"
 	"github.com/ashtonian/gitstead/internal/gitops"
 	"github.com/ashtonian/gitstead/internal/hook"
+	"github.com/ashtonian/gitstead/internal/plan"
 	"github.com/ashtonian/gitstead/internal/reconcile"
 	"github.com/ashtonian/gitstead/internal/state"
 	"github.com/ashtonian/gitstead/internal/testenv"
@@ -69,48 +70,57 @@ func newWorld(t *testing.T, root string) *world {
 	if err != nil {
 		t.Fatal(err)
 	}
-	return &world{t: t, cfg: cfg, st: st}
+	w := &world{t: t, cfg: cfg, st: st}
+	return w
 }
 
-func (w *world) scope() workspace.Scope {
+func (w *world) planner() *workspace.Planner {
+	hooks := hook.Runner{LogDir: filepath.Join(w.st.Dir(), "hooks"), Now: time.Now}
+	keep := []string{w.cfg.BaseDir, w.cfg.WorkspaceDefaults.Root}
+	repos := reconcile.NewPlanner(hooks, reconcile.Timeouts{}, keep)
+	opts := workspace.PlannerOptions{Hooks: hooks, KeepDirs: keep, ArchiveDir: w.cfg.Backup.ArchiveDir, IgnoredFor: w.cfg.IgnoredFor, Now: time.Now}
+	planner := workspace.NewPlanner(repos, w.st, w.update, opts)
+	return planner
+}
+
+func (w *world) update(ctx context.Context, change func(*state.State) error) error {
+	err := w.st.Update(ctx, time.Second, change)
+	return err
+}
+
+// compute plans every repo discovered and every workspace.
+func (w *world) compute() *plan.Plan {
 	w.t.Helper()
-	results, discovered, err := discovery.RunDiscovery(context.Background(), w.cfg, "", "")
+	ctx := context.Background()
+	results, discovered, err := discovery.RunDiscovery(ctx, w.cfg, "", "")
 	if err != nil {
 		w.t.Fatal(err)
 	}
-	return workspace.Scope{Repos: true, Discovery: reconcile.Scope{Discovered: discovered, Rules: discovery.StaleScopeOf(results, "", "")}}
+	rules := discovery.StaleScopeOf(results, "", "")
+	desired, blocked := reconcile.Repos(w.cfg, w.st, discovered, rules)
+	p := w.planner().Compute(ctx, w.cfg, desired, blocked, workspace.Scope{})
+	return p
 }
 
-func (w *world) plan() *reconcile.Plan {
+func (w *world) plan() *plan.Plan {
 	w.t.Helper()
-	p := workspace.Compute(context.Background(), w.cfg, w.st, w.scope())
+	p := w.compute()
 	if len(p.Blocked) > 0 {
 		w.t.Fatalf("blocked: %+v", p.Blocked)
 	}
 	return p
 }
 
-func (w *world) apply(p *reconcile.Plan, include func(reconcile.Action) bool) []reconcile.Result {
+func (w *world) apply(p *plan.Plan, include func(plan.Action) bool) []plan.Result {
 	w.t.Helper()
-	return w.applyIn(w.scope(), p, include)
+	results := w.applyIn(workspace.Scope{}, p, include)
+	return results
 }
 
 // applyIn applies p, a plan for scope.
-func (w *world) applyIn(scope workspace.Scope, p *reconcile.Plan, include func(reconcile.Action) bool) []reconcile.Result {
+func (w *world) applyIn(scope workspace.Scope, p *plan.Plan, include func(plan.Action) bool) []plan.Result {
 	w.t.Helper()
-	env := &reconcile.Env{
-		State: w.st,
-		Update: func(ctx context.Context, change func(*state.State) error) error {
-			return w.st.Update(ctx, time.Second, change)
-		},
-		Concurrency: w.cfg.Concurrency,
-		ArchiveDir:  w.cfg.Backup.ArchiveDir,
-		StateDir:    w.st.Dir(),
-		KeepDirs:    []string{w.cfg.BaseDir, w.cfg.WorkspaceDefaults.Root},
-		Hooks:       hook.Runner{LogDir: filepath.Join(w.st.Dir(), "hooks")},
-		IgnoredFor:  w.cfg.IgnoredFor,
-	}
-	results := workspace.Apply(context.Background(), w.cfg, env, p, scope, include)
+	results := w.planner().Apply(context.Background(), w.cfg, p, scope, include)
 	for _, r := range results {
 		if r.Err != nil && !w.tolerate {
 			w.t.Fatalf("%s %s: %v", r.Action.Kind, r.Action.Target, r.Err)
@@ -122,14 +132,14 @@ func (w *world) applyIn(scope workspace.Scope, p *reconcile.Plan, include func(r
 // converge applies everything and checks a second plan is empty.
 func (w *world) converge() {
 	w.t.Helper()
-	w.apply(w.plan(), reconcile.All)
+	w.apply(w.plan(), plan.All)
 	p := w.plan()
 	if !p.Empty() {
 		w.t.Fatalf("a second plan should be empty, got %+v", p)
 	}
 }
 
-func kinds(p *reconcile.Plan) string {
+func kinds(p *plan.Plan) string {
 	var out []string
 	for _, a := range p.Actions {
 		k := string(a.Kind)
@@ -138,10 +148,11 @@ func kinds(p *reconcile.Plan) string {
 		}
 		out = append(out, k)
 	}
-	return strings.Join(out, ",")
+	joined := strings.Join(out, ",")
+	return joined
 }
 
-func assertKinds(t *testing.T, p *reconcile.Plan, want ...string) {
+func assertKinds(t *testing.T, p *plan.Plan, want ...string) {
 	t.Helper()
 	got := kinds(p)
 	if got != strings.Join(want, ",") {
@@ -193,7 +204,7 @@ func TestApply_WorktreeWorkspaceLifecycle(t *testing.T) {
 	w.cfg.Workspaces[0].Agents = 1
 	p := w.plan()
 	assertKinds(t, p, "remove-copy!")
-	results := w.apply(p, reconcile.All)
+	results := w.apply(p, plan.All)
 	if !strings.Contains(results[0].Info, "archived to") {
 		t.Errorf("removal should report the archive, got %q", results[0].Info)
 	}
@@ -213,7 +224,7 @@ func TestApply_WorktreeWorkspaceLifecycle(t *testing.T) {
 	// A new root moves the copies.
 	w.cfg.WorkspaceDefaults.Root = filepath.Join(root, "agents")
 	assertKinds(t, w.plan(), "workspace", "move-copy!")
-	w.apply(w.plan(), reconcile.All)
+	w.apply(w.plan(), plan.All)
 	moved := filepath.Join(root, "agents", "app", "agent-1")
 	mustGit(t, moved, "status", "--short")
 	_, err = os.Stat(dir)
@@ -391,7 +402,7 @@ func TestApply_RunsOnlyDisruptionsThatWereShown(t *testing.T) {
 
 	shown := w.plan() // nothing to do
 	w.cfg.Workspaces[0].Agents = 1
-	for _, r := range w.apply(shown, reconcile.All) {
+	for _, r := range w.apply(shown, plan.All) {
 		t.Errorf("unexpected action %s %s", r.Action.Kind, r.Action.Target)
 	}
 	_, err := os.Stat(filepath.Join(w.cfg.WorkspaceDefaults.Root, "app", "agent-2"))
@@ -430,7 +441,7 @@ func TestApply_FlagsWorkspaceKeepsCopiesNotYetMade(t *testing.T) {
 	w.cfg.Repos = []config.ManualRepo{{URL: bareRemote(t, root, "app")}}
 	w.converge()
 	flags := workspace.Scope{Extra: []config.Workspace{{Name: "app", Repos: []string{"local/remotes/app"}, Agents: 1}}}
-	p := workspace.Compute(ctx, w.cfg, w.st, flags)
+	p := w.planner().Compute(ctx, w.cfg, nil, nil, flags)
 	assertKinds(t, p, "create-workspace", "create-copy")
 
 	release, err := gitops.LockRepo(ctx, w.st.Repos["local/remotes/app"].LocalPath, true, 0)
@@ -438,7 +449,7 @@ func TestApply_FlagsWorkspaceKeepsCopiesNotYetMade(t *testing.T) {
 		t.Fatal(err)
 	}
 	w.tolerate = true
-	results := w.applyIn(flags, p, reconcile.All)
+	results := w.applyIn(flags, p, plan.All)
 	release()
 	if len(results) != 2 || results[0].Err != nil || !errors.Is(results[1].Err, gitops.ErrRepoInUse) {
 		t.Fatalf("results = %+v, want the workspace made and its copy not", results)
@@ -449,18 +460,18 @@ func TestApply_FlagsWorkspaceKeepsCopiesNotYetMade(t *testing.T) {
 	}
 
 	w.tolerate = false
-	again := workspace.Compute(ctx, w.cfg, w.st, workspace.Scope{})
+	again := w.planner().Compute(ctx, w.cfg, nil, nil, workspace.Scope{})
 	assertKinds(t, again, "create-copy")
 	note := again.Actions[0].Note
 	if note != "not made yet" {
 		t.Errorf("note = %q", note)
 	}
-	w.applyIn(workspace.Scope{}, again, reconcile.All)
+	w.applyIn(workspace.Scope{}, again, plan.All)
 	copyPath := w.st.Workspaces["app"].Replicas[0].Copies[0].Path
 	if !gitops.HasGitDir(copyPath) || w.st.Workspaces["app"].Replicas[0].Copies[0].CopyID == "" {
 		t.Errorf("the copy at %s wasn't made and recorded: %+v", copyPath, w.st.Workspaces["app"])
 	}
-	p = workspace.Compute(ctx, w.cfg, w.st, workspace.Scope{})
+	p = w.planner().Compute(ctx, w.cfg, nil, nil, workspace.Scope{})
 	if !p.Empty() {
 		t.Errorf("a further plan should be empty: %+v", p)
 	}
@@ -480,7 +491,7 @@ func TestPlan_BlocksAnOccupiedPath(t *testing.T) {
 	}
 	writeFile(t, filepath.Join(occupied, "file"), "x")
 	w.cfg.Workspaces = []config.Workspace{{Name: "app", Repos: []string{"local/remotes/app"}}}
-	p := workspace.Compute(context.Background(), w.cfg, w.st, w.scope())
+	p := w.compute()
 	if len(p.Blocked) != 1 || p.Blocked[0].Target != "app/agent-1" {
 		t.Fatalf("blocked = %+v", p.Blocked)
 	}
@@ -511,7 +522,7 @@ func TestPlan_ClonesOfAPartialRepoAreBlocked(t *testing.T) {
 
 	filter := "blob:none"
 	w.cfg.Overrides = []config.Override{{Repos: []string{"local/remotes/app"}, Clone: &config.CloneOverride{Filter: &filter}}}
-	p := workspace.Compute(context.Background(), w.cfg, w.st, w.scope())
+	p := w.compute()
 	if len(p.Blocked) != 1 || !strings.Contains(p.Blocked[0].Reason, "clone.filter") {
 		t.Fatalf("blocked = %+v", p.Blocked)
 	}
@@ -519,7 +530,7 @@ func TestPlan_ClonesOfAPartialRepoAreBlocked(t *testing.T) {
 	// A clone made partial by hand is caught on disk.
 	w.cfg.Overrides = nil
 	mustGit(t, w.st.Repos["local/remotes/app"].LocalPath, "config", "remote.origin.promisor", "true")
-	p = workspace.Compute(context.Background(), w.cfg, w.st, w.scope())
+	p = w.compute()
 	if len(p.Blocked) != 1 || !strings.Contains(p.Blocked[0].Reason, "is partial") {
 		t.Fatalf("blocked = %+v", p.Blocked)
 	}
@@ -544,7 +555,7 @@ func TestApply_KeepsARunningAgentsCopy(t *testing.T) {
 	}
 	w.cfg.Workspaces[0].Agents = 1
 	w.tolerate = true
-	results := w.apply(w.plan(), reconcile.All)
+	results := w.apply(w.plan(), plan.All)
 	if len(results) != 1 || results[0].Err == nil || !strings.Contains(results[0].Err.Error(), "is running") {
 		t.Fatalf("results = %+v", results)
 	}
@@ -575,7 +586,7 @@ func TestRetire(t *testing.T) {
 	spec := workspace.FromState(w.cfg, w.st, ws)
 	a1 := filepath.Join(w.cfg.WorkspaceDefaults.Root, "app", "agent-1")
 	writeFile(t, filepath.Join(a1, "wip.txt"), "unsaved\n")
-	opts := workspace.RetireOptions{StateDir: w.st.Dir(), ArchiveDir: w.cfg.Backup.ArchiveDir}
+	opts := workspace.RetireOptions{StateDir: w.st.Dir(), ArchiveDir: w.cfg.Backup.ArchiveDir, Now: time.Now}
 
 	r := workspace.Retire(context.Background(), spec, ws, "agent-1", nil, opts)
 	if len(r.Kept) != 0 || len(r.Removed) != 1 || len(r.Tombstones) != 1 || len(r.Archives) != 1 {
@@ -618,19 +629,20 @@ func TestPlan_LeavesAnUnfinishedRetirement(t *testing.T) {
 	w.cfg.Workspaces = []config.Workspace{{Name: "app", Repos: []string{"local/remotes/app"}, Agents: 2}}
 	w.converge()
 	ws := w.st.Workspaces["app"]
-	if err := w.st.Update(t.Context(), time.Second, func(st *state.State) error {
+	err := w.st.Update(t.Context(), time.Second, func(st *state.State) error {
 		st.Workspaces["app"].Replica("agent-1").Retiring = time.Now()
 		return nil
-	}); err != nil {
+	})
+	if err != nil {
 		t.Fatal(err)
 	}
-	opts := workspace.RetireOptions{StateDir: w.st.Dir(), ArchiveDir: w.cfg.Backup.ArchiveDir}
+	opts := workspace.RetireOptions{StateDir: w.st.Dir(), ArchiveDir: w.cfg.Backup.ArchiveDir, Now: time.Now}
 	r := workspace.Retire(context.Background(), workspace.FromState(w.cfg, w.st, ws), ws, "agent-1", nil, opts)
 	if len(r.Removed) != 1 {
 		t.Fatalf("retired = %+v", r)
 	}
 
-	p := workspace.Compute(context.Background(), w.cfg, w.st, w.scope())
+	p := w.compute()
 	if len(p.Actions) != 0 || len(p.Blocked) != 1 || p.Blocked[0].Target != "app/agent-1" || !strings.Contains(p.Blocked[0].Reason, "ws retire app agent-1") {
 		t.Fatalf("plan = %+v, want agent-1 left to ws retire", p)
 	}

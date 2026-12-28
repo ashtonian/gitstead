@@ -2,13 +2,16 @@ package cmd
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 
+	"github.com/ashtonian/gitstead/internal/converge"
 	"github.com/ashtonian/gitstead/internal/gitops"
-	"github.com/ashtonian/gitstead/internal/reconcile"
+	"github.com/ashtonian/gitstead/internal/human"
+	"github.com/ashtonian/gitstead/internal/plan"
 	"github.com/ashtonian/gitstead/internal/state"
 	"github.com/ashtonian/gitstead/internal/workspace"
 )
@@ -17,9 +20,9 @@ import (
 // failed or skipped, what was changed by hand and left alone, and what
 // config asks for that wasn't done.
 type changesJSON struct {
-	Changes []changeJSON        `json:"changes"`
-	Drift   []reconcile.Drift   `json:"drift,omitempty"`
-	Blocked []reconcile.Blocked `json:"blocked,omitempty"`
+	Changes []changeJSON   `json:"changes"`
+	Drift   []plan.Drift   `json:"drift,omitempty"`
+	Blocked []plan.Blocked `json:"blocked,omitempty"`
 	// Errors are failures outside any plan, such as a path adopt couldn't
 	// read.
 	Errors []targetError `json:"errors,omitempty"`
@@ -28,47 +31,45 @@ type changesJSON struct {
 // changeJSON is one change: the action as plan --json prints it, and how it
 // went.
 type changeJSON struct {
-	reconcile.Action
+	plan.Action
 	OK      bool   `json:"ok"`
 	Skipped bool   `json:"skipped,omitempty"`
 	Info    string `json:"info,omitempty"`
 	Error   string `json:"error,omitempty"`
 }
 
-// noteChanges logs what applying plan did and keeps it for --json.
-func (c *Context) noteChanges(plan *reconcile.Plan, results []reconcile.Result) {
-	logResults(c, results)
-	if c.changes.Changes == nil {
-		c.changes.Changes = []changeJSON{}
+// noteChanges keeps what applying a plan did for --json.
+func (rt *Runtime) noteChanges(applied converge.Applied) {
+	if rt.changes.Changes == nil {
+		rt.changes.Changes = []changeJSON{}
 	}
-	for _, r := range results {
+	for _, r := range applied.Results {
 		ch := changeJSON{Action: r.Action, OK: r.Err == nil, Info: r.Info}
 		switch {
-		case errors.Is(r.Err, reconcile.ErrSkipped):
+		case errors.Is(r.Err, plan.ErrSkipped):
 			ch.Skipped = true
 		case r.Err != nil:
 			ch.Error = r.Err.Error()
 		}
-		c.changes.Changes = append(c.changes.Changes, ch)
+		rt.changes.Changes = append(rt.changes.Changes, ch)
 	}
-	if plan != nil {
-		c.changes.Drift = append(c.changes.Drift, plan.Drift...)
-		c.changes.Blocked = append(c.changes.Blocked, plan.Blocked...)
-	}
+	rt.changes.Drift = append(rt.changes.Drift, applied.Plan.Drift...)
+	rt.changes.Blocked = append(rt.changes.Blocked, applied.Plan.Blocked...)
 }
 
 // noteError keeps a failure outside any plan for --json.
-func (c *Context) noteError(target string, err error) {
-	c.changes.Errors = append(c.changes.Errors, targetError{target, err.Error()})
+func (rt *Runtime) noteError(target string, err error) {
+	rt.changes.Errors = append(rt.changes.Errors, targetError{target, err.Error()})
 }
 
 // finishChanges ends a command that applies plans: under --json it prints
 // what they did, then returns err.
-func (c *Context) finishChanges(err error) error {
-	if c.changes.Changes == nil {
-		c.changes.Changes = []changeJSON{}
+func (rt *Runtime) finishChanges(err error) error {
+	if rt.changes.Changes == nil {
+		rt.changes.Changes = []changeJSON{}
 	}
-	return c.finish(c.changes, err)
+	err = rt.finish(rt.changes, err)
+	return err
 }
 
 // copyJSON is what a run did to one tracked repo or workspace copy: its
@@ -114,11 +115,11 @@ func copiesJSON(outcomes []copyOutcome) []copyJSON {
 	for _, o := range outcomes {
 		c := copyJSON{
 			Repo: o.job.repoKey, Workspace: o.job.workspace, Agent: o.job.agent, Path: o.job.path,
-			OK: len(o.failed()) == 0, BackupError: errString(o.backupErr),
-			Fetched: o.fetched, FetchError: errString(o.fetchErr), OffsiteError: errString(o.offsiteErr),
-			Updated: o.updated, UpdateSkipped: o.updateSkipped, UpdateError: errString(o.updateErr),
+			OK: len(o.failed()) == 0, BackupError: human.ErrText(o.backupErr),
+			Fetched: o.fetched, FetchError: human.ErrText(o.fetchErr), OffsiteError: human.ErrText(o.offsiteErr),
+			Updated: o.updated, UpdateSkipped: o.updateSkipped, UpdateError: human.ErrText(o.updateErr),
 			TempPacks: o.upkeep.Removed, TempPackBytes: o.upkeep.Bytes, Maintained: o.upkeep.Maintained,
-			MaintainSkipped: o.upkeepSkipped, MaintainError: errString(o.upkeepErr),
+			MaintainSkipped: o.upkeepSkipped, MaintainError: human.ErrText(o.upkeepErr),
 		}
 		if o.backup != nil {
 			c.Backup, c.BackupID = o.backup.Outcome.String(), o.backup.ID
@@ -160,7 +161,7 @@ type mirrorJSON struct {
 func mirrorsJSON(outcomes []mirrorOutcome) []mirrorJSON {
 	out := make([]mirrorJSON, 0, len(outcomes))
 	for _, o := range outcomes {
-		out = append(out, mirrorJSON{Repo: o.job.key, Path: o.job.path, OK: o.err == nil, Created: o.created, Error: errString(o.err)})
+		out = append(out, mirrorJSON{Repo: o.job.key, Path: o.job.path, OK: o.err == nil, Created: o.created, Error: human.ErrText(o.err)})
 	}
 	return out
 }
@@ -262,9 +263,9 @@ func opsJSON(results []workspace.OpResult) []opJSON {
 
 // finish ends a command: under --json it prints doc first, then returns
 // err either way, which sets the exit code.
-func (c *Context) finish(doc any, err error) error {
-	if c.JSON {
-		eerr := c.Emit(doc)
+func (rt *Runtime) finish(doc any, err error) error {
+	if rt.JSON {
+		eerr := rt.Emit(doc)
 		if eerr != nil {
 			return eerr
 		}
@@ -275,17 +276,18 @@ func (c *Context) finish(doc any, err error) error {
 // captured runs a command as a step of another: under --json its document
 // is returned rather than printed, so the outer command prints one of them
 // all.
-func (c *Context) captured(run func(*Context) error) (json.RawMessage, error) {
-	if !c.JSON {
-		return nil, run(c)
+func (rt *Runtime) captured(ctx context.Context, run func(context.Context, *Runtime) error) (json.RawMessage, error) {
+	if !rt.JSON {
+		err := run(ctx, rt)
+		return nil, err
 	}
 	var buf bytes.Buffer
-	step := *c
-	step.Out, step.changes = &buf, changesJSON{}
-	err := run(&step)
-	// A config or state loaded by the step is the outer command's too.
-	c.cfg, c.st = step.cfg, step.st
-	return json.RawMessage(bytes.TrimSpace(buf.Bytes())), err
+	rt.ownSession() // made first, so what the step loads is the outer command's too
+	step := *rt
+	step.Doc, step.changes = &buf, changesJSON{}
+	err := run(ctx, &step)
+	document := json.RawMessage(bytes.TrimSpace(buf.Bytes()))
+	return document, err
 }
 
 // errNeedsYes is what a command that asks before it changes anything
@@ -301,14 +303,6 @@ type targetError struct {
 	Error  string `json:"error"`
 }
 
-// errString is err's message, "" for none.
-func errString(err error) string {
-	if err == nil {
-		return ""
-	}
-	return err.Error()
-}
-
 // errorJSON is the document --json prints for a command that failed before
 // it printed its result, or a command line that didn't parse.
 type errorJSON struct {
@@ -319,14 +313,14 @@ type errorJSON struct {
 // Conclude ends a run and returns its exit code. Under --json it makes sure
 // stdout holds exactly one document: the command's, or, for one that failed
 // before printing it, the error.
-func Conclude(c *Context, err error) int {
+func Conclude(rt *Runtime, err error) int {
 	code := ExitCode(err)
-	if c.JSON && !c.emitted {
+	if rt.JSON && !rt.emitted {
 		var doc any = struct{}{}
 		if err != nil {
 			doc = errorJSON{Error: err.Error(), ExitCode: code}
 		}
-		_ = c.Emit(doc)
+		_ = rt.Emit(doc)
 	}
 	return code
 }
@@ -348,8 +342,8 @@ func WantsJSON(args []string) bool {
 // HelpDocument writes the document --json prints for --help: help, the text
 // printed for people on stderr.
 func HelpDocument(w io.Writer, help string) {
-	c := &Context{JSON: true, Out: w}
-	_ = c.Emit(struct {
+	rt := &Runtime{JSON: true, Doc: w}
+	_ = rt.Emit(struct {
 		Help string `json:"help"`
 	}{help})
 }
@@ -357,6 +351,6 @@ func HelpDocument(w io.Writer, help string) {
 // UsageError writes the document --json prints for a command line that
 // didn't parse.
 func UsageError(w io.Writer, err error) {
-	c := &Context{JSON: true, Out: w}
-	_ = c.Emit(errorJSON{Error: err.Error(), ExitCode: ExitCode(err)})
+	rt := &Runtime{JSON: true, Doc: w}
+	_ = rt.Emit(errorJSON{Error: err.Error(), ExitCode: ExitCode(err)})
 }

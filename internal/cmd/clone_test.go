@@ -26,7 +26,8 @@ func TestRuleName(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			if got := ruleName(cfg, tt.rule, tt.mine); got != tt.want {
+			got := ruleName(cfg, tt.rule, tt.mine)
+			if got != tt.want {
 				t.Errorf("ruleName = %q, want %q", got, tt.want)
 			}
 		})
@@ -50,7 +51,7 @@ func TestCloneCmd_ArgumentsCheckedFirst(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			err := tt.cmd.Run(&Context{})
+			err := tt.cmd.Run(t.Context(), testRuntime(t))
 			if err == nil || !strings.Contains(err.Error(), tt.want) {
 				t.Errorf("Run = %v, want an error about %q", err, tt.want)
 			}
@@ -60,7 +61,8 @@ func TestCloneCmd_ArgumentsCheckedFirst(t *testing.T) {
 
 func TestSplitList(t *testing.T) {
 	for in, want := range map[string]string{"": "", "Go": "Go", " Go , Rust,,": "Go|Rust", ",": ""} {
-		if got := strings.Join(splitList(in), "|"); got != want {
+		got := strings.Join(splitList(in), "|")
+		if got != want {
 			t.Errorf("splitList(%q) = %q, want %q", in, got, want)
 		}
 	}

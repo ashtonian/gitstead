@@ -112,3 +112,24 @@ func (g Guard) RemoveAll(path string) error {
 	err = os.RemoveAll(abs)
 	return err
 }
+
+// RemoveEmptyParents removes the now-empty directories above path, stopping
+// at the first that isn't empty, is one of keep or is the home directory.
+func RemoveEmptyParents(path string, keep []string) {
+	stop := map[string]bool{"/": true}
+	for _, d := range keep {
+		kept := filepath.Clean(d)
+		stop[kept] = true
+	}
+	home, err := os.UserHomeDir()
+	if err == nil {
+		kept := filepath.Clean(home)
+		stop[kept] = true
+	}
+	for dir := filepath.Dir(path); !stop[dir] && dir != filepath.Dir(dir); dir = filepath.Dir(dir) {
+		err = os.Remove(dir)
+		if err != nil {
+			return
+		}
+	}
+}

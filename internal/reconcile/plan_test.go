@@ -1,7 +1,6 @@
 package reconcile
 
 import (
-	"encoding/json"
 	"errors"
 	"fmt"
 	"slices"
@@ -10,6 +9,8 @@ import (
 
 	"github.com/ashtonian/gitstead/internal/config"
 	"github.com/ashtonian/gitstead/internal/discovery"
+	"github.com/ashtonian/gitstead/internal/hook"
+	"github.com/ashtonian/gitstead/internal/plan"
 	"github.com/ashtonian/gitstead/internal/state"
 )
 
@@ -27,7 +28,8 @@ func want(mods ...func(*Repo)) map[string]Repo {
 	for _, m := range mods {
 		m(&r)
 	}
-	return map[string]Repo{r.Key: r}
+	repos := map[string]Repo{r.Key: r}
+	return repos
 }
 
 func tracked(mods ...func(*state.RepoState)) *state.State {
@@ -36,11 +38,13 @@ func tracked(mods ...func(*state.RepoState)) *state.State {
 	for _, m := range mods {
 		m(a)
 	}
-	return &state.State{Repos: map[string]*state.RepoState{key: a}}
+	st := &state.State{Repos: map[string]*state.RepoState{key: a}}
+	return st
 }
 
 func untracked() *state.State {
-	return &state.State{Repos: map[string]*state.RepoState{}}
+	st := &state.State{Repos: map[string]*state.RepoState{}}
+	return st
 }
 
 func clone(at, origin string, cfg ...string) Copy {
@@ -61,7 +65,7 @@ func seenAt(copies ...Copy) Seen {
 }
 
 // lines renders a plan as one line per action, drift and blocked entry.
-func lines(p *Plan) []string {
+func lines(p *plan.Plan) []string {
 	var out []string
 	for _, a := range p.Actions {
 		l := fmt.Sprintf("%s %s", a.Kind, a.Target)
@@ -210,7 +214,8 @@ func TestPlanRepos(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			got := lines(PlanRepos(tt.desired, tt.st, tt.seen, tt.overwrite))
+			planner := NewPlanner(hook.Runner{}, Timeouts{}, nil)
+			got := lines(planner.PlanRepos(tt.desired, tt.st, tt.seen, tt.overwrite))
 			if !slices.Equal(got, tt.want) {
 				t.Errorf("plan:\n  %s\nwant:\n  %s", strings.Join(got, "\n  "), strings.Join(tt.want, "\n  "))
 			}
@@ -221,7 +226,8 @@ func TestPlanRepos(t *testing.T) {
 func withSSHCmd(r *Repo) { r.SSHKey, r.Config = "/k/work", map[string]string{keySSHCommand: sshCmd} }
 
 func managing(v string) func(*state.RepoState) {
-	return func(a *state.RepoState) { a.ManagedConfig = map[string]string{keySSHCommand: v} }
+	manage := func(a *state.RepoState) { a.ManagedConfig = map[string]string{keySSHCommand: v} }
+	return manage
 }
 
 func TestRepos_HandAddedKeepsRuleTagsUnlessItsRuleMissedIt(t *testing.T) {
@@ -247,23 +253,14 @@ func TestRepos_HandAddedKeepsRuleTagsUnlessItsRuleMissedIt(t *testing.T) {
 			}
 			desired, _ := Repos(cfg, st, map[string]discovery.Repo{}, scope)
 			d := desired[key]
-			if got := strings.Join(d.Tags, " "); got != tt.wantTags || d.Rule != tt.wantRule {
+			got := strings.Join(d.Tags, " ")
+			if got != tt.wantTags || d.Rule != tt.wantRule {
 				t.Errorf("tags %q rule %q, want %q rule %q", got, d.Rule, tt.wantTags, tt.wantRule)
 			}
 			if !d.Pinned || d.Path != path || d.URL != sshURL {
 				t.Errorf("a hand-added repo keeps its path and URL: %+v", d)
 			}
 		})
-	}
-}
-
-func TestPlan_JSONHasEmptyLists(t *testing.T) {
-	data, err := json.Marshal(&Plan{})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if got := string(data); got != `{"actions":[],"drift":[],"blocked":[]}` {
-		t.Errorf("empty plan JSON = %s", got)
 	}
 }
 
@@ -280,7 +277,8 @@ func TestRepos_AccountGivesKeyAndIdentity(t *testing.T) {
 
 	// An https remote gets the identity but no sshCommand.
 	desired, _ = Repos(cfg, tracked(func(a *state.RepoState) { a.ManuallyAdded, a.CloneURL = true, https }), nil, discovery.StaleScope{})
-	if _, ok := desired[key].Config[keySSHCommand]; ok || desired[key].Config[keyUserEmail] != "me@acme" {
+	_, ok := desired[key].Config[keySSHCommand]
+	if ok || desired[key].Config[keyUserEmail] != "me@acme" {
 		t.Errorf("https repo config = %v", desired[key].Config)
 	}
 }

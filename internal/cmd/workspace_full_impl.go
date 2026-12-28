@@ -1,9 +1,9 @@
 package cmd
 
 import (
+	"context"
 	"errors"
 	"fmt"
-	"os"
 	"slices"
 	"strings"
 
@@ -31,26 +31,26 @@ type roomChoice struct {
 // or raise max_agents in config by one, for a new replica. Without anyone to
 // ask, or when they quit, it refuses as claimReplica did. It returns the
 // config as it then is: loaded again when they raised max_agents.
-func claimOrAsk(ctx *Context, cfg *config.Config, st *state.State, name string, holder agents.Holder) (*workspace.Picked, *config.Config, error) {
+func claimOrAsk(ctx context.Context, rt *Runtime, cfg *config.Config, st *state.State, name string, holder agents.Holder) (*workspace.Picked, *config.Config, error) {
 	for {
-		picked, err := claimReplica(ctx, cfg, st, name, holder)
+		picked, err := claimReplica(ctx, rt, cfg, st, name, holder)
 		var none *workspace.NoneFreeError
 		refused := errors.As(err, &none)
 		if !refused {
 			return picked, cfg, err
 		}
-		pick := ctx.picker()
+		pick := rt.picker()
 		if pick == nil {
 			return nil, cfg, err
 		}
 		declared := st.Workspaces[name] != nil && st.Workspaces[name].Declared
-		choices, note := roomChoices(ctx, cfg, none, declared)
+		choices, note := roomChoices(rt, cfg, none, declared)
 		labels := make([]string, 0, len(choices))
 		for _, c := range choices {
 			labels = append(labels, c.label)
 		}
 		title, _, _ := strings.Cut(none.Error(), "\n")
-		i, askErr := pick(ctx.GoCtx(), title, note, labels)
+		i, askErr := pick(ctx, title, note, labels)
 		if errors.Is(askErr, huh.ErrUserAborted) {
 			return nil, cfg, err
 		}
@@ -61,18 +61,18 @@ func claimOrAsk(ctx *Context, cfg *config.Config, st *state.State, name string, 
 		chosen := choices[i]
 		switch {
 		case chosen.reclaim != nil:
-			picked, err = reclaimChosen(ctx, cfg, st, name, holder, *chosen.reclaim)
+			picked, err = reclaimChosen(ctx, rt, cfg, st, name, holder, *chosen.reclaim)
 			if err != nil || picked != nil {
 				return picked, cfg, err
 			}
-			fmt.Fprintf(os.Stderr, "gitstead: %s/%s changed or was taken since it was listed; asking again\n", name, chosen.reclaim.Agent)
+			fmt.Fprintf(rt.Err, "gitstead: %s/%s changed or was taken since it was listed; asking again\n", name, chosen.reclaim.Agent)
 		case chosen.raise:
-			raised, raiseErr := cfg.RaiseMaxAgents(ctx.GoCtx(), ctx.ConfigPath(), name)
+			raised, raiseErr := cfg.RaiseMaxAgents(ctx, rt.ConfigPath(), name)
 			if raiseErr != nil {
 				return nil, cfg, raiseErr
 			}
-			fmt.Fprintf(os.Stderr, "gitstead: raised %s's max_agents to %d (%s, in %s)\n", name, raised.Value, raised.Key, tildify(raised.File))
-			reloaded, reloadErr := ctx.ReloadConfig()
+			fmt.Fprintf(rt.Err, "gitstead: raised %s's max_agents to %d (%s, in %s)\n", name, raised.Value, raised.Key, rt.tildify(raised.File))
+			reloaded, reloadErr := rt.ReloadConfig(ctx)
 			if reloadErr != nil {
 				return nil, cfg, reloadErr
 			}
@@ -87,7 +87,7 @@ func claimOrAsk(ctx *Context, cfg *config.Config, st *state.State, name string, 
 // and a note saying what it can't offer and why. Held replicas come longest
 // idle first. declared reports a workspace created from config, whose
 // max_agents config decides.
-func roomChoices(ctx *Context, cfg *config.Config, none *workspace.NoneFreeError, declared bool) ([]roomChoice, string) {
+func roomChoices(rt *Runtime, cfg *config.Config, none *workspace.NoneFreeError, declared bool) ([]roomChoice, string) {
 	var choices []roomChoice
 	var notes []string
 	held := slices.Clone(none.Held)
@@ -106,7 +106,7 @@ func roomChoices(ctx *Context, cfg *config.Config, none *workspace.NoneFreeError
 		label := fmt.Sprintf("Reclaim %s (archived first; 'gitstead archives restore' brings it back)", described)
 		choices = append(choices, roomChoice{label: label, reclaim: h})
 	}
-	raise, why := raiseChoice(ctx, cfg, none.Workspace, declared)
+	raise, why := raiseChoice(rt, cfg, none.Workspace, declared)
 	if why != "" {
 		notes = append(notes, why)
 	} else {
@@ -119,7 +119,7 @@ func roomChoices(ctx *Context, cfg *config.Config, none *workspace.NoneFreeError
 
 // raiseChoice is the choice to raise workspace name's max_agents by one
 // where config sets it, or why that isn't offered.
-func raiseChoice(ctx *Context, cfg *config.Config, name string, declared bool) (roomChoice, string) {
+func raiseChoice(rt *Runtime, cfg *config.Config, name string, declared bool) (roomChoice, string) {
 	if !declared {
 		why := fmt.Sprintf("can't raise max_agents: %s wasn't created from config, so config doesn't set its replicas", name)
 		return roomChoice{}, why
@@ -129,12 +129,12 @@ func raiseChoice(ctx *Context, cfg *config.Config, name string, declared bool) (
 		why := fmt.Sprintf("can't raise max_agents: %v", err)
 		return roomChoice{}, why
 	}
-	err = setting.RaisableIn(ctx.ConfigPath())
+	err = setting.RaisableIn(rt.ConfigPath())
 	if err != nil {
 		why := fmt.Sprintf("can't raise max_agents: %v", err)
 		return roomChoice{}, why
 	}
-	where := fmt.Sprintf("%s in %s", setting.Key, tildify(ctx.ConfigPath()))
+	where := fmt.Sprintf("%s in %s", setting.Key, rt.tildify(rt.ConfigPath()))
 	if setting.Shared {
 		where += ", which every workspace without its own takes"
 	}
@@ -148,7 +148,7 @@ func raiseChoice(ctx *Context, cfg *config.Config, name string, declared bool) (
 // under its lease, inspected again, only while it can be reclaimed and
 // shows no work newer than what they were shown, its work archived. It
 // returns nil when a run or claim took it first or it changed since.
-func reclaimChosen(ctx *Context, cfg *config.Config, st *state.State, name string, holder agents.Holder, h workspace.HeldReplica) (*workspace.Picked, error) {
+func reclaimChosen(ctx context.Context, rt *Runtime, cfg *config.Config, st *state.State, name string, holder agents.Holder, h workspace.HeldReplica) (*workspace.Picked, error) {
 	err := st.Reload()
 	if err != nil {
 		return nil, err
@@ -171,7 +171,7 @@ func reclaimChosen(ctx *Context, cfg *config.Config, st *state.State, name strin
 		same := fresh.CanReclaim() && !fresh.LastActive.After(h.LastActive)
 		return same
 	}
-	r, err := retireHeld(ctx, cfg, st, name, h.Agent, ctx.now(), unchanged)
+	r, err := retireHeld(ctx, rt, cfg, st, name, h.Agent, rt.Now(), unchanged)
 	if err != nil {
 		picked.Release()
 		return nil, err
@@ -183,6 +183,6 @@ func reclaimChosen(ctx *Context, cfg *config.Config, st *state.State, name strin
 	r.picked = picked
 	r.picked.New = true
 	r.chosen = true
-	picked, err = readyReclaimed(ctx, cfg, st, spec, r)
+	picked, err = readyReclaimed(ctx, rt, cfg, st, spec, r)
 	return picked, err
 }

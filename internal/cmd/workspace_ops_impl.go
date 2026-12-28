@@ -1,12 +1,13 @@
 package cmd
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"maps"
-	"os"
 	"os/exec"
 	"slices"
 	"strings"
@@ -19,6 +20,7 @@ import (
 	"github.com/ashtonian/gitstead/internal/config"
 	"github.com/ashtonian/gitstead/internal/ctxutil"
 	"github.com/ashtonian/gitstead/internal/gitops"
+	"github.com/ashtonian/gitstead/internal/human"
 	"github.com/ashtonian/gitstead/internal/state"
 	"github.com/ashtonian/gitstead/internal/workspace"
 )
@@ -30,58 +32,59 @@ type WSStatusCmd struct {
 	Idle     bool   `help:"Say of each agent no run or claim is in whether its replica is free or holds work, and when a claim may reclaim it. Slower: it reads those replicas as a claim does."`
 }
 
-func (c *WSStatusCmd) Run(ctx *Context) error {
-	spec, st, err := operationalSpec(ctx, c.Name)
+func (c *WSStatusCmd) Run(ctx context.Context, rt *Runtime) error {
+	spec, st, err := operationalSpec(ctx, rt, c.Name)
 	if err != nil {
 		return err
 	}
-	hs := workspace.Health(ctx.GoCtx(), spec, spec.Targets())
-	runs := agentRuns(st, c.Name)
+	hs := workspace.Health(ctx, spec, spec.Targets())
+	runs := workspace.AgentRuns(st, c.Name)
+	var idle map[string]idleView
 	if c.Idle {
-		inspectIdle(ctx.GoCtx(), spec, st, runs)
+		idle = inspectIdle(ctx, spec, st, runs)
 	}
-	cfg, err := ctx.LoadConfig()
+	cfg, err := rt.LoadConfig(ctx)
 	if err == nil {
-		probeStatuses(ctx.GoCtx(), cfg, st, c.Name, runs)
+		probeStatuses(ctx, cfg, st, c.Name, runs)
 	}
 	if c.Requests {
 		if err != nil {
 			return err
 		}
-		read, requestsErr := refreshRequests(ctx, cfg, st, publishedCopies(cfg, st, st.Workspaces[c.Name]))
+		read, requestsErr := refreshRequests(ctx, rt, cfg, st, publishedCopies(cfg, st, st.Workspaces[c.Name]))
 		if requestsErr != nil {
 			return requestsErr
 		}
 		for _, r := range read {
 			if r.err != nil {
-				fmt.Fprintf(os.Stderr, "  %s: reading %s: %v\n", r.label, r.url, r.err)
+				fmt.Fprintf(rt.Err, "  %s: reading %s: %v\n", r.label, r.url, r.err)
 			}
 		}
 	}
-	if ctx.JSON {
-		views := statusViews(spec, st, hs, runs)
-		err = ctx.Emit(views)
+	if rt.JSON {
+		views := statusViews(spec, st, hs, runs, idle)
+		err = rt.Emit(views)
 		return err
 	}
-	printAgents(st, c.Name, runs, c.Idle, ctx.now())
-	tw := tabwriter.NewWriter(os.Stdout, 0, 0, 2, ' ', 0)
+	printAgents(rt.Out, st, c.Name, runs, idle, rt.Now())
+	tw := tabwriter.NewWriter(rt.Out, 0, 0, 2, ' ', 0)
 	fmt.Fprintln(tw, "COPY\tBRANCH\tSTATE\tUPSTREAM\tAHEAD/BEHIND\tNOTES")
 	for _, h := range hs {
 		fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%d/%d\t%s\n",
-			shortLabel(spec, h.Located), dashIfEmpty(h.Branch), h.State(), dashIfEmpty(h.Upstream),
+			shortLabel(spec, h.Located, rt.home()), cmp.Or(h.Branch, "-"), h.State(), cmp.Or(h.Upstream, "-"),
 			h.Ahead, h.Behind, strings.Join(h.Remarks(), "; "))
 	}
 	tw.Flush()
-	copies := plural(len(hs), "copy", "copies")
+	copies := human.Plural(len(hs), "copy", "copies")
 	flagged := workspace.Flagged(hs)
 	switch {
 	case flagged > 0:
-		fmt.Printf("\n%s: %d of %d copies need attention\n", c.Name, flagged, len(hs))
+		fmt.Fprintf(rt.Out, "\n%s: %d of %d copies need attention\n", c.Name, flagged, len(hs))
 	case workspace.OK(hs):
-		fmt.Printf("\n%s: %d %s, all up to date\n", c.Name, len(hs), copies)
+		fmt.Fprintf(rt.Out, "\n%s: %d %s, all up to date\n", c.Name, len(hs), copies)
 	default:
 		// Work in a copy puts it on its own branch, or behind: nothing to act on.
-		fmt.Printf("\n%s: %d %s, none needs attention\n", c.Name, len(hs), copies)
+		fmt.Fprintf(rt.Out, "\n%s: %d %s, none needs attention\n", c.Name, len(hs), copies)
 	}
 	return nil
 }
@@ -90,43 +93,44 @@ func (c *WSStatusCmd) Run(ctx *Context) error {
 // ahead, stuck or done.
 type WSOverviewCmd struct{}
 
-func (c *WSOverviewCmd) Run(ctx *Context) error {
-	st, err := ctx.LoadState()
-	if err != nil {
-		return err
+func (c *WSOverviewCmd) Run(ctx context.Context, rt *Runtime) error {
+	// The workspaces there are show without a config that loads.
+	s, _ := open(ctx, rt)
+	if s.st == nil {
+		return s.stErr
 	}
-	if len(st.Workspaces) == 0 && !ctx.JSON {
-		fmt.Println("No workspaces created. See 'gitstead ws create --help'.")
+	cfg, st := s.cfg, s.st
+	if len(st.Workspaces) == 0 && !rt.JSON {
+		fmt.Fprintln(rt.Out, "No workspaces created. See 'gitstead ws create --help'.")
 		return nil
 	}
-	cfg, _ := ctx.LoadConfig()
 	type row struct {
 		spec *workspace.Spec
 		h    workspace.CopyHealth
-		runs map[string]agentRun
+		runs map[string]workspace.AgentRun
 	}
 	var rows []row
 	for _, n := range slices.Sorted(maps.Keys(st.Workspaces)) {
 		spec := workspace.FromState(cfg, st, st.Workspaces[n])
-		runs := agentRuns(st, n)
-		probeStatuses(ctx.GoCtx(), cfg, st, n, runs)
-		for _, h := range workspace.Health(ctx.GoCtx(), spec, spec.Targets()) {
+		runs := workspace.AgentRuns(st, n)
+		probeStatuses(ctx, cfg, st, n, runs)
+		for _, h := range workspace.Health(ctx, spec, spec.Targets()) {
 			rows = append(rows, row{spec, h, runs})
 		}
 	}
-	if ctx.JSON {
+	if rt.JSON {
 		views := make([]copyStatusJSON, 0, len(rows))
 		for _, r := range rows {
 			v := healthView(r.spec, r.h)
-			v.addRun(r.runs)
+			v.addRun(r.runs, nil)
 			v.addRequest(st)
 			views = append(views, v)
 		}
-		err = ctx.Emit(views)
+		err := rt.Emit(views)
 		return err
 	}
 
-	tw := tabwriter.NewWriter(os.Stdout, 0, 0, 2, ' ', 0)
+	tw := tabwriter.NewWriter(rt.Out, 0, 0, 2, ' ', 0)
 	fmt.Fprintln(tw, "COPY\tAGENT\tBRANCH\tSTATE\tAHEAD/BEHIND\tNOTES")
 	counts := map[string]int{}
 	for _, r := range rows {
@@ -137,7 +141,7 @@ func (c *WSOverviewCmd) Run(ctx *Context) error {
 		if cs != nil && cs.PR != "" {
 			notes = append(notes, state.RequestText(cs.PR, cs.Request))
 		}
-		fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%d/%d\t%s\n", r.h.Label(r.spec), dashIfEmpty(r.runs[r.h.Agent].state), dashIfEmpty(r.h.Branch), s, r.h.Ahead, r.h.Behind, strings.Join(notes, "; "))
+		fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%d/%d\t%s\n", r.h.Label(r.spec), cmp.Or(r.runs[r.h.Agent].State, "-"), cmp.Or(r.h.Branch, "-"), s, r.h.Ahead, r.h.Behind, strings.Join(notes, "; "))
 	}
 	tw.Flush()
 	var parts []string
@@ -146,7 +150,7 @@ func (c *WSOverviewCmd) Run(ctx *Context) error {
 			parts = append(parts, fmt.Sprintf("%d %s", counts[s], s))
 		}
 	}
-	fmt.Printf("\n%d copies across %d workspaces: %s\n", len(rows), len(st.Workspaces), strings.Join(parts, ", "))
+	fmt.Fprintf(rt.Out, "\n%d copies across %d workspaces: %s\n", len(rows), len(st.Workspaces), strings.Join(parts, ", "))
 	return nil
 }
 
@@ -156,38 +160,38 @@ type WSCheckCmd struct {
 	Agent string `help:"Only check this agent's copies."`
 }
 
-func (c *WSCheckCmd) Run(ctx *Context) error {
-	spec, _, err := operationalSpec(ctx, c.Name)
+func (c *WSCheckCmd) Run(ctx context.Context, rt *Runtime) error {
+	spec, _, err := operationalSpec(ctx, rt, c.Name)
 	if err != nil {
 		return err
 	}
-	targets, err := agentTargets(spec, c.Agent)
+	targets, err := spec.AgentTargets(c.Agent)
 	if err != nil {
 		return err
 	}
-	hs := workspace.Health(ctx.GoCtx(), spec, targets)
+	hs := workspace.Health(ctx, spec, targets)
 	remarked := workspace.Remarked(hs)
 	failed := problems(remarked, "%s: %d of %d copies are not set up and up to date", c.Name, remarked, len(hs))
-	if ctx.JSON {
+	if rt.JSON {
 		views := healthViews(spec, hs)
-		err = ctx.finish(views, failed)
+		err = rt.finish(views, failed)
 		return err
 	}
 	for _, h := range hs {
 		remarks := h.Remarks()
 		if len(remarks) == 0 {
-			if !ctx.Quiet {
-				fmt.Printf("  ok    %s (%s)\n", shortLabel(spec, h.Located), dashIfEmpty(h.Branch))
+			if !rt.Quiet {
+				fmt.Fprintf(rt.Out, "  ok    %s (%s)\n", shortLabel(spec, h.Located, rt.home()), cmp.Or(h.Branch, "-"))
 			}
 			continue
 		}
-		fmt.Printf("  FLAG  %s: %s\n", shortLabel(spec, h.Located), strings.Join(remarks, "; "))
+		fmt.Fprintf(rt.Out, "  FLAG  %s: %s\n", shortLabel(spec, h.Located, rt.home()), strings.Join(remarks, "; "))
 	}
 	if failed != nil {
 		return failed
 	}
-	if !ctx.Quiet {
-		fmt.Printf("%s: all %d copies up to date\n", c.Name, len(hs))
+	if !rt.Quiet {
+		fmt.Fprintf(rt.Out, "%s: all %d copies up to date\n", c.Name, len(hs))
 	}
 	return nil
 }
@@ -198,17 +202,17 @@ type WSFetchCmd struct {
 	Name string `arg:"" help:"Workspace name." predictor:"workspace"`
 }
 
-func (c *WSFetchCmd) Run(ctx *Context) error {
-	cfg, err := ctx.LoadConfig()
+func (c *WSFetchCmd) Run(ctx context.Context, rt *Runtime) error {
+	cfg, err := rt.LoadConfig(ctx)
 	if err != nil {
 		return err
 	}
-	spec, st, err := operationalSpec(ctx, c.Name)
+	spec, st, err := operationalSpec(ctx, rt, c.Name)
 	if err != nil {
 		return err
 	}
-	results := fetchCopies(ctx.GoCtx(), cfg, st, spec, spec.Targets(), gitops.Fetch)
-	err = reportOps(ctx, spec, "fetched", results)
+	results := fetchCopies(ctx, cfg, st, spec, spec.Targets(), gitops.Fetch)
+	err = reportOps(rt, spec, "fetched", results)
 	return err
 }
 
@@ -318,20 +322,20 @@ type WSCommitCmd struct {
 	Agent   string `help:"Only commit this agent's copies."`
 }
 
-func (c *WSCommitCmd) Run(ctx *Context) error {
-	cfg, err := ctx.LoadConfig()
+func (c *WSCommitCmd) Run(ctx context.Context, rt *Runtime) error {
+	cfg, err := rt.LoadConfig(ctx)
 	if err != nil {
 		return err
 	}
-	spec, _, err := operationalSpec(ctx, c.Name)
+	spec, _, err := operationalSpec(ctx, rt, c.Name)
 	if err != nil {
 		return err
 	}
-	targets, err := agentTargets(spec, c.Agent)
+	targets, err := spec.AgentTargets(c.Agent)
 	if err != nil {
 		return err
 	}
-	results := workspace.ForEach(ctx.GoCtx(), targets, cfg.Concurrency, func(ctx context.Context, t workspace.Located) (string, bool, error) {
+	results := workspace.ForEach(ctx, targets, cfg.Concurrency, func(ctx context.Context, t workspace.Located) (string, bool, error) {
 		committed, err := gitops.Commit(ctx, t.Path, c.Message, c.AddAll)
 		if err != nil {
 			return "", false, err
@@ -341,7 +345,7 @@ func (c *WSCommitCmd) Run(ctx *Context) error {
 		}
 		return "committed", false, nil
 	})
-	err = reportOps(ctx, spec, "committed", results)
+	err = reportOps(rt, spec, "committed", results)
 	return err
 }
 
@@ -352,20 +356,19 @@ type WSPullCmd struct {
 	BackupFirst bool   `help:"Back up copies with uncommitted work before pulling." default:"true" name:"backup-first"`
 }
 
-func (c *WSPullCmd) Run(ctx *Context) error {
-	cfg, err := ctx.LoadConfig()
+func (c *WSPullCmd) Run(ctx context.Context, rt *Runtime) error {
+	cfg, err := rt.LoadConfig(ctx)
 	if err != nil {
 		return err
 	}
-	spec, st, err := operationalSpec(ctx, c.Name)
+	spec, st, err := operationalSpec(ctx, rt, c.Name)
 	if err != nil {
 		return err
 	}
-	gctx := ctx.GoCtx()
 	targets := spec.Targets()
 	var unsaved map[string]error
 	if c.BackupFirst {
-		unsaved = backupDirtyCopies(ctx, cfg, spec, targets)
+		unsaved = backupDirtyCopies(ctx, rt, cfg, spec, targets)
 	}
 
 	// git pull fetches a branch's upstream itself. A branch without one is
@@ -378,20 +381,20 @@ func (c *WSPullCmd) Run(ctx *Context) error {
 		if !gitops.HasGitDir(t.Path) || unsaved[t.Path] != nil {
 			continue
 		}
-		b := spec.Baseline(gctx, t)
+		b := spec.Baseline(ctx, t)
 		baselines[t.Path] = b
 		if b.Upstream == "" && b.Ref != "" {
 			fromBase = append(fromBase, t)
 		}
 	}
 	unfetched := map[string]error{}
-	for _, r := range fetchCopies(gctx, cfg, st, spec, fromBase, gitops.Fetch) {
+	for _, r := range fetchCopies(ctx, cfg, st, spec, fromBase, gitops.Fetch) {
 		if r.Err != nil {
 			unfetched[r.Path] = r.Err
 		}
 	}
 
-	results := workspace.ForEachByRepo(gctx, targets, cfg.Concurrency, func(ctx context.Context, t workspace.Located) (string, bool, error) {
+	results := workspace.ForEachByRepo(ctx, targets, cfg.Concurrency, func(ctx context.Context, t workspace.Located) (string, bool, error) {
 		b, present := baselines[t.Path]
 		switch {
 		case unsaved[t.Path] != nil:
@@ -405,33 +408,33 @@ func (c *WSPullCmd) Run(ctx *Context) error {
 			return "", false, err
 		case b.Upstream != "":
 			out, err := gitops.Pull(ctx, t.Path, t.SSHKey, !c.Rebase, c.Rebase)
-			last := lastLine(out)
+			last := human.LastLine(out)
 			return last, false, err
 		}
 		out, skipped, err := workspace.UpdateToBase(ctx, t.Path, b.Ref, c.Rebase)
 		return out, skipped, err
 	})
-	err = reportOps(ctx, spec, "pulled", results)
+	err = reportOps(rt, spec, "pulled", results)
 	return err
 }
 
 // backupDirtyCopies backs up every copy with uncommitted work before an
 // operation that changes it, so a bad pull never loses it. It returns the
 // copies, by path, whose backup failed, which the operation must leave alone.
-func backupDirtyCopies(ctx *Context, cfg *config.Config, spec *workspace.Spec, targets []workspace.Located) map[string]error {
+func backupDirtyCopies(ctx context.Context, rt *Runtime, cfg *config.Config, spec *workspace.Spec, targets []workspace.Located) map[string]error {
 	failed := map[string]error{}
 	for _, t := range targets {
 		if !gitops.HasGitDir(t.Path) {
 			continue
 		}
-		backup := backupConfigFor(cfg.ResolveForRepo(t.Repo))
-		br, err := gitops.Backup(ctx.GoCtx(), t.Path, backup)
+		backup := backupConfigFor(cfg.ResolveForRepo(t.Repo), rt.Logger(ctx))
+		br, err := gitops.Backup(ctx, t.Path, backup)
 		if err != nil {
 			failed[t.Path] = err
 			continue
 		}
-		if br.Dirty() && !ctx.Quiet {
-			fmt.Printf("  safety backup: %s (%s)\n", shortLabel(spec, t), describeBackup(br))
+		if br.Dirty() && !rt.Quiet {
+			fmt.Fprintf(rt.Out, "  safety backup: %s (%s)\n", shortLabel(spec, t, rt.home()), describeBackup(br))
 		}
 	}
 	return failed
@@ -443,21 +446,21 @@ type WSPushCmd struct {
 	SetUpstream bool   `name:"set-upstream" help:"Publish each branch as origin/<branch>."`
 }
 
-func (c *WSPushCmd) Run(ctx *Context) error {
-	cfg, err := ctx.LoadConfig()
+func (c *WSPushCmd) Run(ctx context.Context, rt *Runtime) error {
+	cfg, err := rt.LoadConfig(ctx)
 	if err != nil {
 		return err
 	}
-	spec, _, err := operationalSpec(ctx, c.Name)
+	spec, _, err := operationalSpec(ctx, rt, c.Name)
 	if err != nil {
 		return err
 	}
-	results := workspace.ForEach(ctx.GoCtx(), spec.Targets(), cfg.Concurrency, func(ctx context.Context, t workspace.Located) (string, bool, error) {
+	results := workspace.ForEach(ctx, spec.Targets(), cfg.Concurrency, func(ctx context.Context, t workspace.Located) (string, bool, error) {
 		out, err := gitops.Push(ctx, t.Path, t.SSHKey, c.SetUpstream)
-		last := lastLine(out)
+		last := human.LastLine(out)
 		return last, false, err
 	})
-	err = reportOps(ctx, spec, "pushed", results)
+	err = reportOps(rt, spec, "pushed", results)
 	return err
 }
 
@@ -468,20 +471,20 @@ type WSExecCmd struct {
 	Command []string `arg:"" help:"Command to run in each copy (after --)."`
 }
 
-func (c *WSExecCmd) Run(ctx *Context) error {
+func (c *WSExecCmd) Run(ctx context.Context, rt *Runtime) error {
 	if len(c.Command) == 0 {
 		err := errors.New("no command given (usage: gitstead ws exec <name> -- <command>)")
 		return err
 	}
-	cfg, err := ctx.LoadConfig()
+	cfg, err := rt.LoadConfig(ctx)
 	if err != nil {
 		return err
 	}
-	spec, st, err := operationalSpec(ctx, c.Name)
+	spec, st, err := operationalSpec(ctx, rt, c.Name)
 	if err != nil {
 		return err
 	}
-	targets, err := agentTargets(spec, c.Agent)
+	targets, err := spec.AgentTargets(c.Agent)
 	if err != nil {
 		return err
 	}
@@ -493,12 +496,12 @@ func (c *WSExecCmd) Run(ctx *Context) error {
 		if made {
 			continue
 		}
-		envs[t.Agent], err = agentEnv(ctx.GoCtx(), cfg, st, spec.Name, t.Agent)
+		envs[t.Agent], err = agentEnv(ctx, cfg, st, spec.Name, t.Agent)
 		if err != nil {
 			return err
 		}
 	}
-	results := workspace.ForEach(ctx.GoCtx(), targets, cfg.Concurrency, func(ctx context.Context, t workspace.Located) (string, bool, error) {
+	results := workspace.ForEach(ctx, targets, cfg.Concurrency, func(ctx context.Context, t workspace.Located) (string, bool, error) {
 		cmd := exec.CommandContext(ctx, c.Command[0], c.Command[1:]...)
 		cmd.Dir = t.Path
 		cmd.Env = append(config.Environ(), envs[t.Agent]...)
@@ -508,16 +511,16 @@ func (c *WSExecCmd) Run(ctx *Context) error {
 	})
 	failed := 0
 	for _, r := range results {
-		fmt.Printf("=== %s ===\n", shortLabel(spec, r.Located))
+		fmt.Fprintf(rt.Out, "=== %s ===\n", shortLabel(spec, r.Located, rt.home()))
 		if r.Output != "" {
-			fmt.Println(r.Output)
+			fmt.Fprintln(rt.Out, r.Output)
 		}
 		if r.Err != nil {
 			failed++
-			fmt.Printf("(error: %v)\n", r.Err)
+			fmt.Fprintf(rt.Out, "(error: %v)\n", r.Err)
 		}
 	}
-	err = ctx.finish(opsJSON(results), outcome(failed, len(results), "copies failed"))
+	err = rt.finish(opsJSON(results), outcome(failed, len(results), "copies failed"))
 	return err
 }
 
@@ -528,12 +531,12 @@ type WSBackupCmd struct {
 	Offsite bool   `help:"Also push each copy's WIP and unpushed commits offsite (remote_sync), even when remote_sync.enabled is off."`
 }
 
-func (c *WSBackupCmd) Run(ctx *Context) error {
-	cfg, err := ctx.LoadConfig()
+func (c *WSBackupCmd) Run(ctx context.Context, rt *Runtime) error {
+	cfg, err := rt.LoadConfig(ctx)
 	if err != nil {
 		return err
 	}
-	st, err := ctx.LoadState()
+	st, err := rt.LoadState()
 	if err != nil {
 		return err
 	}
@@ -544,7 +547,7 @@ func (c *WSBackupCmd) Run(ctx *Context) error {
 	}
 	machine := ""
 	if c.Offsite {
-		machine, err = ensureMachine(ctx.GoCtx(), cfg, st)
+		machine, err = ensureMachine(ctx, cfg, st)
 		if err != nil {
 			return err
 		}
@@ -559,7 +562,7 @@ func (c *WSBackupCmd) Run(ctx *Context) error {
 			if !gitops.HasGitDir(cs.Path) {
 				continue
 			}
-			job := copyJobFor(cfg, st, ws, r.Agent, cs, true)
+			job := copyJobFor(cfg, st, ws, r.Agent, cs, true, rt.Logger(ctx))
 			if c.Offsite {
 				job.offsite = copyOffsite(cfg, st, machine, c.Name, cs, job.sshKey)
 			}
@@ -568,8 +571,8 @@ func (c *WSBackupCmd) Run(ctx *Context) error {
 			}
 		}
 	}
-	outcomes := runCopies(ctx.GoCtx(), ctx.Logger(), jobs, cfg.Concurrency)
-	err = st.Update(ctx.GoCtx(), cfg.LockTimeout, func(st *state.State) error {
+	outcomes := runCopies(ctx, rt.Logger(ctx), jobs, cfg.Concurrency)
+	err = st.Update(ctx, cfg.LockTimeout, func(st *state.State) error {
 		recordCopies(st, outcomes)
 		return nil
 	})
@@ -583,25 +586,25 @@ func (c *WSBackupCmd) Run(ctx *Context) error {
 		errs := o.failed()
 		if len(errs) > 0 {
 			failed++
-			fmt.Fprintf(os.Stderr, "  %s: %v\n", o.job.label, errors.Join(errs...))
+			fmt.Fprintf(rt.Err, "  %s: %v\n", o.job.label, errors.Join(errs...))
 		}
 		br := o.backup
 		if br != nil {
 			if br.Outcome == gitops.BackupSaved {
 				saved++
 			}
-			if br.Dirty() && (!ctx.Quiet || len(br.Skipped) > 0) {
-				fmt.Printf("  %s: %s\n", o.job.label, describeBackup(br))
+			if br.Dirty() && (!rt.Quiet || len(br.Skipped) > 0) {
+				fmt.Fprintf(rt.Out, "  %s: %s\n", o.job.label, describeBackup(br))
 			}
 		}
-		if !o.offsitePlan.Empty() && !ctx.Quiet {
-			fmt.Printf("  %s: %s\n", o.job.label, describeOffsite(o.offsitePlan, false))
+		if !o.offsitePlan.Empty() && !rt.Quiet {
+			fmt.Fprintf(rt.Out, "  %s: %s\n", o.job.label, describeOffsite(o.offsitePlan, false))
 		}
 	}
-	if !ctx.Quiet {
-		fmt.Printf("Saved %d new backup(s) for %q\n", saved, c.Name)
+	if !rt.Quiet {
+		fmt.Fprintf(rt.Out, "Saved %d new backup(s) for %q\n", saved, c.Name)
 	}
-	err = ctx.finish(copiesJSON(outcomes), outcome(failed, len(jobs), "copies of %q failed to back up", c.Name))
+	err = rt.finish(copiesJSON(outcomes), outcome(failed, len(jobs), "copies of %q failed to back up", c.Name))
 	return err
 }
 
@@ -614,16 +617,16 @@ type WSRestoreCmd struct {
 	Force bool   `help:"With --apply, apply onto a dirty working tree."`
 }
 
-func (c *WSRestoreCmd) Run(ctx *Context) error {
-	cfg, err := ctx.LoadConfig()
+func (c *WSRestoreCmd) Run(ctx context.Context, rt *Runtime) error {
+	cfg, err := rt.LoadConfig(ctx)
 	if err != nil {
 		return err
 	}
-	spec, _, err := operationalSpec(ctx, c.Name)
+	spec, _, err := operationalSpec(ctx, rt, c.Name)
 	if err != nil {
 		return err
 	}
-	targets, err := agentTargets(spec, c.Agent)
+	targets, err := spec.AgentTargets(c.Agent)
 	if err != nil {
 		return err
 	}
@@ -637,101 +640,83 @@ func (c *WSRestoreCmd) Run(ctx *Context) error {
 	for _, t := range targets {
 		label := t.Label(spec)
 		if !gitops.HasGitDir(t.Path) {
-			fmt.Printf("  %s: not present (run 'gitstead ws ensure %s' to make it again, then restore)\n", label, c.Name)
+			fmt.Fprintf(rt.Out, "  %s: not present (run 'gitstead ws ensure %s' to make it again, then restore)\n", label, c.Name)
 			continue
 		}
 		patchDir := cfg.ResolveForRepo(t.Repo).Backup.PatchDir
-		b, err := gitops.FindBackup(ctx.GoCtx(), t.Path, patchDir, "latest")
+		b, err := gitops.FindBackup(ctx, t.Path, patchDir, "latest")
 		if errors.Is(err, gitops.ErrNoBackup) {
-			fmt.Printf("  %s: no local backup found\n", label)
+			fmt.Fprintf(rt.Out, "  %s: no local backup found\n", label)
 			continue
 		}
 		attempted++
 		if err != nil {
 			failed++
-			fmt.Fprintf(os.Stderr, "  %s: %v\n", label, err)
+			fmt.Fprintf(rt.Err, "  %s: %v\n", label, err)
 			continue
 		}
 		found++
-		doc, err := restoreBackup(ctx, t.Path, label, b, c.Into, c.Apply, c.Force)
+		doc, err := restoreBackup(ctx, rt.Out, t.Path, label, b, c.Into, c.Apply, c.Force)
 		docs = append(docs, doc)
 		if err != nil {
 			failed++
-			fmt.Fprintf(os.Stderr, "  %s: %v\n", label, err)
+			fmt.Fprintf(rt.Err, "  %s: %v\n", label, err)
 		}
 	}
 	if found == 0 {
-		fmt.Println("No local backups found. `gitstead remote-sync --list` shows what went offsite, and how to restore it.")
+		fmt.Fprintln(rt.Out, "No local backups found. `gitstead remote-sync --list` shows what went offsite, and how to restore it.")
 	}
-	err = ctx.finish(docs, outcome(failed, attempted, "copies could not be restored"))
+	err = rt.finish(docs, outcome(failed, attempted, "copies could not be restored"))
 	return err
 }
 
 // --- shared helpers ---
 
-// agentTargets returns the workspace's targets, only the agent's when agent
-// is set.
-func agentTargets(spec *workspace.Spec, agent string) ([]workspace.Located, error) {
-	targets := spec.Targets()
-	if agent == "" {
-		return targets, nil
-	}
-	if spec.Shared() {
-		err := fmt.Errorf("workspace %q is shared: its agents have no copies of their own", spec.Name)
-		return nil, err
-	}
-	targets = workspace.OfAgent(targets, agent)
-	if len(targets) == 0 {
-		err := fmt.Errorf("no agent %q in workspace %q", agent, spec.Name)
-		return nil, err
-	}
-	return targets, nil
-}
-
 // shortLabel names a copy within its workspace: agent[/folder], or the
 // shared folder.
-func shortLabel(spec *workspace.Spec, l workspace.Located) string {
+func shortLabel(spec *workspace.Spec, l workspace.Located, home string) string {
 	if l.Agent == "" {
-		path := tildify(l.Path)
+		path := human.Tildify(l.Path, home)
 		return path
 	}
 	label := strings.TrimPrefix(l.Label(spec), spec.Name+"/")
 	return label
 }
 
-func reportOps(ctx *Context, spec *workspace.Spec, verb string, results []workspace.OpResult) error {
-	quiet := ctx.Quiet
+func reportOps(rt *Runtime, spec *workspace.Spec, verb string, results []workspace.OpResult) error {
+	quiet := rt.Quiet
 	ok, skipped, failed := 0, 0, 0
 	for _, r := range results {
-		label := shortLabel(spec, r.Located)
+		label := shortLabel(spec, r.Located, rt.home())
 		switch {
 		case r.Err != nil:
 			failed++
-			fmt.Printf("  %s: ERROR %v\n", label, r.Err)
+			fmt.Fprintf(rt.Out, "  %s: ERROR %v\n", label, r.Err)
 		case r.Skipped:
 			skipped++
 			if !quiet {
-				fmt.Printf("  %s: %s\n", label, orDefault(r.Output, "skipped"))
+				fmt.Fprintf(rt.Out, "  %s: %s\n", label, cmp.Or(r.Output, "skipped"))
 			}
 		default:
 			ok++
 			if !quiet {
-				fmt.Printf("  %s: %s\n", label, orDefault(r.Output, verb))
+				fmt.Fprintf(rt.Out, "  %s: %s\n", label, cmp.Or(r.Output, verb))
 			}
 		}
 	}
 	if !quiet {
-		fmt.Printf("%s: %d %s, %d skipped, %d failed\n", spec.Name, ok, verb, skipped, failed)
+		fmt.Fprintf(rt.Out, "%s: %d %s, %d skipped, %d failed\n", spec.Name, ok, verb, skipped, failed)
 	}
-	err := ctx.finish(opsJSON(results), outcome(failed, len(results), "copies failed"))
+	err := rt.finish(opsJSON(results), outcome(failed, len(results), "copies failed"))
 	return err
 }
 
-// statusViews is a workspace's copies' health with their agents' runs.
-func statusViews(spec *workspace.Spec, st *state.State, hs []workspace.CopyHealth, runs map[string]agentRun) []copyStatusJSON {
+// statusViews is a workspace's copies' health with their agents' runs and
+// what inspectIdle found, nil when it wasn't asked.
+func statusViews(spec *workspace.Spec, st *state.State, hs []workspace.CopyHealth, runs map[string]workspace.AgentRun, idle map[string]idleView) []copyStatusJSON {
 	views := healthViews(spec, hs)
 	for i := range views {
-		views[i].addRun(runs)
+		views[i].addRun(runs, idle)
 		views[i].addRequest(st)
 	}
 	return views
@@ -745,8 +730,8 @@ type copyStatusJSON struct {
 	// AgentState is the agent's lifecycle state: ready, running, claimed,
 	// stopping, stopped, missing or retiring; Runs its latest run of each
 	// profile, the latest last.
-	AgentState string    `json:"agent_state,omitempty"`
-	Runs       []runView `json:"runs,omitempty"`
+	AgentState string              `json:"agent_state,omitempty"`
+	Runs       []workspace.RunView `json:"runs,omitempty"`
 	// ClaimedFor is, for a replica claimed for a subagent, the agent that
 	// claimed it, and ClaimLabel what for.
 	ClaimedFor string `json:"claimed_for,omitempty"`
@@ -777,51 +762,18 @@ type copyStatusJSON struct {
 	Request *state.RequestStatus `json:"request,omitempty"`
 }
 
-// agentRun is an agent's lifecycle state and its runs.
-type agentRun struct {
-	state string
-	// runs are its latest run of each profile, the latest last.
-	runs []runView
-	// claim is the subagent's claim holding the replica, when one does.
-	claim *agents.Holder
-	// idle says what the replica holds while no run or claim is in it,
-	// when inspectIdle has asked.
-	idle *idleView
-}
-
-// runView is an agent's latest run of a profile, whether it is running,
-// and what the profile's status probe says while it runs.
-type runView struct {
-	state.RunState
-	Running bool `json:"running"`
-	// Gone reports a run whose own process has exited while what it
-	// started still holds the replica (agents.Holder.RunGone).
-	Gone   bool   `json:"run_gone,omitempty"`
-	Status string `json:"agent_status,omitempty"`
-}
-
-// shown are the runs ws status lists: each running one, else the latest.
-func (ar agentRun) shown() []runView {
-	running := slices.DeleteFunc(slices.Clone(ar.runs), func(v runView) bool { return !v.Running })
-	if len(running) > 0 || len(ar.runs) == 0 {
-		return running
-	}
-	latest := ar.runs[len(ar.runs)-1:]
-	return latest
-}
-
 // probeStatuses runs, for each running run of workspace name's agents whose
 // profile has a status probe, the probe in its replica, each within
 // sync.inspect_timeout, and keeps what it says in runs.
-func probeStatuses(ctx context.Context, cfg *config.Config, st *state.State, name string, runs map[string]agentRun) {
+func probeStatuses(ctx context.Context, cfg *config.Config, st *state.State, name string, runs map[string]workspace.AgentRun) {
 	ws := st.Workspaces[name]
 	if ws == nil || cfg == nil {
 		return
 	}
 	for _, r := range ws.Replicas {
 		ar := runs[r.Agent]
-		for i := range ar.runs {
-			v := &ar.runs[i]
+		for i := range ar.Runs {
+			v := &ar.Runs[i]
 			profile := cfg.FindAgent(v.Profile)
 			if !v.Running || profile == nil || profile.Status == "" {
 				continue
@@ -838,48 +790,18 @@ func probeStatuses(ctx context.Context, cfg *config.Config, st *state.State, nam
 	}
 }
 
-// agentRuns returns the state of each agent of a recorded workspace.
-func agentRuns(st *state.State, name string) map[string]agentRun {
-	out := map[string]agentRun{}
-	ws := st.Workspaces[name]
-	if ws == nil {
-		return out
-	}
-	for i := range ws.Replicas {
-		r := &ws.Replicas[i]
-		ar := agentRun{state: workspace.AgentState(st.Dir(), name, r)}
-		if ar.state == workspace.AgentClaimed {
-			h, held := agents.Read(agents.LeasePath(st.Dir(), name, r.Agent))
-			if held && h.Claim() {
-				ar.claim = &h
-			}
-		}
-		running := workspace.RunningRuns(st.Dir(), name, r)
-		for _, run := range r.Runs {
-			v := runView{RunState: run}
-			at := slices.IndexFunc(running, func(rr workspace.Running) bool {
-				same := rr.Run != nil && rr.Run.PID == run.PID && rr.Run.Started.Equal(run.Started)
-				return same
-			})
-			if at >= 0 {
-				v.Running = true
-				v.Gone = running[at].Holder.RunGone()
-			}
-			ar.runs = append(ar.runs, v)
-		}
-		out[r.Agent] = ar
-	}
-	return out
-}
-
-func (v *copyStatusJSON) addRun(runs map[string]agentRun) {
+func (v *copyStatusJSON) addRun(runs map[string]workspace.AgentRun, idle map[string]idleView) {
 	ar, ok := runs[v.Agent]
 	if !ok {
 		return
 	}
-	v.AgentState, v.Runs, v.Replica = ar.state, ar.runs, ar.idle
-	if ar.claim != nil {
-		v.ClaimedFor, v.ClaimLabel = ar.claim.Parent.Agent, ar.claim.Label
+	v.AgentState, v.Runs = ar.State, ar.Runs
+	if ar.Claim != nil {
+		v.ClaimedFor, v.ClaimLabel = ar.Claim.Parent.Agent, ar.Claim.Label
+	}
+	replica, inspected := idle[v.Agent]
+	if inspected {
+		v.Replica = &replica
 	}
 }
 
@@ -890,20 +812,8 @@ func (v *copyStatusJSON) addRequest(st *state.State) {
 	}
 }
 
-// runState is the state ws status shows for run v of an agent in state:
-// a stop asked of one run of several shows on that run's row.
-func runState(agentState string, v runView) string {
-	if v.Running && v.StopRequested.After(v.Started) {
-		return workspace.AgentStopping
-	}
-	if v.Running && agentState == workspace.AgentStopping {
-		return workspace.AgentRunning
-	}
-	return agentState
-}
-
 // runText is what ws status says of run v.
-func runText(v runView) string {
+func runText(v workspace.RunView) string {
 	if v.Gone {
 		text := fmt.Sprintf("its run (pid %d) is gone, and what it started still holds the replica; 'gitstead ws stop' names it", v.PID)
 		return text
@@ -927,29 +837,31 @@ func runText(v runView) string {
 	return text
 }
 
-// printAgents lists a workspace's agents and their runs. With inspected,
-// what inspectIdle found is listed too: of each agent no run or claim is
+// printAgents lists a workspace's agents and their runs. What inspectIdle
+// found is listed too, unless idle is nil: of each agent no run or claim is
 // in, what its replica holds at now.
-func printAgents(st *state.State, name string, runs map[string]agentRun, inspected bool, now time.Time) {
+func printAgents(out io.Writer, st *state.State, name string, runs map[string]workspace.AgentRun, idle map[string]idleView, now time.Time) {
 	ws := st.Workspaces[name]
 	if ws == nil || len(ws.Replicas) == 0 {
 		return
 	}
-	tw := tabwriter.NewWriter(os.Stdout, 0, 0, 2, ' ', 0)
+	tw := tabwriter.NewWriter(out, 0, 0, 2, ' ', 0)
+	inspected := idle != nil
 	header := []string{"AGENT", "STATE", "PROFILE", "LAST RUN"}
 	if inspected {
 		header = append(header, "REPLICA")
 	}
 	fmt.Fprintln(tw, strings.Join(header, "\t"))
-	idle := 0
+	unused := 0
 	for _, r := range ws.Replicas {
 		ar := runs[r.Agent]
-		if !inUse(ar.state) {
-			idle++
+		if !workspace.InUse(ar.State) {
+			unused++
 		}
 		replica := "in use"
-		if ar.idle != nil {
-			replica = ar.idle.text(now)
+		view, free := idle[r.Agent]
+		if free {
+			replica = view.text(now)
 		}
 		row := func(agentState, profile, last string) {
 			cells := []string{r.Agent, agentState, profile, last}
@@ -958,29 +870,29 @@ func printAgents(st *state.State, name string, runs map[string]agentRun, inspect
 			}
 			fmt.Fprintln(tw, strings.Join(cells, "\t"))
 		}
-		h := ar.claim
+		h := ar.Claim
 		if h != nil {
 			last := fmt.Sprintf("for a subagent of %s since %s", h.Parent.Agent, h.Started.Local().Format(time.DateTime))
 			if h.Label != "" {
 				last += " (" + h.Label + ")"
 			}
-			row(ar.state, "-", last)
+			row(ar.State, "-", last)
 			continue
 		}
-		shown := ar.shown()
+		shown := ar.Shown()
 		if len(shown) == 0 {
-			row(ar.state, "-", "-")
+			row(ar.State, "-", "-")
 			continue
 		}
 		// A row per running run: profiles sharing the replica each have one.
 		for _, v := range shown {
-			row(runState(ar.state, v), dashIfEmpty(v.Profile), runText(v))
+			row(ar.StateOf(v), cmp.Or(v.Profile, "-"), runText(v))
 		}
 	}
 	tw.Flush()
-	if idle > 0 && !inspected {
-		fmt.Printf("%d of %d %s idle; 'gitstead ws status %s --idle' says which replicas are free and when a claim may reclaim the others\n",
-			idle, len(ws.Replicas), plural(idle, "agent is", "agents are"), name)
+	if unused > 0 && !inspected {
+		fmt.Fprintf(out, "%d of %d %s idle; 'gitstead ws status %s --idle' says which replicas are free and when a claim may reclaim the others\n",
+			unused, len(ws.Replicas), human.Plural(unused, "agent is", "agents are"), name)
 	}
 	for _, r := range ws.Replicas {
 		for _, c := range r.Copies {
@@ -989,7 +901,7 @@ func printAgents(st *state.State, name string, runs map[string]agentRun, inspect
 				if c.Request != nil {
 					line += ", read " + c.Request.Read.Local().Format(time.DateTime)
 				}
-				fmt.Println(line)
+				fmt.Fprintln(out, line)
 			}
 		}
 	}
@@ -1007,16 +919,19 @@ func printAgents(st *state.State, name string, runs map[string]agentRun, inspect
 		line := fmt.Sprintf("retired %s/%s %s", t.Workspace, t.Agent, t.Retired.Local().Format(time.DateTime))
 		if t.Archive != "" {
 			line += ", archive " + t.Archive
-			if !slices.ContainsFunc(st.Archives, func(a state.ArchiveEntry) bool { return a.ID == t.Archive }) {
+			if !slices.ContainsFunc(st.Archives, func(a state.ArchiveEntry) bool {
+				matched := a.ID == t.Archive
+				return matched
+			}) {
 				line += " (deleted)"
 			}
 		}
 		if t.PR != "" {
 			line += ", " + t.PR
 		}
-		fmt.Println(line)
+		fmt.Fprintln(out, line)
 	}
-	fmt.Println()
+	fmt.Fprintln(out)
 }
 
 func healthViews(spec *workspace.Spec, hs []workspace.CopyHealth) []copyStatusJSON {
@@ -1036,33 +951,9 @@ func healthView(spec *workspace.Spec, h workspace.CopyHealth) copyStatusJSON {
 	return view
 }
 
-func printIndentedJSON(v any) error {
-	enc := json.NewEncoder(os.Stdout)
+func printIndentedJSON(out io.Writer, v any) error {
+	enc := json.NewEncoder(out)
 	enc.SetIndent("", "  ")
 	err := enc.Encode(v)
 	return err
-}
-
-func dashIfEmpty(s string) string {
-	if s == "" {
-		return "-"
-	}
-	return s
-}
-
-func orDefault(s, d string) string {
-	if s == "" {
-		return d
-	}
-	return s
-}
-
-func lastLine(s string) string {
-	s = strings.TrimSpace(s)
-	if s == "" {
-		return ""
-	}
-	lines := strings.Split(s, "\n")
-	last := lines[len(lines)-1]
-	return last
 }

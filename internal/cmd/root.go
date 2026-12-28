@@ -8,12 +8,12 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
-	"os"
-	"path/filepath"
 	"time"
 
+	agents "github.com/ashtonian/gitstead/internal/agent"
 	"github.com/ashtonian/gitstead/internal/config"
-	"github.com/ashtonian/gitstead/internal/logfile"
+	"github.com/ashtonian/gitstead/internal/human"
+	"github.com/ashtonian/gitstead/internal/oplog"
 	"github.com/ashtonian/gitstead/internal/repourl"
 	"github.com/ashtonian/gitstead/internal/state"
 	"github.com/knadh/koanf/v2"
@@ -79,8 +79,9 @@ var ConfigFlags = map[string]string{
 	"machine":     "machine",
 }
 
-// Context is passed to all command Run methods.
-type Context struct {
+// Runtime is what main gives every command: the global flags and the process
+// around it. Each command's Run takes it beside the context.
+type Runtime struct {
 	Config     string
 	State      string
 	Verbose    bool
@@ -88,18 +89,20 @@ type Context struct {
 	VersionStr string
 	// Flags are the config keys set on the command line (ConfigFlags).
 	Flags koanf.Provider
-	// JSON asks for the result as JSON, which Emit writes to Out: the real
-	// stdout, while os.Stdout carries everything else to stderr.
+	// JSON asks for the result as JSON, which Emit writes to Doc.
 	JSON bool
-	Out  io.Writer
 
-	// Ctx is the root context for the command, cancelled on SIGINT/SIGTERM so
-	// in-flight git and API operations stop cleanly. Use GoCtx() to read it
-	// (it falls back to context.Background() when unset, e.g. in tests).
-	Ctx context.Context
-	// Now reads the clock for what goes by how long ago something was, such
-	// as a replica's idle time; nil for time.Now. Use now() to read it.
-	Now func() time.Time
+	// In is what the user types, Out what commands print for people and Err
+	// where notes and errors go. Doc is where the --json document goes: the
+	// process's stdout, which under --json carries nothing else, so Out is
+	// then stderr.
+	In  io.Reader
+	Out io.Writer
+	Err io.Writer
+	Doc io.Writer
+	// Getenv reads the process's environment, Now its clock.
+	Getenv func(string) string
+	Now    func() time.Time
 	// Pick puts a choice to whoever is at the terminal; nil for a huh
 	// select on stderr when stdin and stderr are terminals. Use picker() to
 	// read it.
@@ -107,95 +110,81 @@ type Context struct {
 
 	// changes keeps what the plans the command applied did, for --json.
 	changes changesJSON
-	// emitted records that the command's document was written to Out.
+	// emitted records that the command's document was written to Doc.
 	emitted bool
 	// verifyMuxyProjects has SyncMuxyProjects ask Muxy even when state
 	// agrees with the projects recorded; sync sets it.
 	verifyMuxyProjects bool
 
-	// Lazily loaded
-	cfg    *config.Config
-	st     *state.State
-	logger *slog.Logger
-}
-
-// now is the time by c's clock (Now).
-func (c *Context) now() time.Time {
-	clock := time.Now
-	if c.Now != nil {
-		clock = c.Now
-	}
-	now := clock()
-	return now
-}
-
-// GoCtx returns the root context.Context for git/API operations, defaulting to
-// context.Background() when no signal-aware context was injected.
-func (c *Context) GoCtx() context.Context {
-	if c.Ctx != nil {
-		return c.Ctx
-	}
-	goCtx := context.Background()
-	return goCtx
+	// session is what has been loaded for this run (ownSession); a step run
+	// on a copy of the Runtime shares it.
+	session *session
 }
 
 // ConfigPath is the config file's path: the one given, else the default.
-func (c *Context) ConfigPath() string {
-	if c.Config == "" {
+func (rt *Runtime) ConfigPath() string {
+	if rt.Config == "" {
 		configPath := config.DefaultConfigPath()
 		return configPath
 	}
-	configPath := config.ExpandHome(c.Config)
+	configPath := config.ExpandHome(rt.Config)
 	return configPath
 }
 
 // StatePath is the state file's path: the one given, else the default.
-func (c *Context) StatePath() string {
-	if c.State == "" {
+func (rt *Runtime) StatePath() string {
+	if rt.State == "" {
 		statePath := config.DefaultStatePath()
 		return statePath
 	}
-	statePath := config.ExpandHome(c.State)
+	statePath := config.ExpandHome(rt.State)
 	return statePath
 }
 
 // LoadConfig loads and validates the config file. Only the default file may
 // be missing, when none was given: one given by --config or $GITSTEAD_CONFIG,
 // whatever its path, must exist.
-func (c *Context) LoadConfig() (*config.Config, error) {
-	if c.cfg != nil {
-		return c.cfg, nil
-	}
-	var opts []config.Option
-	if c.Config == "" {
-		opts = append(opts, config.WithOptionalFile())
-	}
-	if c.Flags != nil {
-		opts = append(opts, config.WithFlags(c.Flags))
-	}
-	cfg, err := config.Load(c.GoCtx(), c.ConfigPath(), opts...)
-	if err != nil {
-		return nil, err
-	}
-	c.cfg = cfg
-	return cfg, nil
+func (rt *Runtime) LoadConfig(ctx context.Context) (*config.Config, error) {
+	s := rt.ownSession()
+	s.needConfig(ctx, rt)
+	return s.cfg, s.cfgErr
 }
 
 // ReloadConfig loads the config file again, after a command changed it.
-func (c *Context) ReloadConfig() (*config.Config, error) {
-	c.cfg = nil
-	reloadConfig, err := c.LoadConfig()
-	return reloadConfig, err
+func (rt *Runtime) ReloadConfig(ctx context.Context) (*config.Config, error) {
+	s := rt.ownSession()
+	s.loadConfig(ctx, rt)
+	return s.cfg, s.cfgErr
+}
+
+// caller is the run this command was started under, as its environment names
+// it.
+func (rt *Runtime) caller() agents.Caller {
+	caller := agents.Caller{
+		Workspace: rt.Getenv("GITSTEAD_WORKSPACE"),
+		Agent:     rt.Getenv("GITSTEAD_AGENT"),
+		RunPID:    rt.Getenv(config.RunVar),
+	}
+	return caller
+}
+
+// home is the user's home directory, "" when the environment names none.
+func (rt *Runtime) home() string {
+	home := rt.Getenv("HOME")
+	return home
+}
+
+// tildify prepares text for display: credentials in URLs hidden, paths under
+// the home directory shortened.
+func (rt *Runtime) tildify(text string) string {
+	shown := human.Tildify(text, rt.home())
+	return shown
 }
 
 // Emit writes v, the command's result, as the one JSON document --json
 // prints. Any credential in a URL within it is redacted, whatever put it
 // there.
-func (c *Context) Emit(v any) error {
-	out := c.Out
-	if out == nil {
-		out = os.Stdout
-	}
+func (rt *Runtime) Emit(v any) error {
 	var buf bytes.Buffer
 	enc := json.NewEncoder(&buf)
 	enc.SetIndent("", "  ")
@@ -204,23 +193,23 @@ func (c *Context) Emit(v any) error {
 	if err != nil {
 		return err
 	}
-	_, err = io.WriteString(out, repourl.Redact(buf.String()))
-	c.emitted = err == nil
+	_, err = io.WriteString(rt.Doc, repourl.Redact(buf.String()))
+	rt.emitted = err == nil
 	return err
 }
 
 // relay writes data, the --json document of gitstead run elsewhere, as this
 // command's, once it has checked it is one.
-func (c *Context) relay(data []byte, from string) error {
+func (rt *Runtime) relay(data []byte, from string) error {
 	var doc json.RawMessage
 	dec := json.NewDecoder(bytes.NewReader(data))
 	err := dec.Decode(&doc)
 	failed := err != nil || !errors.Is(dec.Decode(new(json.RawMessage)), io.EOF)
 	if failed {
-		err = fmt.Errorf("gitstead on %s didn't print one JSON document (is it older than this one?): %s", from, firstLineOf(string(data)))
+		err = fmt.Errorf("gitstead on %s didn't print one JSON document (is it older than this one?): %s", from, human.FirstLine(string(data)))
 		return err
 	}
-	err = c.Emit(doc)
+	err = rt.Emit(doc)
 	return err
 }
 
@@ -231,79 +220,23 @@ func errNoJSON(what string) error {
 	return err
 }
 
-// LoadState loads the state file, creating it if it doesn't exist.
-func (c *Context) LoadState() (*state.State, error) {
-	if c.st != nil {
-		return c.st, nil
-	}
-	st, err := state.Load(c.StatePath())
-	if err != nil {
-		return nil, err
-	}
-	c.st = st
-	return st, nil
+// LoadState loads the state file; one that doesn't exist yet is an empty state.
+func (rt *Runtime) LoadState() (*state.State, error) {
+	s := rt.ownSession()
+	s.needState(rt)
+	return s.st, s.stErr
 }
 
-// Logger returns a configured slog.Logger.
-func (c *Context) Logger() *slog.Logger {
-	if c.logger != nil {
-		return c.logger
-	}
-	// A config that doesn't load is the command's error to report; its log
-	// settings are the defaults meanwhile.
-	settings := config.Defaults().Log
-	cfg, loadConfigErr := c.LoadConfig()
-	if loadConfigErr == nil {
-		settings = cfg.Log
-	}
-	configured := slog.LevelInfo
-	_ = configured.UnmarshalText([]byte(settings.Level)) // validated with the config
-	// --verbose and --quiet are for this terminal; the file, read later, keeps
-	// the configured level unless --verbose asks for more.
-	terminal, file := configured, configured
-	switch {
-	case c.Verbose:
-		terminal, file = slog.LevelDebug, slog.LevelDebug
-	case c.Quiet:
-		terminal = slog.LevelError
-	}
-	handler := func(w io.Writer, level slog.Level) slog.Handler {
-		opts := &slog.HandlerOptions{Level: level}
-		if settings.Format == "text" {
-			textHandler := slog.NewTextHandler(w, opts)
-			return textHandler
-		}
-		jsonHandler := slog.NewJSONHandler(w, opts)
-		return jsonHandler
-	}
-	h := handler(os.Stderr, terminal)
-	if settings.File != "" {
-		f, err := openLogFile(config.ExpandHome(settings.File))
-		if err != nil {
-			fmt.Fprintf(os.Stderr, "gitstead: logging only to stderr: %v\n", err)
-		} else {
-			h = slog.NewMultiHandler(h, handler(f, file))
-		}
-	}
-	c.logger = slog.New(h)
-	// Packages that log through slog's default logger follow the same
-	// settings.
-	slog.SetDefault(c.logger)
-	return c.logger
+// Logger returns the logger config's log settings ask for.
+func (rt *Runtime) Logger(ctx context.Context) *slog.Logger {
+	s := rt.ownSession()
+	s.needConfig(ctx, rt)
+	return s.log
 }
 
-// openLogFile opens path for appending, making its directory, after moving
-// it aside once it has grown past its bound. A log that can't be rotated is
-// still opened: its growth is reported, not a reason to stop logging.
-func openLogFile(path string) (*os.File, error) {
-	err := os.MkdirAll(filepath.Dir(path), 0o700)
-	if err != nil {
-		return nil, err
-	}
-	_, err = logfile.Rotate(path, logfile.MaxBytes)
-	if err != nil {
-		fmt.Fprintf(os.Stderr, "gitstead: %v\n", err)
-	}
-	logFile, err := os.OpenFile(path, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o600)
-	return logFile, err
+// journal is the operation log, which config's log settings may switch off.
+func (rt *Runtime) journal(ctx context.Context) *oplog.Journal {
+	s := rt.ownSession()
+	s.needConfig(ctx, rt)
+	return s.journal
 }

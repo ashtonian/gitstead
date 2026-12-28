@@ -1,13 +1,14 @@
 package cmd
 
 import (
+	"context"
 	"errors"
 	"fmt"
-	"io/fs"
-	"os"
 	"slices"
 
 	"github.com/ashtonian/gitstead/internal/hook"
+	"github.com/ashtonian/gitstead/internal/human"
+	"github.com/ashtonian/gitstead/internal/pathutil"
 	"github.com/ashtonian/gitstead/internal/reconcile"
 	"github.com/ashtonian/gitstead/internal/workspace"
 )
@@ -25,24 +26,25 @@ type HooksPostCloneCmd struct {
 	Set     string `help:"Repos in this named set (from config 'sets:')." predictor:"set"`
 }
 
-func (c *HooksPostCloneCmd) Run(ctx *Context) error {
-	cfg, err := ctx.LoadConfig()
+func (c *HooksPostCloneCmd) Run(ctx context.Context, rt *Runtime) error {
+	cfg, err := rt.LoadConfig(ctx)
 	if err != nil {
 		return err
 	}
-	st, err := ctx.LoadState()
+	st, err := rt.LoadState()
 	if err != nil {
 		return err
 	}
-	sel := selection{repos: c.Pattern, tag: c.Tag, set: c.Set}
-	if sel.empty() {
-		return errors.New("specify a repo pattern, --tag, or --set")
+	sel := reconcile.Selection{Repos: c.Pattern, Tag: c.Tag, Set: c.Set}
+	if sel.Empty() {
+		err = errors.New("specify a repo pattern, --tag, or --set")
+		return err
 	}
-	keys, err := selectRepos(cfg, st, sel)
+	keys, err := sel.Keys(cfg, st)
 	if err != nil {
 		return err
 	}
-	runner := hookRunner(cfg, st, os.Stdout)
+	runner := rt.hookRunner(cfg, st, rt.Out)
 	ran, failed := 0, 0
 	doc := []hookRunJSON{}
 	for _, key := range keys {
@@ -51,23 +53,24 @@ func (c *HooksPostCloneCmd) Run(ctx *Context) error {
 		if len(commands) == 0 {
 			continue
 		}
-		if !onDisk(repo.LocalPath) {
-			fmt.Fprintf(os.Stderr, "%s: not cloned at %s; skipped\n", key, tildify(repo.LocalPath))
+		if !pathutil.OnDisk(repo.LocalPath) {
+			fmt.Fprintf(rt.Err, "%s: not cloned at %s; skipped\n", key, rt.tildify(repo.LocalPath))
 			continue
 		}
 		ran++
-		fmt.Printf("== %s\n", key)
-		err := runner.Run(ctx.GoCtx(), reconcile.PostCloneHook(key, repo.LocalPath, commands))
+		fmt.Fprintf(rt.Out, "== %s\n", key)
+		err := runner.Run(ctx, reconcile.PostCloneHook(key, repo.LocalPath, commands))
 		doc = append(doc, hookResult(key, repo.LocalPath, err))
 		if err != nil {
-			fmt.Fprintf(os.Stderr, "%s: %v\n", key, err)
+			fmt.Fprintf(rt.Err, "%s: %v\n", key, err)
 			failed++
 		}
 	}
 	if ran == 0 {
-		fmt.Println("No post_clone hooks to run for these repos.")
+		fmt.Fprintln(rt.Out, "No post_clone hooks to run for these repos.")
 	}
-	return ctx.finish(doc, outcome(failed, ran, "post_clone hooks failed in %d of %d repos", failed, ran))
+	err = rt.finish(doc, outcome(failed, ran, "post_clone hooks failed in %d of %d repos", failed, ran))
+	return err
 }
 
 // hookRunJSON is what running one checkout's hooks did.
@@ -82,7 +85,7 @@ type hookRunJSON struct {
 }
 
 func hookResult(target, path string, err error) hookRunJSON {
-	r := hookRunJSON{Target: target, Path: path, OK: err == nil, Error: errString(err)}
+	r := hookRunJSON{Target: target, Path: path, OK: err == nil, Error: human.ErrText(err)}
 	var hookErr *hook.Error
 	if errors.As(err, &hookErr) {
 		r.Command, r.Log = hookErr.Command, hookErr.Log
@@ -96,21 +99,22 @@ type HooksPostCreateCmd struct {
 	Agents    []string `arg:"" optional:"" name:"agent" help:"Only these agents' copies."`
 }
 
-func (c *HooksPostCreateCmd) Run(ctx *Context) error {
-	cfg, err := ctx.LoadConfig()
+func (c *HooksPostCreateCmd) Run(ctx context.Context, rt *Runtime) error {
+	cfg, err := rt.LoadConfig(ctx)
 	if err != nil {
 		return err
 	}
-	st, err := ctx.LoadState()
+	st, err := rt.LoadState()
 	if err != nil {
 		return err
 	}
 	ws := st.Workspaces[c.Workspace]
 	if ws == nil {
-		return fmt.Errorf("no workspace %q; `gitstead ws ls` lists them", c.Workspace)
+		err = fmt.Errorf("no workspace %q; `gitstead ws ls` lists them", c.Workspace)
+		return err
 	}
 	spec := workspace.FromState(cfg, st, ws)
-	runner := hookRunner(cfg, st, os.Stdout)
+	runner := rt.hookRunner(cfg, st, rt.Out)
 	ran, failed := 0, 0
 	doc := []hookRunJSON{}
 	for _, l := range spec.Copies() {
@@ -121,29 +125,25 @@ func (c *HooksPostCreateCmd) Run(ctx *Context) error {
 			continue
 		}
 		label := l.Label(spec)
-		if !onDisk(l.Path) {
-			fmt.Fprintf(os.Stderr, "%s: no copy at %s; skipped\n", label, tildify(l.Path))
+		if !pathutil.OnDisk(l.Path) {
+			fmt.Fprintf(rt.Err, "%s: no copy at %s; skipped\n", label, rt.tildify(l.Path))
 			continue
 		}
 		ran++
-		fmt.Printf("== %s\n", label)
-		vars, err := agentEnv(ctx.GoCtx(), cfg, st, spec.Name, l.Agent)
+		fmt.Fprintf(rt.Out, "== %s\n", label)
+		vars, err := agentEnv(ctx, cfg, st, spec.Name, l.Agent)
 		if err == nil {
-			err = runner.Run(ctx.GoCtx(), workspace.PostCreateHook(spec.Name, l.Agent, l.Copy, vars))
+			err = runner.Run(ctx, workspace.PostCreateHook(spec.Name, l.Agent, l.Copy, vars))
 		}
 		doc = append(doc, hookResult(label, l.Path, err))
 		if err != nil {
-			fmt.Fprintf(os.Stderr, "%s: %v\n", label, err)
+			fmt.Fprintf(rt.Err, "%s: %v\n", label, err)
 			failed++
 		}
 	}
 	if ran == 0 {
-		fmt.Println("No post_create hooks to run in these copies.")
+		fmt.Fprintln(rt.Out, "No post_create hooks to run in these copies.")
 	}
-	return ctx.finish(doc, outcome(failed, ran, "post_create hooks failed in %d of %d copies", failed, ran))
-}
-
-func onDisk(path string) bool {
-	_, err := os.Stat(path)
-	return path != "" && !errors.Is(err, fs.ErrNotExist)
+	err = rt.finish(doc, outcome(failed, ran, "post_create hooks failed in %d of %d copies", failed, ran))
+	return err
 }

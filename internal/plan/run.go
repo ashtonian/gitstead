@@ -1,4 +1,4 @@
-package reconcile
+package plan
 
 import (
 	"context"
@@ -16,22 +16,27 @@ import (
 //
 // A repo's actions run in plan order, and an action whose target already
 // failed in this run is skipped, so a failed rename never leads to a move.
-// Different repos' actions run at once, up to env.Concurrency doing disk work.
+// Different repos' actions run at once, up to concurrency of them doing disk
+// work; below 1 means one.
 // Each action records what it did as soon as it has done it, and the records
 // of actions that finish while a state write runs share the next one.
 // Serial actions run after the others, one at a time.
-func (p *Plan) Apply(ctx context.Context, env *Env, include func(Action) bool) []Result {
+//
+// update applies a change to the latest state and saves it, under the state
+// lock. An action does its slow disk work, a clone or an archive, first and
+// only then records it, so other gitstead runs can work between actions.
+func (p *Plan) Apply(ctx context.Context, update func(ctx context.Context, change func(*state.State) error) error, concurrency int, include func(Action) bool) []Result {
+	concurrency = max(concurrency, 1)
 	r := &runner{
-		env:    env,
-		commit: state.NewGroupCommit(env.Update),
-		slots:  make(chan struct{}, max(env.Concurrency, 1)),
+		commit: state.NewGroupCommit(update),
+		slots:  make(chan struct{}, concurrency),
 	}
 	if len(p.record) > 0 {
-		// Each observation's disk work first, at most env.Concurrency at a
+		// Each observation's disk work first, at most concurrency at a
 		// time; then their records, in one write.
 		changes := make([]func(*state.State), len(p.record))
 		var g errgroup.Group
-		g.SetLimit(max(env.Concurrency, 1))
+		g.SetLimit(concurrency)
 		for i, observe := range p.record {
 			g.Go(func() error {
 				changes[i] = observe(ctx)
@@ -88,7 +93,6 @@ func (p *Plan) Apply(ctx context.Context, env *Env, include func(Action) bool) [
 // waits for its record to be saved, so the actions behind it keep working
 // and their records join the same write.
 type runner struct {
-	env     *Env
 	commit  *state.GroupCommit
 	slots   chan struct{}
 	actions []Action
@@ -138,7 +142,7 @@ func (r *runner) run(ctx context.Context, s *slot, a Action) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	out, err := a.Run(ctx, r.env)
+	out, err := a.Run(ctx)
 	if out.Release != nil {
 		defer out.Release()
 	}

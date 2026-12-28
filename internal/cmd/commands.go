@@ -1,15 +1,16 @@
 package cmd
 
 import (
+	"context"
 	"fmt"
-	"os"
 	"sort"
 	"strings"
 	"text/tabwriter"
 	"time"
 
-	"github.com/ashtonian/gitstead/internal/activity"
 	"github.com/ashtonian/gitstead/internal/config"
+	"github.com/ashtonian/gitstead/internal/human"
+	"github.com/ashtonian/gitstead/internal/reconcile"
 	"github.com/ashtonian/gitstead/internal/state"
 )
 
@@ -65,36 +66,36 @@ type StatusCmd struct {
 	Errors bool   `help:"Only show repos in error state." default:"false"`
 }
 
-func (c *StatusCmd) Run(ctx *Context) error {
-	st, err := ctx.LoadState()
+func (c *StatusCmd) Run(ctx context.Context, rt *Runtime) error {
+	st, err := rt.LoadState()
 	if err != nil {
 		return err
 	}
 
-	if len(st.Repos) == 0 && !ctx.JSON {
-		fmt.Println("No repos tracked. Adopt clones you already have ('gitstead adopt <path>'),")
-		fmt.Println("clone one ('gitstead clone <url>'), or discover from a provider ('gitstead discover --apply').")
+	if len(st.Repos) == 0 && !rt.JSON {
+		fmt.Fprintln(rt.Out, "No repos tracked. Adopt clones you already have ('gitstead adopt <path>'),")
+		fmt.Fprintln(rt.Out, "clone one ('gitstead clone <url>'), or discover from a provider ('gitstead discover --apply').")
 		return nil
 	}
 
-	cfg, err := ctx.LoadConfig()
+	cfg, err := rt.LoadConfig(ctx)
 	if err != nil {
 		return err
 	}
-	pass, err := selection{c.Repos, c.Tag, c.Set}.predicate(cfg)
+	pass, err := reconcile.Selection{Repos: c.Repos, Tag: c.Tag, Set: c.Set}.Predicate(cfg)
 	if err != nil {
 		return err
 	}
 
 	if c.Live {
-		err = c.runLive(ctx, st, pass)
+		err = c.runLive(ctx, rt, st, pass)
 		return err
 	}
-	if ctx.JSON {
-		err = c.runJSON(ctx, st, pass)
+	if rt.JSON {
+		err = c.runJSON(rt, st, pass)
 		return err
 	}
-	err = c.runTable(ctx, cfg, st, pass)
+	err = c.runTable(rt, cfg, st, pass)
 	return err
 }
 
@@ -113,19 +114,19 @@ func (c *StatusCmd) statusFilter(repo *state.RepoState) bool {
 	return true
 }
 
-func (c *StatusCmd) runJSON(ctx *Context, st *state.State, pass func(string, *state.RepoState) bool) error {
+func (c *StatusCmd) runJSON(rt *Runtime, st *state.State, pass func(string, *state.RepoState) bool) error {
 	filtered := make(map[string]*state.RepoState)
 	for key, repo := range st.Repos {
 		if pass(key, repo) && c.statusFilter(repo) {
 			filtered[key] = repo
 		}
 	}
-	err := ctx.Emit(filtered)
+	err := rt.Emit(filtered)
 	return err
 }
 
-func (c *StatusCmd) runTable(ctx *Context, cfg *config.Config, st *state.State, pass func(string, *state.RepoState) bool) error {
-	tw := tabwriter.NewWriter(os.Stdout, 0, 0, 2, ' ', 0)
+func (c *StatusCmd) runTable(rt *Runtime, cfg *config.Config, st *state.State, pass func(string, *state.RepoState) bool) error {
+	tw := tabwriter.NewWriter(rt.Out, 0, 0, 2, ' ', 0)
 	fmt.Fprintln(tw, "REPO\tSTATUS\tBRANCH\tLAST FETCH\tBACKUP\tTAGS")
 
 	var counts struct{ dirty, errors, stale, empty, clean, total, mirrorFailing int }
@@ -181,7 +182,7 @@ func (c *StatusCmd) runTable(ctx *Context, cfg *config.Config, st *state.State, 
 	}
 	tw.Flush()
 
-	fmt.Printf("\n%d repos", counts.total)
+	fmt.Fprintf(rt.Out, "\n%d repos", counts.total)
 	parts := []string{}
 	if counts.dirty > 0 {
 		parts = append(parts, fmt.Sprintf("%d dirty", counts.dirty))
@@ -199,27 +200,27 @@ func (c *StatusCmd) runTable(ctx *Context, cfg *config.Config, st *state.State, 
 		parts = append(parts, fmt.Sprintf("%d clean", counts.clean))
 	}
 	if len(parts) > 0 {
-		fmt.Printf(" (%s)", strings.Join(parts, ", "))
+		fmt.Fprintf(rt.Out, " (%s)", strings.Join(parts, ", "))
 	}
-	fmt.Println()
+	fmt.Fprintln(rt.Out)
 	if counts.mirrorFailing > 0 {
-		fmt.Printf("%d mirrors failing to update; `gitstead mirror` retries them and says why\n", counts.mirrorFailing)
+		fmt.Fprintf(rt.Out, "%d mirrors failing to update; `gitstead mirror` retries them and says why\n", counts.mirrorFailing)
 	}
-	printSyncHealth(ctx, cfg, st, time.Now())
+	printSyncHealth(rt, cfg, st, rt.Now())
 	return nil
 }
 
 // printSyncHealth ends the status table with what the cached status can't
 // show on its own: when the last sync ran, that the background sync has
 // stopped, and what has been failing run after run.
-func printSyncHealth(ctx *Context, cfg *config.Config, st *state.State, now time.Time) {
+func printSyncHealth(rt *Runtime, cfg *config.Config, st *state.State, now time.Time) {
 	if !st.LastSync.IsZero() {
-		line := "Last sync " + activity.Ago(now.Sub(st.LastSync))
+		line := "Last sync " + human.Ago(now.Sub(st.LastSync))
 		limit := syncStoppedAfter(cfg, st)
-		if syncStopped(st, syncScheduled(ctx, st), limit, now) {
+		if syncStopped(st, syncScheduled(rt, st), limit, now) {
 			line += ", though a background sync is installed: it has stopped; `gitstead doctor` says more"
 		}
-		fmt.Println(line)
+		fmt.Fprintln(rt.Out, line)
 	}
 	var repeated []failingCopy
 	for _, f := range failingCopies(st) {
@@ -231,7 +232,7 @@ func printSyncHealth(ctx *Context, cfg *config.Config, st *state.State, now time
 		return
 	}
 	longest := repeated[0]
-	fmt.Printf("%d failing run after run; the longest, %s, %d runs since %s; `gitstead doctor` says what to do\n",
+	fmt.Fprintf(rt.Out, "%d failing run after run; the longest, %s, %d runs since %s; `gitstead doctor` says what to do\n",
 		len(repeated), longest.Label, longest.FailedRuns, longest.FailingSince.Local().Format("2006-01-02"))
 }
 
@@ -358,7 +359,7 @@ type RemoveCmd struct {
 }
 
 // RemoteSyncCmd takes working copies offsite now, under remote_sync's policy.
-// Run method is in remaining_impl.go
+// Run method is in offsite.go
 type RemoteSyncCmd struct {
 	Repos  string `help:"Filter by glob." default:"" predictor:"repo"`
 	Tag    string `help:"Filter by tag." default:"" predictor:"tag"`

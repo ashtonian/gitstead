@@ -29,6 +29,9 @@ type BackupConfig struct {
 	PatchDir  string
 
 	Now func() time.Time
+	// Logger is told what went wrong in a backup that was saved all the
+	// same, as when one past its retention can't be deleted.
+	Logger *slog.Logger
 }
 
 // BackupOption is a functional option for BackupConfig.
@@ -41,6 +44,7 @@ func NewBackupConfig(opts ...BackupOption) BackupConfig {
 		Limits:    SnapshotLimits{Untracked: true, MaxFileBytes: 50 << 20, MaxTotalBytes: 500 << 20},
 		Retention: Retention{KeepAll: 24 * time.Hour, KeepDaily: 14 * 24 * time.Hour, Max: 100},
 		Now:       time.Now,
+		Logger:    slog.New(slog.DiscardHandler),
 	}
 	for _, opt := range opts {
 		opt(&cfg)
@@ -49,30 +53,50 @@ func NewBackupConfig(opts ...BackupOption) BackupConfig {
 }
 
 // WithStrategy sets the backup strategy ("stash-ref", "patch", or "both").
-func WithStrategy(s string) BackupOption { return func(c *BackupConfig) { c.Strategy = s } }
+func WithStrategy(s string) BackupOption {
+	option := func(c *BackupConfig) { c.Strategy = s }
+	return option
+}
 
 // WithPatchDir sets the directory where patch-strategy backups are written.
-func WithPatchDir(d string) BackupOption { return func(c *BackupConfig) { c.PatchDir = d } }
+func WithPatchDir(d string) BackupOption {
+	option := func(c *BackupConfig) { c.PatchDir = d }
+	return option
+}
 
 // WithRetention sets which backups of a working copy are kept.
-func WithRetention(r Retention) BackupOption { return func(c *BackupConfig) { c.Retention = r } }
+func WithRetention(r Retention) BackupOption {
+	option := func(c *BackupConfig) { c.Retention = r }
+	return option
+}
 
 // WithIncludeUntracked controls whether untracked files are backed up.
 func WithIncludeUntracked(b bool) BackupOption {
-	return func(c *BackupConfig) { c.Limits.Untracked = b }
+	option := func(c *BackupConfig) { c.Limits.Untracked = b }
+	return option
 }
 
 // WithUntrackedLimits caps the size of one untracked file and of all of them
 // together; 0 means no limit.
 func WithUntrackedLimits(maxFile, maxTotal int64) BackupOption {
-	return func(c *BackupConfig) {
+	option := func(c *BackupConfig) {
 		c.Limits.MaxFileBytes = maxFile
 		c.Limits.MaxTotalBytes = maxTotal
 	}
+	return option
 }
 
 // WithClock sets the clock that names and ages backups.
-func WithClock(now func() time.Time) BackupOption { return func(c *BackupConfig) { c.Now = now } }
+func WithClock(now func() time.Time) BackupOption {
+	option := func(c *BackupConfig) { c.Now = now }
+	return option
+}
+
+// WithLogger sets the logger; without it a BackupConfig discards what it logs.
+func WithLogger(log *slog.Logger) BackupOption {
+	option := func(c *BackupConfig) { c.Logger = log }
+	return option
+}
 
 // backupRefPrefix holds snapshot refs as <prefix><copy ID>/<backup ID>. It is
 // outside refs/heads and refs/stash, so it stays invisible to git branch, git
@@ -128,7 +152,10 @@ type BackupResult struct {
 }
 
 // Dirty reports whether the working copy had anything to back up.
-func (r *BackupResult) Dirty() bool { return r.Outcome != BackupClean }
+func (r *BackupResult) Dirty() bool {
+	dirty := r.Outcome != BackupClean
+	return dirty
+}
 
 // Backup saves the uncommitted state of the working copy at repoPath: staged
 // and unstaged changes and untracked files within cfg.Limits. It never touches
@@ -146,7 +173,8 @@ func (r *BackupResult) Dirty() bool { return r.Outcome != BackupClean }
 func Backup(ctx context.Context, repoPath string, cfg BackupConfig) (*BackupResult, error) {
 	paths, err := Submodules(ctx, repoPath)
 	if err != nil {
-		return &BackupResult{}, err
+		empty := &BackupResult{}
+		return empty, err
 	}
 	var errs []error
 	subs := map[string]SubmoduleBackup{}
@@ -167,7 +195,7 @@ func Backup(ctx context.Context, repoPath string, cfg BackupConfig) (*BackupResu
 	}
 	res, err := backupRepo(ctx, repoPath, cfg, subs, true)
 	if err == nil && len(paths) > 0 {
-		pruneSubmoduleBackups(ctx, repoPath, cfg.PatchDir, paths)
+		pruneSubmoduleBackups(ctx, repoPath, cfg, paths)
 	}
 	if len(results) > 0 {
 		res.Submodules = results
@@ -177,7 +205,8 @@ func Backup(ctx context.Context, repoPath string, cfg BackupConfig) (*BackupResu
 			res.Skipped = append(res.Skipped, SkippedFile{Path: path + "/" + s.Path, Reason: s.Reason})
 		}
 	}
-	return res, errors.Join(append([]error{err}, errs...)...)
+	err = errors.Join(append([]error{err}, errs...)...)
+	return res, err
 }
 
 // backupRepo backs up one working copy, not its submodules; subs are the
@@ -191,7 +220,8 @@ func backupRepo(ctx context.Context, repoPath string, cfg BackupConfig, subs map
 	}
 	status, err := GitOutput(ctx, repoPath, "status", "--porcelain=v1", "-z", untracked)
 	if err != nil {
-		return res, fmt.Errorf("reading status of %s: %w", repoPath, err)
+		err = fmt.Errorf("reading status of %s: %w", repoPath, err)
+		return res, err
 	}
 	if len(status) == 0 && len(subs) == 0 {
 		return res, nil
@@ -199,10 +229,12 @@ func backupRepo(ctx context.Context, repoPath string, cfg BackupConfig, subs map
 
 	snap, err := TakeSnapshot(ctx, repoPath, cfg.Limits)
 	if err != nil {
-		return res, fmt.Errorf("snapshotting %s: %w", repoPath, err)
+		err = fmt.Errorf("snapshotting %s: %w", repoPath, err)
+		return res, err
 	}
 	res.Snapshot, res.Skipped, res.IndexUnmerged = snap.Commit, snap.Skipped, snap.IndexUnmerged
-	if res.CopyID, err = CopyID(ctx, repoPath); err != nil {
+	res.CopyID, err = CopyID(ctx, repoPath)
+	if err != nil {
 		return res, err
 	}
 
@@ -214,22 +246,25 @@ func backupRepo(ctx context.Context, repoPath string, cfg BackupConfig, subs map
 	}
 
 	var errs []error
-	if latest := lastBackup(backups); latest != nil && latest.Snapshot() == snap.Commit && maps.Equal(latest.Submodules, subs) &&
+	latest := lastBackup(backups)
+	if latest != nil && latest.Snapshot() == snap.Commit && maps.Equal(latest.Submodules, subs) &&
 		(!wantRef || latest.Ref != "") && (!wantPatch || latest.PatchDir != "") {
 		res.Outcome, res.ID, res.Ref, res.PatchDir = BackupUnchanged, latest.ID, latest.Ref, latest.PatchDir
 	} else {
 		id := newBackupID(cfg.Now(), latest)
 		if wantRef {
 			ref := backupRefPrefix + res.CopyID + "/" + id
-			if err := saveSnapshotRef(ctx, repoPath, ref, submoduleRefPrefix+res.CopyID+"/"+id, snap.Commit, subs); err != nil {
+			err = saveSnapshotRef(ctx, repoPath, ref, submoduleRefPrefix+res.CopyID+"/"+id, snap.Commit, subs)
+			if err != nil {
 				errs = append(errs, fmt.Errorf("saving snapshot ref: %w", err))
 			} else {
 				res.Ref = ref
 			}
 		}
 		if wantPatch {
-			if dir, err := writePatchBackup(ctx, repoPath, cfg.PatchDir, res.CopyID, id, snap, subs, cfg.Now()); err != nil {
-				errs = append(errs, fmt.Errorf("saving patch backup: %w", err))
+			dir, patchErr := writePatchBackup(ctx, repoPath, cfg, res.CopyID, id, snap, subs)
+			if patchErr != nil {
+				errs = append(errs, fmt.Errorf("saving patch backup: %w", patchErr))
 			} else {
 				res.PatchDir = dir
 			}
@@ -240,15 +275,16 @@ func backupRepo(ctx context.Context, repoPath string, cfg BackupConfig, subs map
 		// Prune only the kinds this run added to, so a failed run never
 		// pushes out the last good backup.
 		if prune && res.Ref != "" {
-			pruneBackupRefs(ctx, repoPath, res.CopyID, cfg.Retention, cfg.Now())
+			pruneBackupRefs(ctx, repoPath, res.CopyID, cfg)
 		}
 		if prune && res.PatchDir != "" {
-			prunePatchBackups(cfg.PatchDir, res.CopyID, cfg.Retention, cfg.Now())
+			prunePatchBackups(res.CopyID, cfg)
 		}
 	}
 
 	if len(errs) > 0 {
-		return res, fmt.Errorf("backing up %s: %w", repoPath, errors.Join(errs...))
+		err = fmt.Errorf("backing up %s: %w", repoPath, errors.Join(errs...))
+		return res, err
 	}
 	return res, nil
 }
@@ -266,7 +302,8 @@ func saveSnapshotRef(ctx context.Context, repoPath, ref, subsRef, commit string,
 		if err != nil {
 			return err
 		}
-		if _, err := Git(ctx, repoPath, "update-ref", subsRef, blob, ""); err != nil {
+		_, err = Git(ctx, repoPath, "update-ref", subsRef, blob, "")
+		if err != nil {
 			return err
 		}
 	}
@@ -279,45 +316,55 @@ func saveSnapshotRef(ctx context.Context, repoPath, ref, subsRef, commit string,
 func newBackupID(now time.Time, latest *BackupInfo) string {
 	at := now.UTC().Truncate(time.Millisecond)
 	if latest != nil {
-		if prev, err := time.Parse(backupIDLayout, latest.ID); err == nil && !at.After(prev) {
+		prev, err := time.Parse(backupIDLayout, latest.ID)
+		if err == nil && !at.After(prev) {
 			at = prev.Add(time.Millisecond)
 		}
 	}
-	return at.Format(backupIDLayout)
+	id := at.Format(backupIDLayout)
+	return id
 }
 
 // partialSuffix marks a patch backup still being written. Only complete
 // backups carry a bare ID, so listing and retention never see a partial one.
 const partialSuffix = ".partial"
 
-// writePatchBackup exports snap as files under <patchRoot>/<copyID>/<id>: the
+// writePatchBackup exports snap as files under <cfg.PatchDir>/<copyID>/<id>: the
 // staged and unstaged changes as patches, the untracked files as a tarball,
 // and metadata.json. They outlive the repository. The directory is built under
 // a partial name and published with one rename.
-func writePatchBackup(ctx context.Context, repoPath, patchRoot, copyID, id string, snap Snapshot, subs map[string]SubmoduleBackup, now time.Time) (string, error) {
-	dir := filepath.Join(patchRoot, copyID, id)
+func writePatchBackup(ctx context.Context, repoPath string, cfg BackupConfig, copyID, id string, snap Snapshot, subs map[string]SubmoduleBackup) (string, error) {
+	dir := filepath.Join(cfg.PatchDir, copyID, id)
 	partial := dir + partialSuffix
-	if err := pathutil.MkdirAll(partial, 0o700); err != nil {
-		return "", fmt.Errorf("creating patch dir: %w", err)
+	err := pathutil.MkdirAll(partial, 0o700)
+	if err != nil {
+		err = fmt.Errorf("creating patch dir: %w", err)
+		return "", err
 	}
-	if err := writePatchFiles(ctx, repoPath, partial, copyID, id, snap, subs, now); err != nil {
+	err = writePatchFiles(ctx, repoPath, partial, copyID, id, snap, subs, cfg.Now())
+	if err != nil {
 		os.RemoveAll(partial)
 		return "", err
 	}
 	// On disk before it is published: older backups are pruned against it.
-	if err := pathutil.SyncTree(partial); err != nil {
+	err = pathutil.SyncTree(partial)
+	if err != nil {
 		os.RemoveAll(partial)
 		return "", err
 	}
-	if err := os.Rename(partial, dir); err != nil {
+	err = os.Rename(partial, dir)
+	if err != nil {
 		os.RemoveAll(partial)
-		return "", fmt.Errorf("publishing patch backup: %w", err)
-	}
-	if err := pathutil.SyncDir(filepath.Dir(dir)); err != nil {
+		err = fmt.Errorf("publishing patch backup: %w", err)
 		return "", err
 	}
-	if err := writeCopyRecord(ctx, repoPath, patchRoot, copyID); err != nil {
-		slog.Warn("recording copy for patch backups", "repo", repoPath, "error", err)
+	err = pathutil.SyncDir(filepath.Dir(dir))
+	if err != nil {
+		return "", err
+	}
+	err = writeCopyRecord(ctx, repoPath, cfg.PatchDir, copyID)
+	if err != nil {
+		cfg.Logger.Warn("recording copy for patch backups", "repo", repoPath, "error", err)
 	}
 	return dir, nil
 }
@@ -327,15 +374,21 @@ func writePatchFiles(ctx context.Context, repoPath, dir, copyID, id string, snap
 	if err != nil {
 		return err
 	}
-	if err := writeTreeDiff(ctx, repoPath, filepath.Join(dir, stagedPatch), baseTree, snap.Index+"^{tree}"); err != nil {
-		return fmt.Errorf("staged changes: %w", err)
+	err = writeTreeDiff(ctx, repoPath, filepath.Join(dir, stagedPatch), baseTree, snap.Index+"^{tree}")
+	if err != nil {
+		err = fmt.Errorf("staged changes: %w", err)
+		return err
 	}
-	if err := writeTreeDiff(ctx, repoPath, filepath.Join(dir, unstagedPatch), snap.Index+"^{tree}", snap.Commit+"^{tree}"); err != nil {
-		return fmt.Errorf("unstaged changes: %w", err)
+	err = writeTreeDiff(ctx, repoPath, filepath.Join(dir, unstagedPatch), snap.Index+"^{tree}", snap.Commit+"^{tree}")
+	if err != nil {
+		err = fmt.Errorf("unstaged changes: %w", err)
+		return err
 	}
 	if snap.Untracked != "" {
-		if err := writeTreeTarball(ctx, repoPath, snap.Untracked+"^{tree}", filepath.Join(dir, untrackedTarball)); err != nil {
-			return fmt.Errorf("untracked files: %w", err)
+		err = writeTreeTarball(ctx, repoPath, snap.Untracked+"^{tree}", filepath.Join(dir, untrackedTarball))
+		if err != nil {
+			err = fmt.Errorf("untracked files: %w", err)
+			return err
 		}
 	}
 	meta := BackupMeta{
@@ -346,7 +399,8 @@ func writePatchFiles(ctx context.Context, repoPath, dir, copyID, id string, snap
 	if len(subs) > 0 {
 		meta.Submodules = subs
 	}
-	return writeJSON(filepath.Join(dir, metadataFile), meta)
+	err = writeJSON(filepath.Join(dir, metadataFile), meta)
+	return err
 }
 
 // writeTreeDiff writes the binary diff between two trees to path, or nothing
@@ -360,7 +414,8 @@ func writeTreeDiff(ctx context.Context, repoPath, path, from, to string) error {
 	if len(patch) == 0 {
 		return nil
 	}
-	return os.WriteFile(path, patch, 0o600)
+	err = os.WriteFile(path, patch, 0o600)
+	return err
 }
 
 // writeTreeTarball writes every file of tree to a gzipped tar at path,
@@ -382,7 +437,8 @@ func writeTreeTarball(ctx context.Context, repoPath, tree, path string) error {
 		meta, name, ok := strings.Cut(rec, "\t")
 		fields := strings.Fields(meta)
 		if !ok || len(fields) != 3 || fields[1] != "blob" {
-			return fmt.Errorf("unexpected ls-tree entry %q", rec)
+			err = fmt.Errorf("unexpected ls-tree entry %q", rec)
+			return err
 		}
 		entries = append(entries, entry{fields[0], fields[2], name})
 		oids.WriteString(fields[2] + "\n")
@@ -408,7 +464,8 @@ func writeTreeTarball(ctx context.Context, repoPath, tree, path string) error {
 	}
 	var stderr strings.Builder
 	cmd.Stderr = &stderr
-	if err := cmd.Start(); err != nil {
+	err = cmd.Start()
+	if err != nil {
 		return err
 	}
 	batch := bufio.NewReader(stdout)
@@ -416,15 +473,18 @@ func writeTreeTarball(ctx context.Context, repoPath, tree, path string) error {
 		for _, e := range entries {
 			header, err := batch.ReadString('\n')
 			if err != nil {
-				return fmt.Errorf("reading %s: %w", e.path, err)
+				err = fmt.Errorf("reading %s: %w", e.path, err)
+				return err
 			}
 			fields := strings.Fields(header)
 			if len(fields) != 3 || fields[0] != e.oid {
-				return fmt.Errorf("reading %s: unexpected cat-file header %q", e.path, strings.TrimSpace(header))
+				err = fmt.Errorf("reading %s: unexpected cat-file header %q", e.path, strings.TrimSpace(header))
+				return err
 			}
 			size, err := strconv.ParseInt(fields[2], 10, 64)
 			if err != nil {
-				return fmt.Errorf("reading %s: %w", e.path, err)
+				err = fmt.Errorf("reading %s: %w", e.path, err)
+				return err
 			}
 			hdr := &tar.Header{Name: e.path, Mode: 0o644, Size: size, Typeflag: tar.TypeReg, ModTime: time.Unix(0, 0)}
 			switch e.mode {
@@ -432,21 +492,28 @@ func writeTreeTarball(ctx context.Context, repoPath, tree, path string) error {
 				hdr.Mode = 0o755
 			case "120000":
 				target := make([]byte, size)
-				if _, err := io.ReadFull(batch, target); err != nil {
-					return fmt.Errorf("reading %s: %w", e.path, err)
+				_, err = io.ReadFull(batch, target)
+				if err != nil {
+					err = fmt.Errorf("reading %s: %w", e.path, err)
+					return err
 				}
 				hdr.Typeflag, hdr.Linkname, hdr.Size, hdr.Mode = tar.TypeSymlink, string(target), 0, 0o777
 			}
-			if err := tw.WriteHeader(hdr); err != nil {
+			err = tw.WriteHeader(hdr)
+			if err != nil {
 				return err
 			}
 			if hdr.Typeflag == tar.TypeReg {
-				if _, err := io.CopyN(tw, batch, size); err != nil {
-					return fmt.Errorf("archiving %s: %w", e.path, err)
+				_, err = io.CopyN(tw, batch, size)
+				if err != nil {
+					err = fmt.Errorf("archiving %s: %w", e.path, err)
+					return err
 				}
 			}
-			if _, err := batch.Discard(1); err != nil { // newline after each object
-				return fmt.Errorf("reading %s: %w", e.path, err)
+			_, err = batch.Discard(1) // the newline after each object
+			if err != nil {
+				err = fmt.Errorf("reading %s: %w", e.path, err)
+				return err
 			}
 		}
 		return nil
@@ -458,23 +525,28 @@ func writeTreeTarball(ctx context.Context, repoPath, tree, path string) error {
 	}
 	waitErr := cmd.Wait()
 	if waitErr != nil {
-		return fmt.Errorf("git cat-file: %w: %s", waitErr, strings.TrimSpace(stderr.String()))
-	}
-	if err := tw.Close(); err != nil {
+		err = fmt.Errorf("git cat-file: %w: %s", waitErr, strings.TrimSpace(stderr.String()))
 		return err
 	}
-	if err := gz.Close(); err != nil {
+	err = tw.Close()
+	if err != nil {
 		return err
 	}
-	return f.Close()
+	err = gz.Close()
+	if err != nil {
+		return err
+	}
+	err = f.Close()
+	return err
 }
 
 // writeCopyRecord notes in copy.json which working copy a patch backup
 // directory belongs to, so backups can be found after the copy is re-cloned.
 func writeCopyRecord(ctx context.Context, repoPath, patchRoot, copyID string) error {
-	return writeJSON(filepath.Join(patchRoot, copyID, copyRecordFile), copyRecord{
+	err := writeJSON(filepath.Join(patchRoot, copyID, copyRecordFile), copyRecord{
 		CopyID: copyID, Path: repoPath, Remotes: remoteURLs(ctx, repoPath),
 	})
+	return err
 }
 
 // writeJSON writes v to path atomically.
@@ -483,10 +555,11 @@ func writeJSON(path string, v any) error {
 	if err != nil {
 		return err
 	}
-	return pathutil.WriteFileAtomic(path, append(data, '\n'), 0o600)
+	err = pathutil.WriteFileAtomic(path, append(data, '\n'), 0o600)
+	return err
 }
 
-func pruneBackupRefs(ctx context.Context, repoPath, copyID string, r Retention, now time.Time) {
+func pruneBackupRefs(ctx context.Context, repoPath, copyID string, cfg BackupConfig) {
 	prefix := backupRefPrefix + copyID + "/"
 	out, err := Git(ctx, repoPath, "for-each-ref", "--format=%(refname)", prefix)
 	if err != nil || out == "" {
@@ -496,20 +569,22 @@ func pruneBackupRefs(ctx context.Context, repoPath, copyID string, r Retention, 
 	for _, ref := range strings.Split(out, "\n") {
 		ids = append(ids, strings.TrimPrefix(ref, prefix))
 	}
-	for _, id := range r.expired(ids, now) {
-		if _, err := Git(ctx, repoPath, "update-ref", "-d", prefix+id); err != nil {
-			slog.Warn("pruning backup ref", "repo", repoPath, "ref", prefix+id, "error", err)
+	for _, id := range cfg.Retention.expired(ids, cfg.Now()) {
+		_, err = Git(ctx, repoPath, "update-ref", "-d", prefix+id)
+		if err != nil {
+			cfg.Logger.Warn("pruning backup ref", "repo", repoPath, "ref", prefix+id, "error", err)
 			continue
 		}
 		deleteRefs(ctx, repoPath, submoduleRefPrefix+copyID+"/"+id)
 	}
 }
 
-func prunePatchBackups(patchRoot, copyID string, r Retention, now time.Time) {
-	dir := filepath.Join(patchRoot, copyID)
-	for _, id := range r.expired(patchBackupIDs(dir), now) {
-		if err := os.RemoveAll(filepath.Join(dir, id)); err != nil {
-			slog.Warn("pruning patch backup", "dir", filepath.Join(dir, id), "error", err)
+func prunePatchBackups(copyID string, cfg BackupConfig) {
+	dir := filepath.Join(cfg.PatchDir, copyID)
+	for _, id := range cfg.Retention.expired(patchBackupIDs(dir), cfg.Now()) {
+		err := os.RemoveAll(filepath.Join(dir, id))
+		if err != nil {
+			cfg.Logger.Warn("pruning patch backup", "dir", filepath.Join(dir, id), "error", err)
 		}
 	}
 }
@@ -519,8 +594,8 @@ func prunePatchBackups(patchRoot, copyID string, r Retention, now time.Time) {
 // submodule backups it names, so they live exactly as long as it does; each
 // submodule's latest is kept besides. It runs only after the parent's backup
 // succeeded, so a failed run leaves every earlier backup restorable.
-func pruneSubmoduleBackups(ctx context.Context, repoPath, patchRoot string, paths []string) {
-	parents, err := listCopyBackups(ctx, repoPath, patchRoot, ReadCopyID(ctx, repoPath))
+func pruneSubmoduleBackups(ctx context.Context, repoPath string, cfg BackupConfig, paths []string) {
+	parents, err := listCopyBackups(ctx, repoPath, cfg.PatchDir, ReadCopyID(ctx, repoPath))
 	if err != nil {
 		return
 	}
@@ -536,7 +611,7 @@ func pruneSubmoduleBackups(ctx context.Context, repoPath, patchRoot string, path
 		if copyID == "" {
 			continue
 		}
-		backups, err := listCopyBackups(ctx, subPath, patchRoot, copyID)
+		backups, err := listCopyBackups(ctx, subPath, cfg.PatchDir, copyID)
 		if err != nil || len(backups) == 0 {
 			continue
 		}
@@ -545,13 +620,15 @@ func pruneSubmoduleBackups(ctx context.Context, repoPath, patchRoot string, path
 				continue
 			}
 			if b.Ref != "" {
-				if _, err := Git(ctx, subPath, "update-ref", "-d", b.Ref); err != nil {
-					slog.Warn("pruning submodule backup ref", "repo", subPath, "ref", b.Ref, "error", err)
+				_, err = Git(ctx, subPath, "update-ref", "-d", b.Ref)
+				if err != nil {
+					cfg.Logger.Warn("pruning submodule backup ref", "repo", subPath, "ref", b.Ref, "error", err)
 				}
 			}
 			if b.PatchDir != "" {
-				if err := os.RemoveAll(b.PatchDir); err != nil {
-					slog.Warn("pruning submodule patch backup", "dir", b.PatchDir, "error", err)
+				err = os.RemoveAll(b.PatchDir)
+				if err != nil {
+					cfg.Logger.Warn("pruning submodule patch backup", "dir", b.PatchDir, "error", err)
 				}
 			}
 		}

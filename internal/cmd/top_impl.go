@@ -3,16 +3,14 @@ package cmd
 import (
 	"context"
 	"fmt"
-	"os"
 	"strings"
 	"time"
 
 	tea "charm.land/bubbletea/v2"
-	"golang.org/x/term"
 
 	"github.com/ashtonian/gitstead/internal/activity"
 	"github.com/ashtonian/gitstead/internal/config"
-	"github.com/ashtonian/gitstead/internal/state"
+	"github.com/ashtonian/gitstead/internal/reconcile"
 	"github.com/ashtonian/gitstead/internal/view"
 )
 
@@ -28,54 +26,62 @@ type TopCmd struct {
 	Set   string        `help:"Only repos in this named set." predictor:"set"`
 }
 
-func (c *TopCmd) Run(ctx *Context) error {
-	cfg, err := ctx.LoadConfig()
+func (c *TopCmd) Run(ctx context.Context, rt *Runtime) error {
+	cfg, err := rt.LoadConfig(ctx)
 	if err != nil {
 		return err
 	}
-	pass, err := selection{c.Repos, c.Tag, c.Set}.predicate(cfg)
+	pass, err := reconcile.Selection{Repos: c.Repos, Tag: c.Tag, Set: c.Set}.Predicate(cfg)
 	if err != nil {
 		return err
 	}
 	if c.Every < time.Second {
-		return fmt.Errorf("--every %s is too often; give at least 1s", c.Every)
+		err = fmt.Errorf("--every %s is too often; give at least 1s", c.Every)
+		return err
 	}
 	// The tracker remembers each agent pane's screen between looks.
 	tracker := activity.NewTracker()
-	collect := func(goCtx context.Context) (view.Snapshot, error) {
+	collect := func() (view.Snapshot, error) {
 		// Read afresh each time, without the lock: runs start and stop, and
 		// syncs record, while the view is open.
-		st, err := state.Load(ctx.StatePath())
+		st, err := rt.latestState()
 		if err != nil {
 			return view.Snapshot{}, err
 		}
-		return view.Collect(goCtx, cfg, st, view.Options{Repos: pass, Concurrency: cfg.Concurrency, Activity: tracker.Read}), nil
+		snapshot := view.Collect(ctx, cfg, st, view.Options{Repos: pass, Concurrency: cfg.Concurrency, Activity: tracker.Read})
+		return snapshot, nil
 	}
 
-	if ctx.JSON {
-		snap, err := collect(ctx.GoCtx())
+	if rt.JSON {
+		snap, err := collect()
 		if err != nil {
 			return err
 		}
-		return ctx.Emit(snap)
+		err = rt.Emit(snap)
+		return err
 	}
-	tty := term.IsTerminal(int(os.Stdout.Fd()))
+	tty := isTerminal(rt.Out)
 	if c.Once || !tty {
-		snap, err := collect(ctx.GoCtx())
+		snap, err := collect()
 		if err != nil {
 			return err
 		}
 		width := 0
 		if tty {
-			width, _, _ = term.GetSize(int(os.Stdout.Fd()))
+			width = terminalWidth(rt.Out)
 		}
-		fmt.Print(view.Render(snap, view.RenderOptions{All: c.All, Width: width, Color: tty}))
+		fmt.Fprint(rt.Out, view.Render(snap, view.RenderOptions{All: c.All, Width: width, Color: tty}))
 		return nil
 	}
 
-	m := &topModel{cfg: cfg, every: c.Every, all: c.All, collect: collect, ctx: ctx.GoCtx(), loading: true}
-	_, err = tea.NewProgram(m, tea.WithContext(ctx.GoCtx())).Run()
-	if err != nil && ctx.GoCtx().Err() == nil {
+	m := &topModel{cfg: cfg, every: c.Every, all: c.All, collect: collect, loading: true}
+	opts := []tea.ProgramOption{tea.WithContext(ctx), tea.WithOutput(rt.Out)}
+	if isTerminal(rt.In) {
+		// Left out, the program opens the terminal itself to read keys.
+		opts = append(opts, tea.WithInput(rt.In))
+	}
+	_, err = tea.NewProgram(m, opts...).Run()
+	if err != nil && ctx.Err() == nil {
 		return err
 	}
 	return m.err
@@ -92,10 +98,9 @@ type tickMsg struct{}
 // is in, so a slow one never piles up behind itself.
 type topModel struct {
 	cfg     *config.Config
-	ctx     context.Context
 	every   time.Duration
 	all     bool
-	collect func(context.Context) (view.Snapshot, error)
+	collect func() (view.Snapshot, error)
 
 	snap    view.Snapshot
 	have    bool
@@ -106,13 +111,18 @@ type topModel struct {
 }
 
 func (m *topModel) look() tea.Cmd {
-	return func() tea.Msg {
-		snap, err := m.collect(m.ctx)
-		return snapMsg{snap, err}
+	read := func() tea.Msg {
+		snap, err := m.collect()
+		message := snapMsg{snap, err}
+		return message
 	}
+	return read
 }
 
-func (m *topModel) Init() tea.Cmd { return m.look() }
+func (m *topModel) Init() tea.Cmd {
+	first := m.look()
+	return first
+}
 
 func (m *topModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	switch msg := msg.(type) {
@@ -125,7 +135,8 @@ func (m *topModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		case "r":
 			if !m.loading {
 				m.loading = true
-				return m, m.look()
+				next := m.look()
+				return m, next
 			}
 		}
 	case tea.WindowSizeMsg:
@@ -137,11 +148,13 @@ func (m *topModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			return m, tea.Quit
 		}
 		m.snap, m.have = msg.snap, true
-		return m, tea.Tick(m.every, func(time.Time) tea.Msg { return tickMsg{} })
+		next := tea.Tick(m.every, func(time.Time) tea.Msg { return tickMsg{} })
+		return m, next
 	case tickMsg:
 		if !m.loading {
 			m.loading = true
-			return m, m.look()
+			next := m.look()
+			return m, next
 		}
 	}
 	return m, nil

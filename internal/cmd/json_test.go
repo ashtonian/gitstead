@@ -2,6 +2,7 @@ package cmd
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
 	"strings"
@@ -15,10 +16,12 @@ import (
 // printing it, so the outer command prints one.
 func TestCaptured(t *testing.T) {
 	var out bytes.Buffer
-	ctx := &Context{JSON: true, Out: &out}
+	rt := testRuntime(t)
+	rt.JSON, rt.Doc = true, &out
 	boom := errors.New("boom")
-	doc, err := ctx.captured(func(c *Context) error {
-		return c.finish(map[string]int{"n": 1}, boom)
+	doc, err := rt.captured(t.Context(), func(ctx context.Context, rt *Runtime) error {
+		err := rt.finish(map[string]int{"n": 1}, boom)
+		return err
 	})
 	if !errors.Is(err, boom) || out.Len() != 0 {
 		t.Fatalf("err %v, printed %q", err, out.String())
@@ -27,7 +30,8 @@ func TestCaptured(t *testing.T) {
 	if json.Unmarshal(doc, &got) != nil || got["n"] != 1 {
 		t.Errorf("doc = %s", doc)
 	}
-	if err := ctx.finish(map[string]json.RawMessage{"step": doc}, nil); err != nil {
+	err = rt.finish(map[string]json.RawMessage{"step": doc}, nil)
+	if err != nil {
 		t.Fatal(err)
 	}
 	if !json.Valid(out.Bytes()) {
@@ -38,8 +42,10 @@ func TestCaptured(t *testing.T) {
 // Without --json, finish prints nothing and returns the command's error.
 func TestFinish_Text(t *testing.T) {
 	var out bytes.Buffer
-	ctx := &Context{Out: &out}
-	if err := ctx.finish(map[string]int{"n": 1}, nil); err != nil || out.Len() != 0 {
+	rt := testRuntime(t)
+	rt.Out, rt.Doc = &out, &out
+	err := rt.finish(map[string]int{"n": 1}, nil)
+	if err != nil || out.Len() != 0 {
 		t.Errorf("err %v, printed %q", err, out.String())
 	}
 }
@@ -48,9 +54,11 @@ func TestFinish_Text(t *testing.T) {
 // never printed.
 func TestEmit_RedactsCredentials(t *testing.T) {
 	var out bytes.Buffer
-	c := &Context{JSON: true, Out: &out}
+	rt := testRuntime(t)
+	rt.JSON, rt.Doc = true, &out
 	doc := map[string]string{"remote": "https://alice:not-a-real-token@example.invalid/o/r.git"}
-	if err := c.Emit(doc); err != nil {
+	err := rt.Emit(doc)
+	if err != nil {
 		t.Fatal(err)
 	}
 	if strings.Contains(out.String(), "not-a-real-token") || !strings.Contains(out.String(), "https://***@example.invalid/o/r.git") {
@@ -76,17 +84,21 @@ func TestConclude(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			var out bytes.Buffer
-			c := &Context{JSON: true, Out: &out}
+			rt := testRuntime(t)
+			rt.JSON, rt.Doc = true, &out
 			if tt.emit {
-				if err := c.Emit(map[string]bool{"done": true}); err != nil {
+				err := rt.Emit(map[string]bool{"done": true})
+				if err != nil {
 					t.Fatal(err)
 				}
 			}
-			if rc := Conclude(c, tt.err); rc != tt.wantRC {
+			rc := Conclude(rt, tt.err)
+			if rc != tt.wantRC {
 				t.Errorf("exit code %d, want %d", rc, tt.wantRC)
 			}
 			var got bytes.Buffer
-			if err := json.Compact(&got, out.Bytes()); err != nil {
+			err := json.Compact(&got, out.Bytes())
+			if err != nil {
 				t.Fatalf("stdout isn't one document: %v\n%s", err, out.String())
 			}
 			if got.String() != tt.want {
@@ -104,7 +116,8 @@ func TestWantsJSON(t *testing.T) {
 		"status --jsonx":      false,
 		"ws run app agent-1 ": false,
 	} {
-		if got := WantsJSON(strings.Fields(args)); got != want {
+		got := WantsJSON(strings.Fields(args))
+		if got != want {
 			t.Errorf("WantsJSON(%q) = %v, want %v", args, got, want)
 		}
 	}
@@ -117,7 +130,8 @@ func TestAsConfigValue(t *testing.T) {
 		t.Fatal(err)
 	}
 	data, _ := json.Marshal(v)
-	if got := string(data); !strings.Contains(got, `"timeout_per_repo":"5m0s"`) || !strings.Contains(got, `"retries":2`) {
+	got := string(data)
+	if !strings.Contains(got, `"timeout_per_repo":"5m0s"`) || !strings.Contains(got, `"retries":2`) {
 		t.Errorf("sync section = %s", got)
 	}
 }

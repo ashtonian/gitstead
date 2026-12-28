@@ -47,23 +47,29 @@ func (m *Muxy) openState(ctx context.Context, p Plan, app desktopApp, muxy func(
 		ids[id] = true
 	}
 	// A state gitstead can't read is refused now, not after waiting for it.
-	if _, err := loadMuxyState(path); err != nil && !errors.Is(err, fs.ErrNotExist) {
+	_, err := loadMuxyState(path)
+	if err != nil && !errors.Is(err, fs.ErrNotExist) {
 		return err
 	}
 	listed := func() bool {
-		st, err := loadMuxyState(path)
-		return err == nil && hasProjects(st, ids)
+		latest, loadErr := loadMuxyState(path)
+		ok := loadErr == nil && hasProjects(latest, ids)
+		return ok
 	}
 	if !listed() {
 		// The app lists a project only once it syncs the server's catalog.
-		if running, err := app.Running(ctx); err != nil {
-			return err
-		} else if !running {
-			if err := app.Launch(ctx); err != nil {
+		up, upErr := app.Running(ctx)
+		if upErr != nil {
+			return upErr
+		}
+		if !up {
+			err = app.Launch(ctx)
+			if err != nil {
 				return err
 			}
 		}
-		if err := waitFor(ctx, muxyAppWait, "the Muxy app to list the fleet's projects", listed); err != nil {
+		err = waitFor(ctx, muxyAppWait, "the Muxy app to list the fleet's projects", listed)
+		if err != nil {
 			return err
 		}
 	}
@@ -89,44 +95,61 @@ func (m *Muxy) openState(ctx context.Context, p Plan, app desktopApp, muxy func(
 	if running {
 		switch m.Opts.Restart {
 		case "never":
-			return errors.New("the Muxy app is running and launchers.muxy.restart is never: quit it and open again, or use open: layout")
+			err = errors.New("the Muxy app is running and launchers.muxy.restart is never: quit it and open again, or use open: layout")
+			return err
 		case "ask":
 			if !m.Env.Confirm(fmt.Sprintf("Quit and relaunch the Muxy app to open tabs in %d project(s)?", len(empty))) {
-				return errors.New("left the Muxy app alone; nothing was opened")
+				err = errors.New("left the Muxy app alone; nothing was opened")
+				return err
 			}
 		}
 		fmt.Fprintln(m.Env.Stdout, "Restarting the Muxy app to open the agents' tabs")
-		if err := app.Quit(ctx); err != nil {
+		err = app.Quit(ctx)
+		if err != nil {
 			return err
 		}
-		quit := func() bool { r, err := app.Running(ctx); return err == nil && !r }
-		if err := waitFor(ctx, muxyAppWait, "the Muxy app to quit (is a confirmation dialog open?)", quit); err != nil {
+		quit := func() bool {
+			up, upErr := app.Running(ctx)
+			gone := upErr == nil && !up
+			return gone
+		}
+		err = waitFor(ctx, muxyAppWait, "the Muxy app to quit (is a confirmation dialog open?)", quit)
+		if err != nil {
 			return err
 		}
 	}
 
-	if st, err = loadMuxyState(path); err != nil {
+	st, err = loadMuxyState(path)
+	if err != nil {
 		return err
 	}
 	for _, ws := range empty {
-		if err := addMuxyTabs(st, m.Projects[ws.Name], ws.Agents); err != nil {
+		err = addMuxyTabs(st, m.Projects[ws.Name], ws.Agents)
+		if err != nil {
 			return err
 		}
 	}
-	if running, err := app.Running(ctx); err != nil || running {
-		return errors.New("the Muxy app started again before its state was written; nothing was changed")
+	running, err = app.Running(ctx)
+	if err != nil || running {
+		err = errors.New("the Muxy app started again before its state was written; nothing was changed")
+		return err
 	}
 	backup, err := writeMuxyState(path, st)
 	if err != nil {
 		return err
 	}
-	if err := app.Launch(ctx); err != nil {
+	err = app.Launch(ctx)
+	if err != nil {
 		return err
 	}
 	for _, ws := range empty {
 		id, want := m.Projects[ws.Name], len(ws.Agents)
-		live := func() bool { return liveSessions(muxy, id) >= want }
-		if err := waitFor(ctx, muxySessionsWait, fmt.Sprintf("%d sessions in %s", want, ws.Name), live); err != nil {
+		live := func() bool {
+			ok := liveSessions(muxy, id) >= want
+			return ok
+		}
+		err = waitFor(ctx, muxySessionsWait, fmt.Sprintf("%d sessions in %s", want, ws.Name), live)
+		if err != nil {
 			return err
 		}
 		fmt.Fprintf(m.Env.Stdout, "%-12s %d tabs running\n", ws.Name, want)
@@ -141,11 +164,15 @@ func loadMuxyState(path string) (map[string]any, error) {
 		return nil, err
 	}
 	var st map[string]any
-	if err := json.Unmarshal(data, &st); err != nil {
-		return nil, fmt.Errorf("reading %s: %w", path, err)
+	err = json.Unmarshal(data, &st)
+	if err != nil {
+		err = fmt.Errorf("reading %s: %w", path, err)
+		return nil, err
 	}
-	if v, _ := st["version"].(float64); int(v) != muxyStateVersion {
-		return nil, fmt.Errorf("%s is version %v, not %d: Muxy changed its state format, so use launchers.muxy.open: layout instead", path, st["version"], muxyStateVersion)
+	v, _ := st["version"].(float64)
+	if int(v) != muxyStateVersion {
+		err = fmt.Errorf("%s is version %v, not %d: Muxy changed its state format, so use launchers.muxy.open: layout instead", path, st["version"], muxyStateVersion)
+		return nil, err
 	}
 	return st, nil
 }
@@ -154,7 +181,8 @@ func projectsOf(st map[string]any) []map[string]any {
 	list, _ := st["projects"].([]any)
 	var out []map[string]any
 	for _, p := range list {
-		if m, ok := p.(map[string]any); ok {
+		m, ok := p.(map[string]any)
+		if ok {
 			out = append(out, m)
 		}
 	}
@@ -164,16 +192,19 @@ func projectsOf(st map[string]any) []map[string]any {
 func hasProjects(st map[string]any, ids map[string]bool) bool {
 	found := 0
 	for _, p := range projectsOf(st) {
-		if id, _ := p["id"].(string); ids[id] {
+		id, _ := p["id"].(string)
+		if ids[id] {
 			found++
 		}
 	}
-	return found == len(ids)
+	ok := found == len(ids)
+	return ok
 }
 
 func tabsOf(st map[string]any, id string) []any {
 	for _, p := range projectsOf(st) {
-		if pid, _ := p["id"].(string); pid == id {
+		pid, _ := p["id"].(string)
+		if pid == id {
 			tabs, _ := p["tabs"].([]any)
 			return tabs
 		}
@@ -187,12 +218,14 @@ func tabsOf(st map[string]any, id string) []any {
 func addMuxyTabs(st map[string]any, id string, agents []Agent) error {
 	var project map[string]any
 	for _, p := range projectsOf(st) {
-		if pid, _ := p["id"].(string); pid == id {
+		pid, _ := p["id"].(string)
+		if pid == id {
 			project = p
 		}
 	}
 	if project == nil {
-		return fmt.Errorf("project %s isn't in the Muxy app's state", id)
+		err := fmt.Errorf("project %s isn't in the Muxy app's state", id)
+		return err
 	}
 	commands, _ := st["startup_commands"].(map[string]any)
 	if commands == nil {
@@ -236,7 +269,8 @@ func addMuxyTabs(st map[string]any, id string, agents []Agent) error {
 func newMuxyID() string {
 	b := make([]byte, 16)
 	_, _ = rand.Read(b)
-	return hex.EncodeToString(b)
+	text := hex.EncodeToString(b)
+	return text
 }
 
 // writeMuxyState saves st over the state file, keeping the previous one
@@ -247,7 +281,8 @@ func writeMuxyState(path string, st map[string]any) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	if err := os.WriteFile(backup, data, 0o600); err != nil {
+	err = os.WriteFile(backup, data, 0o600)
+	if err != nil {
 		return "", err
 	}
 	out, err := json.MarshalIndent(st, "", "  ")
@@ -255,10 +290,12 @@ func writeMuxyState(path string, st map[string]any) (string, error) {
 		return "", err
 	}
 	tmp := path + ".gitstead-tmp"
-	if err := os.WriteFile(tmp, append(out, '\n'), 0o600); err != nil {
+	err = os.WriteFile(tmp, append(out, '\n'), 0o600)
+	if err != nil {
 		return "", err
 	}
-	return backup, os.Rename(tmp, path)
+	err = os.Rename(tmp, path)
+	return backup, err
 }
 
 // liveSessions counts a project's live sessions; 0 when it can't tell.
@@ -269,7 +306,8 @@ func liveSessions(muxy func(...string) ([]byte, error), id string) int {
 	}
 	n := 0
 	for _, row := range strings.Split(string(out), "\n") {
-		if f := strings.Split(row, "\t"); len(f) > 2 && f[2] == "Live" {
+		f := strings.Split(row, "\t")
+		if len(f) > 2 && f[2] == "Live" {
 			n++
 		}
 	}
@@ -277,14 +315,18 @@ func liveSessions(muxy func(...string) ([]byte, error), id string) int {
 }
 
 func waitFor(ctx context.Context, timeout time.Duration, what string, done func() bool) error {
-	deadline := time.Now().Add(timeout)
+	uncancelled := context.WithoutCancel(ctx)
+	limit, stop := context.WithTimeout(uncancelled, timeout)
+	defer stop()
 	for !done() {
-		if time.Now().After(deadline) {
-			return fmt.Errorf("gave up after %s waiting for %s", timeout, what)
+		if limit.Err() != nil {
+			err := fmt.Errorf("gave up after %s waiting for %s", timeout, what)
+			return err
 		}
 		select {
 		case <-ctx.Done():
-			return ctx.Err()
+			err := ctx.Err()
+			return err
 		case <-time.After(time.Second):
 		}
 	}
@@ -296,12 +338,14 @@ type realApp struct{ env Env }
 
 func (realApp) StatePath() string {
 	home, _ := os.UserHomeDir()
-	return filepath.Join(home, "Library", "Application Support", "Muxy 2", "desktop-state.json")
+	joined := filepath.Join(home, "Library", "Application Support", "Muxy 2", "desktop-state.json")
+	return joined
 }
 
 func (realApp) Running(ctx context.Context) (bool, error) {
 	out, err := osascript(ctx, fmt.Sprintf(`application id %q is running`, muxyBundleID))
-	return out == "true", err
+	ok := out == "true"
+	return ok, err
 }
 
 func (realApp) Quit(ctx context.Context) error {
@@ -312,8 +356,10 @@ func (realApp) Quit(ctx context.Context) error {
 func (realApp) Launch(ctx context.Context) error {
 	ctx, cancel := context.WithTimeout(ctx, muxyAppWait)
 	defer cancel()
-	if out, err := exec.CommandContext(ctx, "open", "-b", muxyBundleID).CombinedOutput(); err != nil {
-		return fmt.Errorf("launching Muxy: %w: %s", err, strings.TrimSpace(string(out)))
+	out, err := exec.CommandContext(ctx, "open", "-b", muxyBundleID).CombinedOutput()
+	if err != nil {
+		err = fmt.Errorf("launching Muxy: %w: %s", err, strings.TrimSpace(string(out)))
+		return err
 	}
 	return nil
 }
@@ -323,7 +369,9 @@ func osascript(ctx context.Context, script string) (string, error) {
 	defer cancel()
 	out, err := exec.CommandContext(ctx, "osascript", "-e", script).CombinedOutput()
 	if err != nil {
-		return "", fmt.Errorf("osascript: %w: %s", err, strings.TrimSpace(string(out)))
+		err = fmt.Errorf("osascript: %w: %s", err, strings.TrimSpace(string(out)))
+		return "", err
 	}
-	return strings.TrimSpace(string(out)), nil
+	text := strings.TrimSpace(string(out))
+	return text, nil
 }

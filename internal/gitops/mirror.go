@@ -22,7 +22,7 @@ type MirrorOptions struct {
 	// moved to a commit that doesn't descend from it, as a force-push does --
 	// is kept, under refs/gitstead-rewritten/<time>/; 0 keeps none.
 	KeepRewritten time.Duration
-	// Now is when an update is made; nil for time.Now.
+	// Now is when an update is made. Required.
 	Now func() time.Time
 }
 
@@ -48,20 +48,26 @@ func Mirror(ctx context.Context, url, path string, opts MirrorOptions) (created 
 	if opts.SSHKey != "" && !repourl.IsHTTP(url) {
 		env = []string{gitSSHCommandEnv(opts.SSHKey)}
 	}
-	if _, err := os.Lstat(path); errors.Is(err, fs.ErrNotExist) {
+	_, err = os.Lstat(path)
+	if errors.Is(err, fs.ErrNotExist) {
 		err := staged(path, func(staging string) error {
-			return runClone(ctx, env, url, "clone", "--quiet", "--mirror", url, staging)
+			cloneErr := runClone(ctx, env, url, "clone", "--quiet", "--mirror", url, staging)
+			return cloneErr
 		})
 		if err != nil {
 			return false, err
 		}
 		created = true
 	} else {
-		if v, _ := Git(ctx, path, "config", "--bool", "remote.origin.mirror"); v != "true" {
-			return false, fmt.Errorf("%s: %w", path, ErrNotAMirror)
+		v, _ := Git(ctx, path, "config", "--bool", "remote.origin.mirror")
+		if v != "true" {
+			err = fmt.Errorf("%s: %w", path, ErrNotAMirror)
+			return false, err
 		}
-		if have, _ := Git(ctx, path, "remote", "get-url", "origin"); have != url {
-			if _, err := Git(ctx, path, "remote", "set-url", "origin", url); err != nil {
+		have, _ := Git(ctx, path, "remote", "get-url", "origin")
+		if have != url {
+			_, err = Git(ctx, path, "remote", "set-url", "origin", url)
+			if err != nil {
 				return false, err
 			}
 		}
@@ -69,20 +75,22 @@ func Mirror(ctx context.Context, url, path string, opts MirrorOptions) (created 
 		if err != nil {
 			return false, err
 		}
-		if _, err := gitWithEnv(ctx, path, env, "fetch", "--quiet", "--no-prune", "--no-prune-tags", "origin"); err != nil {
-			return false, fmt.Errorf("fetching %s: %w", repourl.Redact(url), err)
+		_, err = gitWithEnv(ctx, path, env, "fetch", "--quiet", "--no-prune", "--no-prune-tags", "origin")
+		if err != nil {
+			err = fmt.Errorf("fetching %s: %w", repourl.Redact(url), err)
+			return false, err
 		}
-		now := time.Now()
-		if opts.Now != nil {
-			now = opts.Now()
-		}
-		if err := keepRewritten(ctx, path, before, now, opts.KeepRewritten); err != nil {
-			return false, fmt.Errorf("keeping rewritten history: %w", err)
+		err = keepRewritten(ctx, path, before, opts.Now(), opts.KeepRewritten)
+		if err != nil {
+			err = fmt.Errorf("keeping rewritten history: %w", err)
+			return false, err
 		}
 	}
 	if opts.LFS {
-		if _, err := gitWithEnv(ctx, path, env, "lfs", "fetch", "--all", "origin"); err != nil {
-			return created, fmt.Errorf("fetching LFS content: %w", err)
+		_, err = gitWithEnv(ctx, path, env, "lfs", "fetch", "--all", "origin")
+		if err != nil {
+			err = fmt.Errorf("fetching LFS content: %w", err)
+			return created, err
 		}
 	}
 	return created, nil
@@ -96,7 +104,8 @@ func refTips(ctx context.Context, path string) (map[string]string, error) {
 	}
 	tips := map[string]string{}
 	for _, line := range strings.Split(out, "\n") {
-		if oid, ref, ok := strings.Cut(line, " "); ok {
+		oid, ref, ok := strings.Cut(line, " ")
+		if ok {
 			tips[ref] = oid
 		}
 	}
@@ -135,7 +144,8 @@ func keepRewritten(ctx context.Context, path string, before map[string]string, n
 			continue
 		}
 		kept, _, _ := strings.Cut(rest, "/")
-		if when, err := time.Parse(rewrittenStamp, kept); err == nil && when.Before(cutoff) {
+		when, stampErr := time.Parse(rewrittenStamp, kept)
+		if stampErr == nil && when.Before(cutoff) {
 			updates = append(updates, "delete "+ref)
 		}
 	}

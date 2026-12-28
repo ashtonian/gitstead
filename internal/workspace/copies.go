@@ -7,6 +7,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"time"
 
 	"github.com/ashtonian/gitstead/internal/config"
 	"github.com/ashtonian/gitstead/internal/gitops"
@@ -181,6 +182,8 @@ type Removal struct {
 	Discard bool
 	// Guard refuses a copy whose folder is, or holds, one gitstead keeps.
 	Guard pathutil.Guard
+	// Now names and dates the archive.
+	Now func() time.Time
 }
 
 // RemoveCopy deletes copy c from disk: a worktree from its repo, where its
@@ -201,7 +204,7 @@ func RemoveCopy(ctx context.Context, isolation string, c Copy, how Removal) (str
 		return "", err
 	}
 	rules := reconcile.IgnoredRules(c.Ignored)
-	opts := gitops.RemoveOptions{Discard: how.Discard, Repo: c.Repo, Guard: how.Guard, Ignored: rules}
+	opts := gitops.RemoveOptions{Discard: how.Discard, Repo: c.Repo, Guard: how.Guard, Ignored: rules, Now: how.Now}
 	if isolation == config.IsolationWorktree {
 		source := SourceOf(ctx, c)
 		if source == "" {

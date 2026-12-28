@@ -1,6 +1,8 @@
 package pathutil
 
 import (
+	"errors"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"strings"
@@ -68,4 +70,23 @@ func sameFile(a, b string) bool {
 	}
 	same := os.SameFile(first, second)
 	return same
+}
+
+// Resolved is p with its symlinks resolved, or only cleaned when they can't
+// be, as when nothing is there.
+func Resolved(p string) string {
+	r, err := filepath.EvalSymlinks(p)
+	if err == nil {
+		return r
+	}
+	clean := filepath.Clean(p)
+	return clean
+}
+
+// OnDisk reports whether something is at path. One that can't be read counts
+// as there; "" doesn't.
+func OnDisk(path string) bool {
+	_, err := os.Stat(path)
+	present := path != "" && !errors.Is(err, fs.ErrNotExist)
+	return present
 }

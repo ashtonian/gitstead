@@ -1,9 +1,10 @@
 package cmd
 
 import (
+	"cmp"
+	"context"
 	"errors"
 	"fmt"
-	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
@@ -11,29 +12,30 @@ import (
 	"github.com/ashtonian/gitstead/internal/config"
 	"github.com/ashtonian/gitstead/internal/ctxutil"
 	"github.com/ashtonian/gitstead/internal/gitops"
+	"github.com/ashtonian/gitstead/internal/reconcile"
 	"github.com/ashtonian/gitstead/internal/state"
 	"gopkg.in/yaml.v3"
 )
 
-func (c *RemoveCmd) Run(ctx *Context) error {
-	cfg, err := ctx.LoadConfig()
+func (c *RemoveCmd) Run(ctx context.Context, rt *Runtime) error {
+	cfg, err := rt.LoadConfig(ctx)
 	if err != nil {
 		return err
 	}
-	sel := selection{repos: c.Pattern, tag: c.Tag, set: c.Set}
-	if sel.empty() {
+	sel := reconcile.Selection{Repos: c.Pattern, Tag: c.Tag, Set: c.Set}
+	if sel.Empty() {
 		err = fmt.Errorf("specify a repo pattern, --tag, or --set")
 		return err
 	}
 
 	// Unlocked through the prompt and the archiving; the untracking is one
 	// locked write at the end.
-	st, err := ctx.LoadState()
+	st, err := rt.LoadState()
 	if err != nil {
 		return err
 	}
 
-	toRemove, err := selectRepos(cfg, st, sel)
+	toRemove, err := sel.Keys(cfg, st)
 	if err != nil {
 		return err
 	}
@@ -42,27 +44,25 @@ func (c *RemoveCmd) Run(ctx *Context) error {
 		return err
 	}
 
-	if !c.Yes && ctx.JSON {
+	if !c.Yes && rt.JSON {
 		err = errNeedsYes("remove")
 		return err
 	}
 	if !c.Yes {
-		fmt.Printf("Will remove %d repos from tracking:\n", len(toRemove))
+		fmt.Fprintf(rt.Out, "Will remove %d repos from tracking:\n", len(toRemove))
 		for _, k := range toRemove {
-			fmt.Printf("  %s\n", k)
+			fmt.Fprintf(rt.Out, "  %s\n", k)
 		}
 		switch {
 		case c.Delete:
-			fmt.Printf("  (will also delete from disk; unique work is archived to %s first)\n", cfg.Backup.ArchiveDir)
-			printReposIgnored(ctx.GoCtx(), cfg, st, toRemove)
+			fmt.Fprintf(rt.Out, "  (will also delete from disk; unique work is archived to %s first)\n", cfg.Backup.ArchiveDir)
+			printReposIgnored(ctx, rt.Out, cfg, st, toRemove)
 		case c.Archive:
-			fmt.Printf("  (will also move each clone into %s)\n", cfg.Backup.ArchiveDir)
+			fmt.Fprintf(rt.Out, "  (will also move each clone into %s)\n", cfg.Backup.ArchiveDir)
 		}
-		fmt.Print("Continue? (y/n): ")
-		var answer string
-		fmt.Scanln(&answer)
-		if answer != "y" && answer != "Y" {
-			fmt.Println("Cancelled.")
+		fmt.Fprint(rt.Out, "Continue? (y/n): ")
+		if !readYes(rt.In) {
+			fmt.Fprintln(rt.Out, "Cancelled.")
 			return nil
 		}
 	}
@@ -70,7 +70,7 @@ func (c *RemoveCmd) Run(ctx *Context) error {
 	var kept []targetError
 	var keptErrs []error
 	keep := func(key string, cause error) {
-		fmt.Fprintf(os.Stderr, "  %s: kept and still tracked: %v\n", key, cause)
+		fmt.Fprintf(rt.Err, "  %s: kept and still tracked: %v\n", key, cause)
 		kept = append(kept, targetError{key, cause.Error()})
 		keptErrs = append(keptErrs, cause)
 	}
@@ -89,25 +89,25 @@ func (c *RemoveCmd) Run(ctx *Context) error {
 			untrack[key] = repo.LocalPath
 			return nil
 		}
-		taken, removeErr := take(ctx.GoCtx(), key, repo.LocalPath)
+		taken, removeErr := take(ctx, key, repo.LocalPath)
 		if removeErr != nil {
 			return removeErr
 		}
 		defer taken.release()
-		rctx, cancel := ctxutil.WithTimeout(ctx.GoCtx(), cfg.Sync.CloneTimeout)
+		rctx, cancel := ctxutil.WithTimeout(ctx, cfg.Sync.CloneTimeout)
 		defer cancel()
 		timedOut := func(cause error) error {
 			bounded := ctxutil.TimedOut(rctx, cause, "archiving "+repo.LocalPath, cfg.Sync.CloneTimeout, "sync.clone_timeout")
 			return bounded
 		}
 		if !c.Delete {
-			entry, archiveErr := archiveClone(rctx, ctx.Logger(), cfg.Backup.ArchiveDir, key, repo.LocalPath)
+			entry, archiveErr := archiveClone(rctx, rt.Logger(ctx), cfg.Backup.ArchiveDir, key, repo.LocalPath, rt.Now())
 			if archiveErr != nil {
 				archiveErr = timedOut(archiveErr)
 				return archiveErr
 			}
 			if entry != nil {
-				fmt.Printf("  Moved %s to %s (gitstead archives restore %s)\n", repo.LocalPath, entry.Path, entry.ID)
+				fmt.Fprintf(rt.Out, "  Moved %s to %s (gitstead archives restore %s)\n", repo.LocalPath, entry.Path, entry.ID)
 				archives = append(archives, *entry)
 			}
 			untrack[key] = repo.LocalPath
@@ -119,21 +119,21 @@ func (c *RemoveCmd) Run(ctx *Context) error {
 			removeErr = timedOut(removeErr)
 			return removeErr
 		}
-		opts := gitops.RemoveOptions{KeepHistory: taken.leansOn, Repo: key, Guard: taken.guard, Ignored: rules}
+		opts := gitops.RemoveOptions{KeepHistory: taken.leansOn, Repo: key, Guard: taken.guard, Ignored: rules, Now: rt.Now}
 		archived, removeErr := gitops.RemoveClone(rctx, repo.LocalPath, cfg.Backup.ArchiveDir, key, opts)
 		if removeErr != nil {
 			removeErr = timedOut(removeErr)
 			return removeErr
 		}
 		if archived != "" {
-			fmt.Printf("  Archived unique work of %s to %s\n", key, archived)
+			fmt.Fprintf(rt.Out, "  Archived unique work of %s to %s\n", key, archived)
 			entry := archiveEntry(archived, key, repo.LocalPath)
 			archives = append(archives, entry)
 		}
 		if went != "" {
 			went = ", with " + went
 		}
-		fmt.Printf("  Deleted %s%s\n", repo.LocalPath, went)
+		fmt.Fprintf(rt.Out, "  Deleted %s%s\n", repo.LocalPath, went)
 		untrack[key] = repo.LocalPath
 		return nil
 	}
@@ -166,7 +166,7 @@ func (c *RemoveCmd) Run(ctx *Context) error {
 		}
 		return nil
 	}
-	err = st.Update(ctx.GoCtx(), cfg.LockTimeout, untrackAll)
+	err = st.Update(ctx, cfg.LockTimeout, untrackAll)
 	if err != nil {
 		return err
 	}
@@ -179,8 +179,8 @@ func (c *RemoveCmd) Run(ctx *Context) error {
 		_, ok := untrack[key]
 		if ok && st.Repos[key] == nil {
 			removed = append(removed, key)
-			logEvent(ctx, "remove", key, "")
-			fmt.Printf("  Removed %s\n", key)
+			rt.journal(ctx).Record(ctx, "remove", key, "")
+			fmt.Fprintf(rt.Out, "  Removed %s\n", key)
 		}
 	}
 	keptKeys := make([]string, 0, len(kept))
@@ -190,57 +190,57 @@ func (c *RemoveCmd) Run(ctx *Context) error {
 	// Other machines reading the manifest no longer clone it; the ones that
 	// have it keep it, as with a repos: entry dropped.
 	keptErr := outcomeOf(keptErrs, len(toRemove), "repos could not be deleted or archived and are still tracked: %s", strings.Join(keptKeys, ", "))
-	manifestErr := dropFromManifest(ctx.GoCtx(), cfg, removed...)
+	manifestErr := dropFromManifest(ctx, cfg, removed...)
 	err = errors.Join(keptErr, manifestErr)
 	doc := struct {
 		Removed  []string             `json:"removed"`
 		Kept     []targetError        `json:"kept,omitempty"`
 		Archives []state.ArchiveEntry `json:"archives,omitempty"`
 	}{removed, kept, archives}
-	err = ctx.finish(doc, err)
+	err = rt.finish(doc, err)
 	return err
 }
 
-func (c *ConfigCmd) Run(ctx *Context) error {
+func (c *ConfigCmd) Run(ctx context.Context, rt *Runtime) error {
 	if c.ShowPath {
-		fmt.Println(ctx.ConfigPath())
-		doc := map[string]string{"path": ctx.ConfigPath()}
-		err := ctx.finish(doc, nil)
+		fmt.Fprintln(rt.Out, rt.ConfigPath())
+		doc := map[string]string{"path": rt.ConfigPath()}
+		err := rt.finish(doc, nil)
 		return err
 	}
 	if c.Validate {
-		cfg, err := ctx.LoadConfig()
+		cfg, err := rt.LoadConfig(ctx)
 		if err != nil {
 			return err
 		}
-		fmt.Println("Config is valid.")
-		doc := map[string]any{"path": ctx.ConfigPath(), "files": cfg.Files(), "valid": true}
-		err = ctx.finish(doc, nil)
+		fmt.Fprintln(rt.Out, "Config is valid.")
+		doc := map[string]any{"path": rt.ConfigPath(), "files": cfg.Files(), "valid": true}
+		err = rt.finish(doc, nil)
 		return err
 	}
-	if c.Edit && ctx.JSON {
+	if c.Edit && rt.JSON {
 		err := errNoJSON("config --edit")
 		return err
 	}
 	if c.Edit {
 		// A config that doesn't load is what you'd be editing to fix.
-		cfg, _ := ctx.LoadConfig()
-		editor := editorFor(cfg)
+		cfg, _ := rt.LoadConfig(ctx)
+		editor := editorFor(rt.Getenv, cfg)
 		if editor == "" {
 			editor = "vi"
 		}
-		path := ctx.ConfigPath()
-		err := runEditor(editor, path, filepath.Dir(path))
+		path := rt.ConfigPath()
+		err := runEditor(rt.In, rt.Out, rt.Err, editor, path, filepath.Dir(path))
 		return err
 	}
 
-	cfg, err := ctx.LoadConfig()
+	cfg, err := rt.LoadConfig(ctx)
 	if err != nil {
 		return err
 	}
 
 	if c.ForRepo != "" {
-		err = c.showForRepo(ctx, cfg)
+		err = c.showForRepo(rt, cfg)
 		return err
 	}
 
@@ -265,7 +265,7 @@ func (c *ConfigCmd) Run(ctx *Context) error {
 		return err
 	}
 	files := cfg.Files()
-	if ctx.JSON {
+	if rt.JSON {
 		// The config file's own keys, not Go's field names.
 		var doc map[string]any
 		err = yaml.Unmarshal(out, &doc)
@@ -276,35 +276,35 @@ func (c *ConfigCmd) Run(ctx *Context) error {
 		if len(sections) > 0 {
 			doc["machine_applied"] = applied
 		}
-		err = ctx.Emit(doc)
+		err = rt.Emit(doc)
 		return err
 	}
 	if len(files) == 0 {
-		fmt.Printf("# No config file at %s: the defaults and environment apply.\n", tildify(ctx.ConfigPath()))
+		fmt.Fprintf(rt.Out, "# No config file at %s: the defaults and environment apply.\n", rt.tildify(rt.ConfigPath()))
 	} else {
 		shown := make([]string, len(files))
 		for i, f := range files {
-			shown[i] = tildify(f)
+			shown[i] = rt.tildify(f)
 		}
-		fmt.Printf("# Files read, in merge order: %s\n", strings.Join(shown, ", "))
+		fmt.Fprintf(rt.Out, "# Files read, in merge order: %s\n", strings.Join(shown, ", "))
 	}
 	switch {
 	case applied && len(cfg.Machines[machine].Aliases) > 0:
-		fmt.Printf("# Machine %q, also %s: its machines: section is applied below (sections: %s).\n", machine, strings.Join(cfg.Machines[machine].Aliases, ", "), strings.Join(sections, ", "))
+		fmt.Fprintf(rt.Out, "# Machine %q, also %s: its machines: section is applied below (sections: %s).\n", machine, strings.Join(cfg.Machines[machine].Aliases, ", "), strings.Join(sections, ", "))
 	case applied:
-		fmt.Printf("# Machine %q: its machines: section is applied below (sections: %s).\n", machine, strings.Join(sections, ", "))
+		fmt.Fprintf(rt.Out, "# Machine %q: its machines: section is applied below (sections: %s).\n", machine, strings.Join(sections, ", "))
 	case len(sections) > 0:
-		fmt.Printf("# Machine %q has no machines: section; the top-level settings apply (sections: %s).\n", machine, strings.Join(sections, ", "))
+		fmt.Fprintf(rt.Out, "# Machine %q has no machines: section; the top-level settings apply (sections: %s).\n", machine, strings.Join(sections, ", "))
 	}
-	fmt.Print(string(out))
+	fmt.Fprint(rt.Out, string(out))
 	return nil
 }
 
 // showForRepo prints the config as it resolves for the repo --for-repo
 // names.
-func (c *ConfigCmd) showForRepo(ctx *Context, cfg *config.Config) error {
+func (c *ConfigCmd) showForRepo(rt *Runtime, cfg *config.Config) error {
 	rule := ""
-	st, err := ctx.LoadState()
+	st, err := rt.LoadState()
 	if err == nil {
 		r, ok := st.Repos[c.ForRepo]
 		if ok {
@@ -315,7 +315,7 @@ func (c *ConfigCmd) showForRepo(ctx *Context, cfg *config.Config) error {
 	remoteSync := cfg.RemoteSyncFor(c.ForRepo, rule)
 	account := cfg.AccountFor(c.ForRepo, rule)
 	sshKey := cfg.ResolveSSHKey(c.ForRepo, rule)
-	if ctx.JSON {
+	if rt.JSON {
 		doc := map[string]any{
 			"repo": c.ForRepo, "discovered_by": rule, "path_template": resolved.PathTemplate,
 			"ssh_key": sshKey,
@@ -337,47 +337,47 @@ func (c *ConfigCmd) showForRepo(ctx *Context, cfg *config.Config) error {
 			doc["account"] = account.Name
 			doc["user.name"], doc["user.email"] = account.Git.Name, account.Git.Email
 		}
-		err = ctx.Emit(doc)
+		err = rt.Emit(doc)
 		return err
 	}
-	fmt.Printf("Resolved config for %s:\n", c.ForRepo)
+	fmt.Fprintf(rt.Out, "Resolved config for %s:\n", c.ForRepo)
 	if rule != "" {
-		fmt.Printf("  discovered_by: %s\n", rule)
+		fmt.Fprintf(rt.Out, "  discovered_by: %s\n", rule)
 	}
-	fmt.Printf("  path_template: %s\n", resolved.PathTemplate)
-	fmt.Printf("  ssh_key: %s\n", sshKey)
+	fmt.Fprintf(rt.Out, "  path_template: %s\n", resolved.PathTemplate)
+	fmt.Fprintf(rt.Out, "  ssh_key: %s\n", sshKey)
 	if account == nil {
-		fmt.Println("  account: (none; your global git identity applies)")
+		fmt.Fprintln(rt.Out, "  account: (none; your global git identity applies)")
 	}
 	if account != nil {
-		fmt.Printf("  account: %s\n", account.Name)
-		fmt.Printf("  user.name: %s\n", orInherited(account.Git.Name))
-		fmt.Printf("  user.email: %s\n", orInherited(account.Git.Email))
+		fmt.Fprintf(rt.Out, "  account: %s\n", account.Name)
+		fmt.Fprintf(rt.Out, "  user.name: %s\n", cmp.Or(account.Git.Name, "(inherited)"))
+		fmt.Fprintf(rt.Out, "  user.email: %s\n", cmp.Or(account.Git.Email, "(inherited)"))
 	}
-	fmt.Printf("  sync.timeout_per_repo: %s\n", resolved.Sync.TimeoutPerRepo)
-	fmt.Printf("  sync.min_fetch_interval: %s\n", resolved.Sync.MinFetchInterval)
-	fmt.Printf("  backup.enabled: %v\n", resolved.Backup.Enabled)
-	fmt.Printf("  backup.strategy: %s\n", resolved.Backup.Strategy)
-	fmt.Printf("  remote_sync.enabled: %v\n", remoteSync.Enabled)
+	fmt.Fprintf(rt.Out, "  sync.timeout_per_repo: %s\n", resolved.Sync.TimeoutPerRepo)
+	fmt.Fprintf(rt.Out, "  sync.min_fetch_interval: %s\n", resolved.Sync.MinFetchInterval)
+	fmt.Fprintf(rt.Out, "  backup.enabled: %v\n", resolved.Backup.Enabled)
+	fmt.Fprintf(rt.Out, "  backup.strategy: %s\n", resolved.Backup.Strategy)
+	fmt.Fprintf(rt.Out, "  remote_sync.enabled: %v\n", remoteSync.Enabled)
 	return nil
 }
 
 // detectGitHubCLI returns the logged-in GitHub user if the gh CLI is installed
 // and authenticated (so `gh auth token` works), else ("", false). clone uses
 // it to search github.com with no provider configured.
-func detectGitHubCLI(ctx *Context) (string, bool) {
+func detectGitHubCLI(ctx context.Context, rt *Runtime) (string, bool) {
 	_, err := exec.LookPath("gh")
 	if err != nil {
 		return "", false
 	}
 	// Each call is bounded as a provider's API requests are.
 	timeout := config.Defaults().Sync.APITimeout
-	cfg, err := ctx.LoadConfig()
+	cfg, err := rt.LoadConfig(ctx)
 	if err == nil {
 		timeout = cfg.Sync.APITimeout
 	}
 	gh := func(args ...string) ([]byte, error) {
-		cctx, cancel := ctxutil.WithTimeout(ctx.GoCtx(), timeout)
+		cctx, cancel := ctxutil.WithTimeout(ctx, timeout)
 		defer cancel()
 		command := exec.CommandContext(cctx, "gh", args...)
 		stdout, runErr := command.Output()

@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/ashtonian/gitstead/internal/config"
+	"github.com/ashtonian/gitstead/internal/human"
 	"github.com/ashtonian/gitstead/internal/pathtemplate"
 	"github.com/ashtonian/gitstead/internal/repourl"
 	"github.com/ashtonian/gitstead/internal/scheduler"
@@ -61,7 +62,8 @@ const DefaultScheduleInterval = 15 * time.Minute
 
 // Interval is how often the background sync runs.
 func (a Answers) Interval() time.Duration {
-	if d, err := time.ParseDuration(a.ScheduleInterval); err == nil {
+	d, err := time.ParseDuration(a.ScheduleInterval)
+	if err == nil {
 		return d
 	}
 	return DefaultScheduleInterval
@@ -121,7 +123,8 @@ type Track struct {
 
 // Narrowed reports whether t keeps only some of the owner's repos.
 func (t Track) Narrowed() bool {
-	return len(t.Languages) > 0 || len(t.Topics) > 0 || len(t.Names) > 0 || t.NamePattern != "" || len(t.Skip) > 0
+	narrowed := len(t.Languages) > 0 || len(t.Topics) > 0 || len(t.Names) > 0 || t.NamePattern != "" || len(t.Skip) > 0
+	return narrowed
 }
 
 // Owners are the owners an account covers: the ones it tracks.
@@ -147,55 +150,75 @@ func (a Account) Tracks(owner string) bool {
 
 // Validate checks answers before they are rendered.
 func (a Answers) Validate() error {
-	if w := a.Workspaces; w != nil {
-		if err := w.validate(); err != nil {
-			return fmt.Errorf("workspaces: %w", err)
+	w := a.Workspaces
+	if w != nil {
+		err := w.validate()
+		if err != nil {
+			err = fmt.Errorf("workspaces: %w", err)
+			return err
 		}
 	}
 	if a.BaseDir == "" {
-		return fmt.Errorf("base_dir is empty")
+		err := fmt.Errorf("base_dir is empty")
+		return err
 	}
 	if a.ScheduleInterval != "" {
 		d, err := time.ParseDuration(a.ScheduleInterval)
 		if err != nil {
-			return fmt.Errorf("schedule_interval %q: %w", a.ScheduleInterval, err)
+			err = fmt.Errorf("schedule_interval %q: %w", a.ScheduleInterval, err)
+			return err
 		}
-		if err := scheduler.ValidInterval(d); err != nil {
-			return fmt.Errorf("schedule_interval: %w", err)
+		err = scheduler.ValidInterval(d)
+		if err != nil {
+			err = fmt.Errorf("schedule_interval: %w", err)
+			return err
 		}
 	}
-	if _, ok := config.Layouts[a.Layout]; !ok && a.Layout != "custom" {
-		return fmt.Errorf("layout %q is not one of owner/name, host/owner/name, name or custom", a.Layout)
+	_, ok := config.Layouts[a.Layout]
+	if !ok && a.Layout != "custom" {
+		err := fmt.Errorf("layout %q is not one of owner/name, host/owner/name, name or custom", a.Layout)
+		return err
 	}
 	names := map[string]bool{}
 	for _, acct := range a.Accounts {
 		switch {
 		case acct.Name == "":
-			return fmt.Errorf("an account has no name")
+			err := fmt.Errorf("an account has no name")
+			return err
 		case names[acct.Name]:
-			return fmt.Errorf("two accounts are named %q", acct.Name)
+			err := fmt.Errorf("two accounts are named %q", acct.Name)
+			return err
 		case acct.Host == "":
-			return fmt.Errorf("account %q has no host", acct.Name)
+			err := fmt.Errorf("account %q has no host", acct.Name)
+			return err
 		case acct.Type != "github" && acct.Type != "gitlab" && acct.Type != "gitea":
-			return fmt.Errorf("account %q: type %q is not github, gitlab or gitea", acct.Name, acct.Type)
+			err := fmt.Errorf("account %q: type %q is not github, gitlab or gitea", acct.Name, acct.Type)
+			return err
 		case acct.Protocol != "ssh" && acct.Protocol != "https":
-			return fmt.Errorf("account %q: protocol %q is not ssh or https", acct.Name, acct.Protocol)
+			err := fmt.Errorf("account %q: protocol %q is not ssh or https", acct.Name, acct.Protocol)
+			return err
 		}
 		names[acct.Name] = true
 		for _, t := range acct.Track {
 			if t.Kind != "self" && t.Kind != "org" && t.Kind != "group" {
-				return fmt.Errorf("account %q: owner %q has kind %q, not self, org or group", acct.Name, t.Owner, t.Kind)
+				err := fmt.Errorf("account %q: owner %q has kind %q, not self, org or group", acct.Name, t.Owner, t.Kind)
+				return err
 			}
-			if _, err := regexp.Compile(t.NamePattern); err != nil {
-				return fmt.Errorf("account %q: owner %q: name_pattern: %w", acct.Name, t.Owner, err)
+			_, err := regexp.Compile(t.NamePattern)
+			if err != nil {
+				err = fmt.Errorf("account %q: owner %q: name_pattern: %w", acct.Name, t.Owner, err)
+				return err
 			}
 			for _, g := range t.Names {
-				if err := config.CheckNameGlob(g); err != nil {
-					return fmt.Errorf("account %q: owner %q: names: %w", acct.Name, t.Owner, err)
+				err = config.CheckNameGlob(g)
+				if err != nil {
+					err = fmt.Errorf("account %q: owner %q: names: %w", acct.Name, t.Owner, err)
+					return err
 				}
 			}
 			if slices.Contains(t.Skip, "") {
-				return fmt.Errorf("account %q: owner %q: skip: an empty name", acct.Name, t.Owner)
+				err = fmt.Errorf("account %q: owner %q: skip: an empty name", acct.Name, t.Owner)
+				return err
 			}
 		}
 	}
@@ -204,26 +227,32 @@ func (a Answers) Validate() error {
 
 func (w Workspaces) validate() error {
 	if w.Root == "" {
-		return fmt.Errorf("root is empty")
+		err := fmt.Errorf("root is empty")
+		return err
 	}
 	if w.Agents < 1 || w.Agents > 64 {
-		return fmt.Errorf("agents is %d, not 1 to 64", w.Agents)
+		err := fmt.Errorf("agents is %d, not 1 to 64", w.Agents)
+		return err
 	}
 	names := map[string]bool{}
 	for _, p := range w.Profiles {
 		if p.Name == "" || strings.TrimSpace(p.Command) == "" {
-			return fmt.Errorf("an agent profile needs a name and a command")
+			err := fmt.Errorf("an agent profile needs a name and a command")
+			return err
 		}
 		if names[p.Name] {
-			return fmt.Errorf("two agent profiles are named %q", p.Name)
+			err := fmt.Errorf("two agent profiles are named %q", p.Name)
+			return err
 		}
 		names[p.Name] = true
 	}
 	if w.Agent != "" && !names[w.Agent] {
-		return fmt.Errorf("agent %q isn't one of the profiles", w.Agent)
+		err := fmt.Errorf("agent %q isn't one of the profiles", w.Agent)
+		return err
 	}
 	if !slices.Contains(config.BuiltinLaunchers, w.Launcher) {
-		return fmt.Errorf("launcher %q is not one of %s", w.Launcher, strings.Join(config.BuiltinLaunchers, ", "))
+		err := fmt.Errorf("launcher %q is not one of %s", w.Launcher, strings.Join(config.BuiltinLaunchers, ", "))
+		return err
 	}
 	return nil
 }
@@ -238,7 +267,7 @@ func (w Workspaces) validate() error {
 func Defaults(det Detected, existing *config.Config, home string) Answers {
 	a := Answers{
 		BaseDir: "~/repos", Layout: "host/owner/name",
-		Backups: true, Schedule: true, ScheduleInterval: scheduler.FormatInterval(DefaultScheduleInterval), Linger: true,
+		Backups: true, Schedule: true, ScheduleInterval: human.Interval(DefaultScheduleInterval), Linger: true,
 		ReconcileAuto: "safe", Cleanup: "mark_stale",
 	}
 	if existing != nil {
@@ -255,7 +284,7 @@ func Defaults(det Detected, existing *config.Config, home string) Answers {
 		a.Schedule = det.Schedule != nil
 	}
 	if det.Schedule != nil {
-		a.ScheduleInterval = scheduler.FormatInterval(det.Schedule.Interval)
+		a.ScheduleInterval = human.Interval(det.Schedule.Interval)
 	}
 	if det.OtherSchedule != "" {
 		a.Schedule = false
@@ -265,7 +294,10 @@ func Defaults(det Detected, existing *config.Config, home string) Answers {
 	}
 	a.Workspaces = defaultWorkspaces(det, existing, home)
 	a.Shell = det.ShellRC != nil && !det.ShellIntegrated
-	own := slices.ContainsFunc(a.Accounts, func(acct Account) bool { return acct.SSHKey != "" || acct.Git.Email != "" })
+	own := slices.ContainsFunc(a.Accounts, func(acct Account) bool {
+		known := acct.SSHKey != "" || acct.Git.Email != ""
+		return known
+	})
 	a.GitIncludes = det.GitIncludes || len(a.Accounts) > 1 && own
 	a.Clone = len(a.Accounts) > 0
 	return a
@@ -276,15 +308,17 @@ func Defaults(det Detected, existing *config.Config, home string) Answers {
 func defaultWorkspaces(det Detected, existing *config.Config, home string) *Workspaces {
 	if existing != nil && (len(existing.Agents) > 0 || len(existing.Workspaces) > 0) {
 		d := existing.WorkspaceDefaults
-		return &Workspaces{
+		workspaces := &Workspaces{
 			Root: tildePath(d.Root, home), Agents: d.Agents, Profiles: existing.Agents,
 			Agent: d.Agent, Launcher: existing.Launchers.Default,
 		}
+		return workspaces
 	}
 	if len(det.Agents) == 0 {
 		return nil
 	}
-	return &Workspaces{Root: "~/workspaces", Agents: 2, Profiles: det.Agents, Launcher: "auto"}
+	workspaces := &Workspaces{Root: "~/workspaces", Agents: 2, Profiles: det.Agents, Launcher: "auto"}
+	return workspaces
 }
 
 func detectedAccounts(det Detected) []Account {
@@ -301,7 +335,8 @@ func detectedAccounts(det Detected) []Account {
 			Protocol: "https",
 		}
 		// `gh auth token --user` reads only a login gh stores.
-		if env := gh.TokenEnv(); env != "" {
+		env := gh.TokenEnv()
+		if env != "" {
 			acct.TokenEnv = env
 		} else {
 			acct.TokenCommand = fmt.Sprintf("gh auth token --hostname %s --user %s", gh.Host, gh.Login)
@@ -385,8 +420,9 @@ func existingAccounts(cfg *config.Config) []Account {
 
 // trackOf is the Track rule r describes for owner.
 func trackOf(r config.DiscoveryRule, owner, kind string) Track {
-	return Track{Owner: owner, Kind: kind, Rule: r.Name, Languages: r.Languages, Topics: r.Topics, Names: r.Names,
+	track := Track{Owner: owner, Kind: kind, Rule: r.Name, Languages: r.Languages, Topics: r.Topics, Names: r.Names,
 		NamePattern: r.NamePattern, Skip: r.Skip}
+	return track
 }
 
 // ruleKind is what a discovery rule covers, as setup sees it: an
@@ -418,7 +454,8 @@ func (a Account) Manages(r config.DiscoveryRule) bool {
 	case "org", "group", "self":
 		return true
 	case "user":
-		return a.Login == "" || strings.EqualFold(r.User, a.Login)
+		manages := a.Login == "" || strings.EqualFold(r.User, a.Login)
+		return manages
 	}
 	return false
 }
@@ -444,7 +481,8 @@ func AdoptCandidates(det Detected, a Answers, tracked map[string]bool, home stri
 // the ones setup adopts unless told otherwise.
 func UnderBaseDir(c Clone, a Answers, home string) bool {
 	rel, err := filepath.Rel(expandFrom(a.BaseDir, home), c.Path)
-	return err == nil && filepath.IsLocal(rel)
+	under := err == nil && filepath.IsLocal(rel)
+	return under
 }
 
 func covered(c Clone, a Answers) bool {
@@ -473,7 +511,8 @@ func templatePath(c Clone, a Answers, home string) string {
 	if err != nil {
 		return ""
 	}
-	return filepath.Join(expandFrom(a.BaseDir, home), rel)
+	path := filepath.Join(expandFrom(a.BaseDir, home), rel)
+	return path
 }
 
 func layoutOf(cfg *config.Config) string {
@@ -490,8 +529,10 @@ func layoutOf(cfg *config.Config) string {
 
 // tildePath writes a path under home as ~/..., the way people write config.
 func tildePath(path, home string) string {
-	if rel, err := filepath.Rel(home, path); err == nil && filepath.IsLocal(rel) {
-		return filepath.Join("~", rel)
+	rel, err := filepath.Rel(home, path)
+	if err == nil && filepath.IsLocal(rel) {
+		path2 := filepath.Join("~", rel)
+		return path2
 	}
 	return path
 }
@@ -501,7 +542,8 @@ func expandFrom(path, home string) string {
 		return home
 	}
 	if strings.HasPrefix(path, "~/") {
-		return filepath.Join(home, path[2:])
+		path2 := filepath.Join(home, path[2:])
+		return path2
 	}
 	return path
 }

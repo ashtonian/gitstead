@@ -42,13 +42,13 @@ func GiteaAPI(cfg config.Provider, apiTimeout time.Duration) (string, *http.Clie
 }
 
 // NewGiteaProvider creates a Gitea/Forgejo provider.
-func NewGiteaProvider(cfg config.Provider, apiTimeout time.Duration) (*GiteaProvider, error) {
+func NewGiteaProvider(ctx context.Context, cfg config.Provider, apiTimeout time.Duration) (*GiteaProvider, error) {
 	base, httpClient, err := GiteaAPI(cfg, apiTimeout)
 	if err != nil {
 		return nil, err
 	}
 	opts := []gitea.ClientOption{gitea.SetHTTPClient(httpClient)}
-	tok, err := ResolveToken(cfg)
+	tok, err := ResolveToken(ctx, cfg)
 	if err != nil {
 		return nil, err
 	}

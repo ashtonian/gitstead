@@ -2,10 +2,8 @@ package cmd
 
 import (
 	"context"
-	"os"
 
 	"charm.land/huh/v2"
-	"golang.org/x/term"
 )
 
 // Picker puts a choice to whoever is at the terminal: title, and note
@@ -13,27 +11,25 @@ import (
 // option chosen; huh.ErrUserAborted when they leave without choosing.
 type Picker func(ctx context.Context, title, note string, options []string) (int, error)
 
-// picker is how c asks whoever is at the terminal to choose (Context.Pick);
+// picker is how rt asks whoever is at the terminal to choose (Pick);
 // nil when no one is there to ask: --json, or stdin or stderr not a
 // terminal, as in a script or under an agent.
-func (c *Context) picker() Picker {
-	if c.Pick != nil {
-		return c.Pick
+func (rt *Runtime) picker() Picker {
+	if rt.Pick != nil {
+		return rt.Pick
 	}
-	if c.JSON {
+	if rt.JSON {
 		return nil
 	}
-	stdin := term.IsTerminal(int(os.Stdin.Fd()))
-	stderr := term.IsTerminal(int(os.Stderr.Fd()))
-	if !stdin || !stderr {
+	if !isTerminal(rt.In) || !isTerminal(rt.Err) {
 		return nil
 	}
-	return terminalPicker
+	return rt.pickOnTerminal
 }
 
-// terminalPicker asks with a huh select drawn on stderr: stdout may carry a
+// pickOnTerminal asks with a huh select drawn on stderr: stdout may carry a
 // command's answer, often into $(...).
-func terminalPicker(ctx context.Context, title, note string, options []string) (int, error) {
+func (rt *Runtime) pickOnTerminal(ctx context.Context, title, note string, options []string) (int, error) {
 	opts := make([]huh.Option[int], 0, len(options))
 	for i, o := range options {
 		opt := huh.NewOption(o, i)
@@ -44,7 +40,7 @@ func terminalPicker(ctx context.Context, title, note string, options []string) (
 	if note != "" {
 		sel = sel.Description(note)
 	}
-	form := huh.NewForm(huh.NewGroup(sel)).WithOutput(os.Stderr)
+	form := huh.NewForm(huh.NewGroup(sel)).WithInput(rt.In).WithOutput(rt.Err)
 	err := form.RunWithContext(ctx)
 	if err != nil {
 		return 0, err

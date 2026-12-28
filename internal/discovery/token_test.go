@@ -1,6 +1,10 @@
 package discovery
 
 import (
+	"context"
+	"errors"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -30,7 +34,7 @@ func TestResolveToken(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			got, err := resolveToken(tt.cfg, "GITMGR_TEST_DEFAULT")
+			got, err := resolveToken(t.Context(), tt.cfg, "GITMGR_TEST_DEFAULT")
 			if tt.wantErr != "" {
 				if err == nil || !strings.Contains(err.Error(), tt.wantErr) {
 					t.Fatalf("err = %v, want %q", err, tt.wantErr)
@@ -45,8 +49,24 @@ func TestResolveToken(t *testing.T) {
 }
 
 func TestResolveToken_NoSourceNoDefaultIsAnonymous(t *testing.T) {
-	got, err := resolveToken(config.Provider{}, "GITMGR_TEST_UNSET_DEFAULT")
+	got, err := resolveToken(t.Context(), config.Provider{}, "GITMGR_TEST_UNSET_DEFAULT")
 	if got != "" || err != nil {
 		t.Fatalf("got %q, %v; want no token and no error", got, err)
+	}
+}
+
+// Cancelling the command that needs a token stops its token_command, which may
+// be waiting on a prompt.
+func TestResolveToken_CancelledStopsTheCommand(t *testing.T) {
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	ran := filepath.Join(t.TempDir(), "ran")
+	got, err := resolveToken(ctx, config.Provider{Name: "work", TokenCommand: "touch " + ran + "; echo late"})
+	if got != "" || !errors.Is(err, context.Canceled) {
+		t.Errorf("got %q, %v; want no token and the cancellation", got, err)
+	}
+	_, err = os.Stat(ran)
+	if !os.IsNotExist(err) {
+		t.Errorf("the command ran: %v", err)
 	}
 }

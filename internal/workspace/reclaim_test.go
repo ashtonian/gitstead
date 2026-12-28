@@ -197,7 +197,8 @@ func TestInspectHeldLinkedWorktrees(t *testing.T) {
 		if got.Err != nil || len(got.Worktrees) != 1 || !samePath(got.Worktrees[0], elsewhere) {
 			t.Errorf("worktrees = %v (%v), want %s", got.Worktrees, got.Err, elsewhere)
 		}
-		if other := w.inspect("agent-2"); len(other.Worktrees) != 0 {
+		other := w.inspect("agent-2")
+		if len(other.Worktrees) != 0 {
 			t.Errorf("agent-2's worktrees = %v, want none", other.Worktrees)
 		}
 	})
@@ -214,7 +215,8 @@ func TestInspectHeldLinkedWorktrees(t *testing.T) {
 		if got.Err != nil || len(got.Worktrees) != 1 || !samePath(got.Worktrees[0], inside) {
 			t.Errorf("worktrees = %v (%v), want only %s", got.Worktrees, got.Err, inside)
 		}
-		if other := w.inspect("agent-2"); len(other.Worktrees) != 0 {
+		other := w.inspect("agent-2")
+		if len(other.Worktrees) != 0 {
 			t.Errorf("agent-2's worktrees = %v, want none", other.Worktrees)
 		}
 	})

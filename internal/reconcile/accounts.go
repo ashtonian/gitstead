@@ -55,5 +55,6 @@ func AccountFolders(cfg *config.Config, a *config.Account) []string {
 			folders[filepath.Join(append([]string{config.ExpandHome(repoCfg.BaseDir)}, fixed...)...)] = true
 		}
 	}
-	return slices.Sorted(maps.Keys(folders))
+	sorted := slices.Sorted(maps.Keys(folders))
+	return sorted
 }

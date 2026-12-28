@@ -11,6 +11,8 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+
+	"github.com/ashtonian/gitstead/internal/human"
 )
 
 // snapshotIdent authors snapshot commits. A fixed identity keeps snapshots
@@ -69,14 +71,17 @@ func TakeSnapshot(ctx context.Context, repoPath string, limits SnapshotLimits) (
 	var snap Snapshot
 	tmpDir, err := os.MkdirTemp("", "gitstead-snapshot-")
 	if err != nil {
-		return snap, fmt.Errorf("creating temporary index dir: %w", err)
+		err = fmt.Errorf("creating temporary index dir: %w", err)
+		return snap, err
 	}
 	defer os.RemoveAll(tmpDir)
 
-	if out, err := Git(ctx, repoPath, "rev-parse", "--verify", "-q", "HEAD^{commit}"); err == nil {
+	out, err := Git(ctx, repoPath, "rev-parse", "--verify", "-q", "HEAD^{commit}")
+	if err == nil {
 		snap.Base = out
 	} else if GitExitCode(ctx, repoPath, "rev-parse", "--git-dir") != 0 {
-		return snap, fmt.Errorf("%s is not a git working copy", repoPath)
+		err = fmt.Errorf("%s is not a git working copy", repoPath)
+		return snap, err
 	}
 	baseTree, err := treeOf(ctx, repoPath, snap.Base)
 	if err != nil {
@@ -94,7 +99,8 @@ func TakeSnapshot(ctx context.Context, repoPath string, limits SnapshotLimits) (
 	if err != nil {
 		unmerged, uerr := gitWithEnv(ctx, repoPath, indexEnv, "ls-files", "--unmerged")
 		if uerr != nil || unmerged == "" {
-			return snap, fmt.Errorf("recording the index: %w", err)
+			err = fmt.Errorf("recording the index: %w", err)
+			return snap, err
 		}
 		snap.IndexUnmerged = true
 		indexTree = baseTree
@@ -104,12 +110,15 @@ func TakeSnapshot(ctx context.Context, repoPath string, limits SnapshotLimits) (
 	if err != nil {
 		return snap, err
 	}
-	if _, err := gitWithEnv(ctx, repoPath, workEnv, "add", "-u"); err != nil {
-		return snap, fmt.Errorf("recording the working tree: %w", err)
+	_, err = gitWithEnv(ctx, repoPath, workEnv, "add", "-u")
+	if err != nil {
+		err = fmt.Errorf("recording the working tree: %w", err)
+		return snap, err
 	}
 	workTree, err := gitWithEnv(ctx, repoPath, workEnv, "write-tree")
 	if err != nil {
-		return snap, fmt.Errorf("recording the working tree: %w", err)
+		err = fmt.Errorf("recording the working tree: %w", err)
+		return snap, err
 	}
 
 	var untrackedTree string
@@ -132,18 +141,22 @@ func TakeSnapshot(ctx context.Context, repoPath string, limits SnapshotLimits) (
 				args = append(args, "-p", p)
 			}
 		}
-		return gitWithEnv(ctx, repoPath, env, args...)
+		output, err := gitWithEnv(ctx, repoPath, env, args...)
+		return output, err
 	}
 
-	if snap.Index, err = commit(indexTree, "index on "+branch, snap.Base); err != nil {
+	snap.Index, err = commit(indexTree, "index on "+branch, snap.Base)
+	if err != nil {
 		return snap, err
 	}
 	if untrackedTree != "" {
-		if snap.Untracked, err = commit(untrackedTree, "untracked files on "+branch); err != nil {
+		snap.Untracked, err = commit(untrackedTree, "untracked files on "+branch)
+		if err != nil {
 			return snap, err
 		}
 	}
-	if snap.Commit, err = commit(workTree, "gitstead snapshot on "+branch, snap.Base, snap.Index, snap.Untracked); err != nil {
+	snap.Commit, err = commit(workTree, "gitstead snapshot on "+branch, snap.Base, snap.Index, snap.Untracked)
+	if err != nil {
 		return snap, err
 	}
 	return snap, nil
@@ -155,7 +168,8 @@ func TakeSnapshot(ctx context.Context, repoPath string, limits SnapshotLimits) (
 func untrackedSnapshotTree(ctx context.Context, repoPath string, listEnv []string, indexPath string, limits SnapshotLimits) (string, []SkippedFile, error) {
 	out, err := runGit(gitCommand(ctx, repoPath, listEnv, "ls-files", "-z", "--others", "--exclude-standard"), []string{"ls-files"})
 	if err != nil {
-		return "", nil, fmt.Errorf("listing untracked files: %w", err)
+		err = fmt.Errorf("listing untracked files: %w", err)
+		return "", nil, err
 	}
 	var kept bytes.Buffer
 	var skipped []SkippedFile
@@ -172,7 +186,8 @@ func untrackedSnapshotTree(ctx context.Context, repoPath string, listEnv []strin
 		}
 		info, err := os.Lstat(filepath.Join(repoPath, path))
 		if err != nil {
-			return "", nil, fmt.Errorf("reading untracked file %q: %w", path, err)
+			err = fmt.Errorf("reading untracked file %q: %w", path, err)
+			return "", nil, err
 		}
 		size := info.Size()
 		switch {
@@ -181,14 +196,15 @@ func untrackedSnapshotTree(ctx context.Context, repoPath string, listEnv []strin
 			skipped = append(skipped, SkippedFile{Path: path, Reason: "not a regular file or symlink"})
 			continue
 		case limits.MaxFileBytes > 0 && size > limits.MaxFileBytes:
-			skipped = append(skipped, SkippedFile{Path: path, Reason: fmt.Sprintf("%s is over the %s file limit", FormatBytes(size), FormatBytes(limits.MaxFileBytes))})
+			skipped = append(skipped, SkippedFile{Path: path, Reason: fmt.Sprintf("%s is over the %s file limit", human.Bytes(size), human.Bytes(limits.MaxFileBytes))})
 			continue
 		case limits.MaxTotalBytes > 0 && total+size > limits.MaxTotalBytes:
-			skipped = append(skipped, SkippedFile{Path: path, Reason: fmt.Sprintf("untracked files are over the %s total limit", FormatBytes(limits.MaxTotalBytes))})
+			skipped = append(skipped, SkippedFile{Path: path, Reason: fmt.Sprintf("untracked files are over the %s total limit", human.Bytes(limits.MaxTotalBytes))})
 			continue
 		default:
 			// One unreadable file must not fail the backup of everything else.
-			if err := checkReadable(filepath.Join(repoPath, path)); err != nil {
+			err = checkReadable(filepath.Join(repoPath, path))
+			if err != nil {
 				skipped = append(skipped, SkippedFile{Path: path, Reason: "unreadable"})
 				continue
 			}
@@ -202,12 +218,15 @@ func untrackedSnapshotTree(ctx context.Context, repoPath string, listEnv []strin
 	}
 
 	env := []string{"GIT_INDEX_FILE=" + indexPath}
-	if _, err := gitWithStdin(ctx, repoPath, env, kept.Bytes(), "update-index", "-z", "--add", "--stdin"); err != nil {
-		return "", nil, fmt.Errorf("recording untracked files: %w", err)
+	_, err = gitWithStdin(ctx, repoPath, env, kept.Bytes(), "update-index", "-z", "--add", "--stdin")
+	if err != nil {
+		err = fmt.Errorf("recording untracked files: %w", err)
+		return "", nil, err
 	}
 	tree, err := gitWithEnv(ctx, repoPath, env, "write-tree")
 	if err != nil {
-		return "", nil, fmt.Errorf("recording untracked files: %w", err)
+		err = fmt.Errorf("recording untracked files: %w", err)
+		return "", nil, err
 	}
 	return tree, skipped, nil
 }
@@ -234,7 +253,8 @@ func readSnapshot(ctx context.Context, repoPath, commit string) (Snapshot, error
 	}
 	// Unborn layout: index commit first, both parentless.
 	if len(parents) == 0 || len(parents) > 2 {
-		return snap, fmt.Errorf("%s is not a gitstead snapshot", commit)
+		err = fmt.Errorf("%s is not a gitstead snapshot", commit)
+		return snap, err
 	}
 	snap.Index = parents[0]
 	if len(parents) == 2 {
@@ -255,7 +275,8 @@ func wipCommit(ctx context.Context, repoPath string, snap Snapshot) (string, err
 	if snap.Base != "" {
 		args = append(args, "-p", snap.Base)
 	}
-	return gitWithEnv(ctx, repoPath, env, args...)
+	output, err := gitWithEnv(ctx, repoPath, env, args...)
+	return output, err
 }
 
 // snapshotEnv fixes the identity and dates of snapshot commits. Dating them
@@ -268,20 +289,25 @@ func snapshotEnv(ctx context.Context, repoPath, base string) ([]string, error) {
 		if err != nil {
 			return nil, err
 		}
-		if _, err := strconv.ParseInt(ts, 10, 64); err != nil {
-			return nil, fmt.Errorf("reading the date of %s: %q", base, ts)
+		_, err = strconv.ParseInt(ts, 10, 64)
+		if err != nil {
+			err = fmt.Errorf("reading the date of %s: %q", base, ts)
+			return nil, err
 		}
 		date = "@" + ts + " +0000"
 	}
-	return append([]string{"GIT_AUTHOR_DATE=" + date, "GIT_COMMITTER_DATE=" + date}, snapshotIdent...), nil
+	env := append([]string{"GIT_AUTHOR_DATE=" + date, "GIT_COMMITTER_DATE=" + date}, snapshotIdent...)
+	return env, nil
 }
 
 // treeOf returns commit's tree, or the empty tree for "".
 func treeOf(ctx context.Context, repoPath, commit string) (string, error) {
 	if commit == "" {
-		return gitWithStdin(ctx, repoPath, nil, nil, "mktree")
+		tree, err := gitWithStdin(ctx, repoPath, nil, nil, "mktree")
+		return tree, err
 	}
-	return Git(ctx, repoPath, "rev-parse", commit+"^{tree}")
+	tree, err := Git(ctx, repoPath, "rev-parse", commit+"^{tree}")
+	return tree, err
 }
 
 func commitParents(ctx context.Context, repoPath, commit string) ([]string, error) {
@@ -291,13 +317,15 @@ func commitParents(ctx context.Context, repoPath, commit string) ([]string, erro
 	}
 	fields := strings.Fields(out)
 	if len(fields) == 0 {
-		return nil, fmt.Errorf("reading parents of %s: no output", commit)
+		err = fmt.Errorf("reading parents of %s: no output", commit)
+		return nil, err
 	}
 	return fields[1:], nil
 }
 
 func currentBranchLabel(ctx context.Context, repoPath string) string {
-	if b, err := Git(ctx, repoPath, "symbolic-ref", "-q", "--short", "HEAD"); err == nil && b != "" {
+	b, err := Git(ctx, repoPath, "symbolic-ref", "-q", "--short", "HEAD")
+	if err == nil && b != "" {
 		return b
 	}
 	return "detached HEAD"
@@ -313,19 +341,25 @@ func currentBranchLabel(ctx context.Context, repoPath string) string {
 func tempIndex(realIndex, path string) ([]string, error) {
 	err := copyFile(realIndex, path)
 	if errors.Is(err, fs.ErrNotExist) {
-		return []string{"GIT_INDEX_FILE=" + path}, nil
+		env := []string{"GIT_INDEX_FILE=" + path}
+		return env, nil
 	}
 	if err != nil {
-		return nil, fmt.Errorf("copying index: %w", err)
+		err = fmt.Errorf("copying index: %w", err)
+		return nil, err
 	}
 	info, err := os.Stat(realIndex)
 	if err != nil {
-		return nil, fmt.Errorf("copying index: %w", err)
+		err = fmt.Errorf("copying index: %w", err)
+		return nil, err
 	}
-	if err := os.Chtimes(path, info.ModTime(), info.ModTime()); err != nil {
-		return nil, fmt.Errorf("copying index: %w", err)
+	err = os.Chtimes(path, info.ModTime(), info.ModTime())
+	if err != nil {
+		err = fmt.Errorf("copying index: %w", err)
+		return nil, err
 	}
-	return []string{"GIT_INDEX_FILE=" + path}, nil
+	env := []string{"GIT_INDEX_FILE=" + path}
+	return env, nil
 }
 
 func copyFile(src, dst string) error {
@@ -338,11 +372,13 @@ func copyFile(src, dst string) error {
 	if err != nil {
 		return err
 	}
-	if _, err := io.Copy(out, in); err != nil {
+	_, err = io.Copy(out, in)
+	if err != nil {
 		out.Close()
 		return err
 	}
-	return out.Close()
+	err = out.Close()
+	return err
 }
 
 func checkReadable(path string) error {
@@ -350,17 +386,6 @@ func checkReadable(path string) error {
 	if err != nil {
 		return err
 	}
-	return f.Close()
-}
-
-// FormatBytes is n bytes as people read a size: 3.2 GiB, 12.5 MiB, 900 bytes.
-func FormatBytes(n int64) string {
-	const mib, gib = 1 << 20, 1 << 30
-	switch {
-	case n >= gib:
-		return fmt.Sprintf("%.1f GiB", float64(n)/gib)
-	case n >= mib:
-		return fmt.Sprintf("%.1f MiB", float64(n)/mib)
-	}
-	return fmt.Sprintf("%d bytes", n)
+	err = f.Close()
+	return err
 }

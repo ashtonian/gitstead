@@ -13,16 +13,17 @@ import (
 // The logger follows log.level, log.format and log.file; --quiet quiets the
 // terminal, not the file.
 func TestLogger_FollowsLogSettings(t *testing.T) {
-	old := slog.Default()
-	t.Cleanup(func() { slog.SetDefault(old) })
+	keepDefaultLogger(t)
 	dir := t.TempDir()
 	logFile := filepath.Join(dir, "logs", "gitstead.log")
 	cfg := filepath.Join(dir, "config.yaml")
-	if err := os.WriteFile(cfg, []byte("log:\n  level: warn\n  format: text\n  file: "+logFile+"\n"), 0o600); err != nil {
+	err := os.WriteFile(cfg, []byte("log:\n  level: warn\n  format: text\n  file: "+logFile+"\n"), 0o600)
+	if err != nil {
 		t.Fatal(err)
 	}
-	ctx := &Context{Config: cfg, Quiet: true}
-	log := ctx.Logger()
+	rt := testRuntime(t)
+	rt.Config, rt.Quiet = cfg, true
+	log := rt.Logger(t.Context())
 	log.Info("left out")
 	log.Warn("kept", "repo", "github.com/acme/api")
 	slog.Warn("through the default logger")
@@ -41,18 +42,21 @@ func TestLogger_FollowsLogSettings(t *testing.T) {
 // A log.file past its bound is moved aside when gitstead opens it, and the
 // run logs to a new one.
 func TestLogger_RotatesLogFile(t *testing.T) {
-	old := slog.Default()
-	t.Cleanup(func() { slog.SetDefault(old) })
+	keepDefaultLogger(t)
 	dir := t.TempDir()
 	logFile := filepath.Join(dir, "gitstead.log")
 	sized(t, logFile, logfile.MaxBytes+1)
 	cfg := filepath.Join(dir, "config.yaml")
-	if err := os.WriteFile(cfg, []byte("log:\n  level: warn\n  file: "+logFile+"\n"), 0o600); err != nil {
+	err := os.WriteFile(cfg, []byte("log:\n  level: warn\n  file: "+logFile+"\n"), 0o600)
+	if err != nil {
 		t.Fatal(err)
 	}
-	(&Context{Config: cfg, Quiet: true}).Logger().Warn("after the rotation")
+	rt := testRuntime(t)
+	rt.Config, rt.Quiet = cfg, true
+	rt.Logger(t.Context()).Warn("after the rotation")
 
-	if info, err := os.Stat(logfile.Rotated(logFile)); err != nil || info.Size() != logfile.MaxBytes+1 {
+	info, err := os.Stat(logfile.Rotated(logFile))
+	if err != nil || info.Size() != logfile.MaxBytes+1 {
 		t.Errorf("older generation: %v, %v; want the whole old log", info, err)
 	}
 	data, err := os.ReadFile(logFile)

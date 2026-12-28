@@ -35,14 +35,17 @@ func TestRotateScheduleLogs(t *testing.T) {
 	rotateScheduleLogs(st, namedLog, slog.New(slog.DiscardHandler))
 
 	for _, p := range []string{defaultLog, customLog, namedLog} {
-		if _, err := os.Stat(p); !os.IsNotExist(err) {
+		_, err := os.Stat(p)
+		if !os.IsNotExist(err) {
 			t.Errorf("%s is still in place (%v); want it moved aside", p, err)
 		}
-		if info, err := os.Stat(logfile.Rotated(p)); err != nil || info.Size() != logfile.MaxBytes+1 {
+		info, err := os.Stat(logfile.Rotated(p))
+		if err != nil || info.Size() != logfile.MaxBytes+1 {
 			t.Errorf("%s: older generation %v, %v; want the whole log", p, info, err)
 		}
 	}
-	if info, err := os.Stat(smallLog); err != nil || info.Size() != 100 {
+	info, err := os.Stat(smallLog)
+	if err != nil || info.Size() != 100 {
 		t.Errorf("%s under its bound: %v, %v; want it left alone", smallLog, info, err)
 	}
 }
@@ -50,7 +53,8 @@ func TestRotateScheduleLogs(t *testing.T) {
 // sized makes path a file of size bytes, sparse so the test writes nothing.
 func sized(t *testing.T, path string, size int64) {
 	t.Helper()
-	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+	err := os.MkdirAll(filepath.Dir(path), 0o700)
+	if err != nil {
 		t.Fatal(err)
 	}
 	f, err := os.Create(path)
@@ -58,7 +62,8 @@ func sized(t *testing.T, path string, size int64) {
 		t.Fatal(err)
 	}
 	defer f.Close()
-	if err := f.Truncate(size); err != nil {
+	err = f.Truncate(size)
+	if err != nil {
 		t.Fatal(err)
 	}
 }

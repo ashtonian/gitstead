@@ -2,10 +2,12 @@ package cmd
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"maps"
 	"os"
 	"os/exec"
@@ -15,9 +17,9 @@ import (
 	"strings"
 	"time"
 
-	"github.com/ashtonian/gitstead/internal/activity"
 	"github.com/ashtonian/gitstead/internal/config"
 	"github.com/ashtonian/gitstead/internal/gitops"
+	"github.com/ashtonian/gitstead/internal/human"
 	"github.com/ashtonian/gitstead/internal/launch"
 	"github.com/ashtonian/gitstead/internal/scheduler"
 	"github.com/ashtonian/gitstead/internal/setup"
@@ -40,6 +42,8 @@ const stuckLockAfter = 5 * time.Second
 
 // doctorReport prints each check as it is made and keeps them for --json.
 type doctorReport struct {
+	out          io.Writer // where each check is printed as it is made
+	home         string    // the home directory, shortened in paths shown
 	warns, fails int
 	checks       []doctorCheck
 }
@@ -60,7 +64,7 @@ type doctorJSON struct {
 
 func (d *doctorReport) add(level, tag, msg string) {
 	d.checks = append(d.checks, doctorCheck{level, msg})
-	fmt.Printf("  %s %s\n", tag, msg)
+	fmt.Fprintf(d.out, "  %s %s\n", tag, msg)
 }
 
 func (d *doctorReport) ok(msg string)   { d.add("ok", "ok  ", msg) }
@@ -70,13 +74,13 @@ func (d *doctorReport) fail(msg string) { d.fails++; d.add("fail", "FAIL", msg) 
 
 // checkGit reports the git on PATH, and warns of one older than gitstead
 // needs.
-func checkGit(ctx *Context, d *doctorReport) {
+func checkGit(ctx context.Context, d *doctorReport) {
 	path, err := exec.LookPath("git")
 	if err != nil {
 		d.fail("git not found in PATH")
 		return
 	}
-	said, err := exec.CommandContext(ctx.GoCtx(), path, "--version").Output()
+	said, err := exec.CommandContext(ctx, path, "--version").Output()
 	if err != nil {
 		d.ok("git found: " + path)
 		return
@@ -94,19 +98,18 @@ func checkGit(ctx *Context, d *doctorReport) {
 	d.ok(text)
 }
 
-func (c *DoctorCmd) Run(ctx *Context) error {
-	d := &doctorReport{}
-	cfg, err := ctx.LoadConfig()
-	if err != nil {
+func (c *DoctorCmd) Run(ctx context.Context, rt *Runtime) error {
+	d := &doctorReport{out: rt.Out, home: rt.home()}
+	s, err := open(ctx, rt)
+	if s.cfg == nil {
 		d.fail(fmt.Sprintf("config: %v", err))
-		err = ctx.finish(doctorJSON{Checks: d.checks, Problems: d.fails}, problems(1, "config invalid"))
+		err = rt.finish(doctorJSON{Checks: d.checks, Problems: d.fails}, problems(1, "config invalid"))
 		return err
 	}
-
-	st, err := ctx.LoadState()
 	if err != nil {
 		return err
 	}
+	cfg, st := s.cfg, s.st
 
 	// --- Tooling ---
 	checkGit(ctx, d)
@@ -115,7 +118,7 @@ func (c *DoctorCmd) Run(ctx *Context) error {
 	if len(files) > 0 {
 		d.ok("config valid: " + strings.Join(files, ", "))
 	} else {
-		d.ok("config valid: no file at " + ctx.ConfigPath() + ", the defaults apply")
+		d.ok("config valid: no file at " + rt.ConfigPath() + ", the defaults apply")
 	}
 	checkMachine(cfg, d)
 
@@ -132,7 +135,7 @@ func (c *DoctorCmd) Run(ctx *Context) error {
 	}
 
 	// --- Auth: provider tokens, SSH keys, signing (offline) ---
-	for _, c := range (setup.Checker{}).Check(ctx.GoCtx(), cfg) {
+	for _, c := range (setup.Checker{}).Check(ctx, cfg) {
 		switch c.Status {
 		case setup.Pass:
 			d.ok(c.Message)
@@ -156,7 +159,7 @@ func (c *DoctorCmd) Run(ctx *Context) error {
 	for _, a := range cfg.Accounts {
 		identity := "inherits your global git identity"
 		if a.Git.Name != "" || a.Git.Email != "" {
-			identity = fmt.Sprintf("commits as %s <%s>", orInherited(a.Git.Name), orInherited(a.Git.Email))
+			identity = fmt.Sprintf("commits as %s <%s>", cmp.Or(a.Git.Name, "(inherited)"), cmp.Or(a.Git.Email, "(inherited)"))
 		}
 		msg := fmt.Sprintf("account %q: %s; covers %d tracked repo(s)", a.Name, identity, covered[a.Name])
 		if covered[a.Name] == 0 && len(st.Repos) > 0 {
@@ -167,7 +170,7 @@ func (c *DoctorCmd) Run(ctx *Context) error {
 	}
 
 	// --- Locks ---
-	release, lerr := st.RunLock(ctx.GoCtx(), "sync")
+	release, lerr := st.RunLock(ctx, "sync")
 	if lerr != nil {
 		d.info("a sync is running")
 	} else {
@@ -175,7 +178,7 @@ func (c *DoctorCmd) Run(ctx *Context) error {
 	}
 	// A write holds the state lock for milliseconds; held longer, a run is
 	// stuck and every command will wait lock_timeout and fail.
-	lerr = st.Lock(ctx.GoCtx(), stuckLockAfter)
+	lerr = st.Lock(ctx, stuckLockAfter)
 	if lerr != nil {
 		d.warn(fmt.Sprintf("state lock: %v -- a gitstead process may be stuck; find it with lsof", lerr))
 	} else {
@@ -187,13 +190,13 @@ func (c *DoctorCmd) Run(ctx *Context) error {
 		// With no way to read the machine's schedules, gitstead's own
 		// still say whether a sync is due.
 		scheduled := len(st.Schedules) > 0
-		host, newHostErr := newHost(ctx)
+		host, newHostErr := newHost(rt)
 		if newHostErr != nil {
 			d.warn(fmt.Sprintf("schedules: %v", newHostErr))
 		} else {
 			scheduled = checkSchedules(ctx, st, host, d)
 		}
-		checkLastSync(cfg, st, scheduled, time.Now(), d)
+		checkLastSync(cfg, st, scheduled, rt.Now(), d)
 	}
 
 	// --- Tracked repos: present on disk, origin still maps to the key ---
@@ -208,7 +211,7 @@ func (c *DoctorCmd) Run(ctx *Context) error {
 			d.fail(fmt.Sprintf("repo %s: not on disk (%s); `gitstead apply` clones it again, `gitstead remove %s` stops tracking it", key, repo.LocalPath, key))
 			continue
 		}
-		id, perr := gitops.ParseRemoteURL(ctx.GoCtx(), repo.LocalPath)
+		id, perr := gitops.ParseRemoteURL(ctx, repo.LocalPath)
 		if perr == nil {
 			got := id.Key()
 			if got != key {
@@ -219,15 +222,15 @@ func (c *DoctorCmd) Run(ctx *Context) error {
 	if cloned > 0 && missing == 0 {
 		d.ok(fmt.Sprintf("%d tracked repos present on disk", cloned))
 	}
-	checkFailing(cfg, st, time.Now(), d)
+	checkFailing(cfg, st, rt.Now(), d)
 	checkWorkspaces(ctx, st, d)
 	checkLaunchers(cfg, d)
 	checkManifest(cfg, st, d)
 	checkMirrors(cfg, st, d)
 	checkArchives(cfg, st, d)
 
-	fmt.Printf("\n%d problem(s), %d warning(s)\n", d.fails, d.warns)
-	err = ctx.finish(doctorJSON{Checks: d.checks, Problems: d.fails, Warnings: d.warns},
+	fmt.Fprintf(rt.Out, "\n%d problem(s), %d warning(s)\n", d.fails, d.warns)
+	err = rt.finish(doctorJSON{Checks: d.checks, Problems: d.fails, Warnings: d.warns},
 		problems(d.fails, "doctor found %d problem(s)", d.fails))
 	return err
 }
@@ -271,7 +274,7 @@ func checkArchives(cfg *config.Config, st *state.State, d *doctorReport) {
 	if retention > 0 {
 		kept = fmt.Sprintf("kept %s (backup.archive_retention)", retention)
 	}
-	msg := fmt.Sprintf("%d archives in %s, %s, %s", len(all), cfg.Backup.ArchiveDir, gitops.FormatBytes(size), kept)
+	msg := fmt.Sprintf("%d archives in %s, %s, %s", len(all), cfg.Backup.ArchiveDir, human.Bytes(size), kept)
 	if !oldest.IsZero() {
 		msg += "; oldest made " + oldest.Local().Format(time.DateOnly)
 	}
@@ -339,13 +342,8 @@ func checkMirrors(cfg *config.Config, st *state.State, d *doctorReport) {
 	}
 	slices.Sort(failing)
 	for _, key := range failing {
-		d.warn(fmt.Sprintf("mirror of %s failing: %s", key, firstLineOf(st.Repos[key].LastMirrorError)))
+		d.warn(fmt.Sprintf("mirror of %s failing: %s", key, human.FirstLine(st.Repos[key].LastMirrorError)))
 	}
-}
-
-func firstLineOf(s string) string {
-	line, _, _ := strings.Cut(strings.TrimSpace(s), "\n")
-	return line
 }
 
 // dirWritable reports whether a directory accepts new files.
@@ -360,27 +358,20 @@ func dirWritable(dir string) bool {
 	return true
 }
 
-func orInherited(v string) string {
-	if v == "" {
-		return "(inherited)"
-	}
-	return v
-}
-
 // checkSchedules checks each installed schedule is in place and that its
 // environment -- PATH and agent captured at install, nothing else -- can do
 // what a sync needs, by running doctor there. A schedule another tool
 // installed under gitstead's naming is reported, not checked: what it runs,
 // and in what environment, is that tool's. It returns whether any schedule
 // is installed, gitstead's or another tool's.
-func checkSchedules(ctx *Context, st *state.State, host scheduler.Host, d *doctorReport) bool {
+func checkSchedules(ctx context.Context, st *state.State, host scheduler.Host, d *doctorReport) bool {
 	others, err := unmanagedSchedules(host, st, "")
 	if err != nil {
 		d.warn(fmt.Sprintf("looking for schedules other tools installed: %v", err))
 	}
 	for _, other := range others {
 		d.info(fmt.Sprintf("background sync %s is installed by another tool (%s); doctor does not check its environment",
-			other.Job(), definitionsWhere([]scheduler.Definition{other})))
+			other.Job(), definitionsWhere([]scheduler.Definition{other}, d.home)))
 	}
 	if len(st.Schedules) == 0 {
 		if len(others) == 0 {
@@ -443,7 +434,7 @@ func checkLastSync(cfg *config.Config, st *state.State, scheduled bool, now time
 		}
 		return
 	}
-	last := fmt.Sprintf("last sync %s (%s)", activity.Ago(now.Sub(st.LastSync)), st.LastSync.Local().Format("2006-01-02 15:04"))
+	last := fmt.Sprintf("last sync %s (%s)", human.Ago(now.Sub(st.LastSync)), st.LastSync.Local().Format("2006-01-02 15:04"))
 	limit := syncStoppedAfter(cfg, st)
 	if !syncStopped(st, scheduled, limit, now) {
 		d.ok(last)
@@ -451,7 +442,7 @@ func checkLastSync(cfg *config.Config, st *state.State, scheduled bool, now time
 	}
 	logs := scheduleLogs(st)
 	for i, path := range logs {
-		logs[i] = tildify(path)
+		logs[i] = human.Tildify(path, d.home)
 	}
 	d.fail(fmt.Sprintf("%s, though a background sync is installed: it has stopped, or fails before it reaches gitstead, so nothing is fetched or backed up. `gitstead sync` shows whether a sync works from here; its schedule's output is in %s",
 		last, strings.Join(logs, ", ")))
@@ -488,8 +479,8 @@ func checkFailing(cfg *config.Config, st *state.State, now time.Time, d *doctorR
 
 // doctorAsScheduled runs the schedule's binary as `doctor` with only the
 // environment the scheduler gives it, and returns the problems it reports.
-func doctorAsScheduled(ctx *Context, s scheduler.Schedule) (fails, warns []string, err error) {
-	runCtx, cancel := context.WithTimeout(ctx.GoCtx(), 2*time.Minute)
+func doctorAsScheduled(ctx context.Context, s scheduler.Schedule) (fails, warns []string, err error) {
+	runCtx, cancel := context.WithTimeout(ctx, 2*time.Minute)
 	defer cancel()
 	args := append(slices.Clone(s.Global), "doctor", "--scheduled", "--json")
 	cmd := exec.CommandContext(runCtx, s.Bin, args...)
@@ -597,7 +588,7 @@ func checkLaunchers(cfg *config.Config, d *doctorReport) {
 
 // checkWorkspaces checks every recorded copy is on disk, and that the clones
 // reference clones borrow objects from keep git gc from pruning them.
-func checkWorkspaces(ctx *Context, st *state.State, d *doctorReport) {
+func checkWorkspaces(ctx context.Context, st *state.State, d *doctorReport) {
 	copies, missing := 0, 0
 	borrowed := map[string]bool{}
 	for _, name := range slices.Sorted(maps.Keys(st.Workspaces)) {
@@ -627,7 +618,7 @@ func checkWorkspaces(ctx *Context, st *state.State, d *doctorReport) {
 		d.ok(fmt.Sprintf("%d workspace copies present on disk", copies))
 	}
 	for _, src := range slices.Sorted(maps.Keys(borrowed)) {
-		v, err := gitops.Git(ctx.GoCtx(), src, "config", "--get", "gc.pruneExpire")
+		v, err := gitops.Git(ctx, src, "config", "--get", "gc.pruneExpire")
 		if err != nil || v != "never" {
 			d.fail(fmt.Sprintf("%s: reference clones borrow its objects, but gc.pruneExpire isn't never, so git gc there can break them; run `git -C %s config gc.pruneExpire never`", src, src))
 		}

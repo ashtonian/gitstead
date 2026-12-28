@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -13,6 +14,7 @@ import (
 
 	"github.com/ashtonian/gitstead/internal/config"
 	"github.com/ashtonian/gitstead/internal/gitops"
+	"github.com/ashtonian/gitstead/internal/reconcile"
 	"github.com/ashtonian/gitstead/internal/state"
 	"github.com/ashtonian/gitstead/internal/workspace"
 )
@@ -21,7 +23,10 @@ func TestRecordCopies(t *testing.T) {
 	now := time.Date(2026, 10, 1, 12, 0, 0, 0, time.UTC)
 	backup := &gitops.BackupConfig{}
 	clean := &gitops.RepoStatus{CurrentBranch: "main"}
-	repoAt := func(path string) copyJob { return copyJob{repoKey: "h/o/r", path: path, backup: backup} }
+	repoAt := func(path string) copyJob {
+		made := copyJob{repoKey: "h/o/r", path: path, backup: backup}
+		return made
+	}
 
 	tests := []struct {
 		name  string
@@ -119,7 +124,8 @@ func TestRecordCopies_WorkspaceCopy(t *testing.T) {
 		}},
 	}}
 	job := func(agent, path string) copyJob {
-		return copyJob{workspace: "app", agent: agent, path: path, backup: &gitops.BackupConfig{}}
+		made := copyJob{workspace: "app", agent: agent, path: path, backup: &gitops.BackupConfig{}}
+		return made
 	}
 	recordCopies(st, []copyOutcome{
 		{job: job("a1", "/w/a1"), backup: &gitops.BackupResult{ID: "b1"}, at: now},
@@ -138,7 +144,8 @@ func TestSyncJobs(t *testing.T) {
 	root := t.TempDir()
 	dir := func(name string) string {
 		p := filepath.Join(root, name)
-		if err := os.MkdirAll(filepath.Join(p, ".git"), 0o755); err != nil {
+		err := os.MkdirAll(filepath.Join(p, ".git"), 0o755)
+		if err != nil {
 			t.Fatal(err)
 		}
 		return p
@@ -162,11 +169,11 @@ func TestSyncJobs(t *testing.T) {
 		},
 	}
 	labels := func(c *SyncCmd) []string {
-		pass, err := selection{c.Repos, c.Tag, c.Set}.predicate(cfg)
+		pass, err := reconcile.Selection{Repos: c.Repos, Tag: c.Tag, Set: c.Set}.Predicate(cfg)
 		if err != nil {
 			t.Fatal(err)
 		}
-		jobs, _ := c.jobs(cfg, st, pass, "laptop-1a2b3c")
+		jobs, _ := c.jobs(cfg, st, pass, "laptop-1a2b3c", slog.New(slog.DiscardHandler))
 		var out []string
 		for _, j := range jobs {
 			label := j.label
@@ -187,24 +194,30 @@ func TestSyncJobs(t *testing.T) {
 		return out
 	}
 
-	if got := strings.Join(labels(&SyncCmd{}), " "); got != "h/o/app+fetch+maintain h/o/lib+fetch+maintain h/o/old+maintain clones/a1+refresh+maintain fleet/agent" {
+	got := strings.Join(labels(&SyncCmd{}), " ")
+	if got != "h/o/app+fetch+maintain h/o/lib+fetch+maintain h/o/old+maintain clones/a1+refresh+maintain fleet/agent" {
 		t.Errorf("jobs = %s; want each working copy once, the stale repo backed up but not fetched, clones refreshed, upkeep for all but worktrees", got)
 	}
-	if got := strings.Join(labels(&SyncCmd{Tag: "work"}), " "); got != "h/o/app+fetch+maintain" {
+	got = strings.Join(labels(&SyncCmd{Tag: "work"}), " ")
+	if got != "h/o/app+fetch+maintain" {
 		t.Errorf("jobs for --tag work = %s; copies of unselected repos should be left out", got)
 	}
-	if got := strings.Join(labels(&SyncCmd{NoBackup: true}), " "); got != "h/o/app+fetch+maintain h/o/lib+fetch+maintain h/o/old+maintain clones/a1+refresh+maintain" {
+	got = strings.Join(labels(&SyncCmd{NoBackup: true}), " ")
+	if got != "h/o/app+fetch+maintain h/o/lib+fetch+maintain h/o/old+maintain clones/a1+refresh+maintain" {
 		t.Errorf("jobs for --no-backup = %s; a worktree has nothing to do but a backup", got)
 	}
-	if got := strings.Join(labels(&SyncCmd{NoBackup: true, NoFetch: true}), " "); got != "h/o/app+maintain h/o/lib+maintain h/o/old+maintain clones/a1+maintain" {
+	got = strings.Join(labels(&SyncCmd{NoBackup: true, NoFetch: true}), " ")
+	if got != "h/o/app+maintain h/o/lib+maintain h/o/old+maintain clones/a1+maintain" {
 		t.Errorf("jobs for --no-backup --no-fetch = %s; upkeep alone is a job", got)
 	}
-	if got := strings.Join(labels(&SyncCmd{NoBackup: true, NoFetch: true, NoMaintain: true}), " "); got != "h/o/app h/o/lib h/o/old" {
+	got = strings.Join(labels(&SyncCmd{NoBackup: true, NoFetch: true, NoMaintain: true}), " ")
+	if got != "h/o/app h/o/lib h/o/old" {
 		t.Errorf("jobs for --no-backup --no-fetch --no-maintain = %s", got)
 	}
 	// maintenance.enabled: false is --no-maintain on every run.
 	cfg.Maintenance.Enabled = false
-	if got := strings.Join(labels(&SyncCmd{NoBackup: true, NoFetch: true}), " "); got != "h/o/app h/o/lib h/o/old" {
+	got = strings.Join(labels(&SyncCmd{NoBackup: true, NoFetch: true}), " ")
+	if got != "h/o/app h/o/lib h/o/old" {
 		t.Errorf("jobs with maintenance off = %s", got)
 	}
 
@@ -214,12 +227,14 @@ func TestSyncJobs(t *testing.T) {
 	off := false
 	cfg.RemoteSync.Enabled = true
 	cfg.Overrides = []config.Override{{Repos: []string{"h/o/lib"}, RemoteSync: &config.RemoteSyncOverride{Enabled: &off}}}
-	if got := strings.Join(labels(&SyncCmd{}), " "); got != "h/o/app+fetch+offsite h/o/lib+fetch h/o/old clones/a1+refresh fleet/agent" {
+	got = strings.Join(labels(&SyncCmd{}), " ")
+	if got != "h/o/app+fetch+offsite h/o/lib+fetch h/o/old clones/a1+refresh fleet/agent" {
 		t.Errorf("jobs with remote_sync = %s", got)
 	}
 	on := true
 	cfg.Workspaces = []config.Workspace{{Name: "fleet", Repos: []string{"h/o/lib"}, RemoteSync: &config.RemoteSyncOverride{Enabled: &on}}}
-	if got := strings.Join(labels(&SyncCmd{}), " "); got != "h/o/app+fetch+offsite h/o/lib+fetch h/o/old clones/a1+refresh fleet/agent+offsite" {
+	got = strings.Join(labels(&SyncCmd{}), " ")
+	if got != "h/o/app+fetch+offsite h/o/lib+fetch h/o/old clones/a1+refresh fleet/agent+offsite" {
 		t.Errorf("jobs with the workspace's remote_sync = %s", got)
 	}
 }
@@ -229,11 +244,13 @@ func TestSyncJobs(t *testing.T) {
 func TestFetchWithRetry_RunsOnce(t *testing.T) {
 	repo := t.TempDir()
 	for _, args := range [][]string{{"init", "-q"}, {"remote", "add", "origin", filepath.Join(t.TempDir(), "gone.git")}} {
-		if out, err := exec.Command("git", append([]string{"-C", repo}, args...)...).CombinedOutput(); err != nil {
+		out, err := exec.Command("git", append([]string{"-C", repo}, args...)...).CombinedOutput()
+		if err != nil {
 			t.Fatalf("git %v: %v\n%s", args, err, out)
 		}
 	}
-	if err := fetchWithRetry(context.Background(), gitops.Fetch, repo, "", config.SyncConfig{Retries: -1}); err == nil {
+	err := fetchWithRetry(context.Background(), gitops.Fetch, repo, "", config.SyncConfig{Retries: -1})
+	if err == nil {
 		t.Error("a fetch from a missing remote reported success")
 	}
 }
