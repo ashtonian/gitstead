@@ -594,9 +594,9 @@ func listFleet(cfg *config.Config, st *state.State, f *config.Fleet) fleetListJS
 		return l
 	}
 	for _, name := range l.Workspaces {
-		for _, ar := range agentRuns(st, name) {
+		for _, ar := range workspace.AgentRuns(st, name) {
 			l.Agents++
-			if ar.state == workspace.AgentRunning || ar.state == workspace.AgentStopping {
+			if ar.State == workspace.AgentRunning || ar.State == workspace.AgentStopping {
 				l.Running++
 			}
 		}
@@ -633,9 +633,9 @@ func (c *FleetStatusCmd) Run(ctx context.Context, rt *Runtime) error {
 				errs = append(errs, err)
 				continue
 			}
-			runs := agentRuns(st, name)
+			runs := workspace.AgentRuns(st, name)
 			probeStatuses(ctx, cfg, st, name, runs)
-			doc[name] = statusViews(spec, st, workspace.Health(ctx, spec, spec.Targets()), runs)
+			doc[name] = statusViews(spec, st, workspace.Health(ctx, spec, spec.Targets()), runs, nil)
 		}
 		err = rt.finish(doc, errors.Join(errs...))
 		return err

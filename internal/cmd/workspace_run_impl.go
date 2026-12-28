@@ -202,7 +202,7 @@ func (c *WSRunCmd) place(st *state.State) error {
 	if err != nil {
 		return err
 	}
-	name, agent := placeOf(st, wd)
+	name, agent := workspace.PlaceOf(st, wd)
 	if name == "" {
 		err = fmt.Errorf("%s is in no workspace's folder; name the workspace", wd)
 		return err

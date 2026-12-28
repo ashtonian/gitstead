@@ -28,7 +28,7 @@ func shrinkWorkspaces(ctx context.Context, rt *Runtime, cfg *config.Config, st *
 		for i := range ws.Replicas {
 			r := &ws.Replicas[i]
 			agentState := workspace.AgentState(st.Dir(), name, r)
-			if !inUse(agentState) {
+			if !workspace.InUse(agentState) {
 				idle = append(idle, r.Agent)
 			}
 		}

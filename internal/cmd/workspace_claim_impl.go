@@ -9,7 +9,6 @@ import (
 	"io"
 	"os"
 	"path/filepath"
-	"strconv"
 	"strings"
 	"time"
 
@@ -66,7 +65,7 @@ func (c *WSClaimCmd) Run(ctx context.Context, rt *Runtime) error {
 	if err != nil {
 		return err
 	}
-	name, parent, err := c.parent(st, at)
+	name, parent, err := c.parent(st, at, rt.caller())
 	if err != nil {
 		return err
 	}
@@ -99,17 +98,17 @@ func (c *WSClaimCmd) Run(ctx context.Context, rt *Runtime) error {
 // since ended, it claims for no later run of the same agent. In a replica
 // several profiles' runs share, the run is the one it was started under;
 // without one, it must be the only run there.
-func (c *WSClaimCmd) parent(st *state.State, at string) (string, agents.RunRef, error) {
+func (c *WSClaimCmd) parent(st *state.State, at string, caller agents.Caller) (string, agents.RunRef, error) {
 	name, agent, found := strings.Cut(c.For, "/")
 	if c.For != "" && !found {
 		err := fmt.Errorf("--for %q: give workspace/agent", c.For)
 		return "", agents.RunRef{}, err
 	}
 	if c.For == "" {
-		name, agent = os.Getenv("GITSTEAD_WORKSPACE"), os.Getenv("GITSTEAD_AGENT")
+		name, agent = caller.Workspace, caller.Agent
 	}
 	if name == "" || agent == "" {
-		name, agent = placeOf(st, at)
+		name, agent = workspace.PlaceOf(st, at)
 	}
 	if name == "" || agent == "" {
 		err := fmt.Errorf("%s is in no agent's replica, and no agent is named: claim from inside a run 'gitstead ws run' started, or pass --for workspace/agent", at)
@@ -125,15 +124,15 @@ func (c *WSClaimCmd) parent(st *state.State, at string) (string, agents.RunRef, 
 		parent := *held[0].Parent
 		return name, parent, nil
 	}
-	caller := callerRunOf(name, agent)
-	if caller != nil {
+	under := caller.RunOf(name, agent)
+	if under != nil {
 		for _, h := range held {
 			run := h.Ref(agent)
-			if run.Is(*caller) {
+			if run.Is(*under) {
 				return name, run, nil
 			}
 		}
-		err := fmt.Errorf("the run of %s/%s this was started under (pid %d) has ended", name, agent, caller.PID)
+		err := fmt.Errorf("the run of %s/%s this was started under (pid %d) has ended", name, agent, under.PID)
 		return "", agents.RunRef{}, err
 	}
 	if len(held) > 1 {
@@ -144,34 +143,6 @@ func (c *WSClaimCmd) parent(st *state.State, at string) (string, agents.RunRef, 
 	return name, run, nil
 }
 
-// callerRun is the run this command was started under, from the
-// environment ws run gives an agent's command; nil outside one, as in the
-// shell a run leaves behind.
-func callerRun() *agents.RunRef {
-	agent := os.Getenv("GITSTEAD_AGENT")
-	run := os.Getenv(config.RunVar)
-	pid, err := strconv.Atoi(run)
-	if agent == "" || err != nil {
-		return nil
-	}
-	ref := &agents.RunRef{Agent: agent, PID: pid}
-	return ref
-}
-
-// callerRunOf is callerRun when that is a run of workspace's agent, nil
-// otherwise: agents of different workspaces have the same names, so the
-// agent's alone doesn't say whose run this was started under.
-func callerRunOf(workspace, agent string) *agents.RunRef {
-	run := callerRun()
-	if run == nil || run.Agent != agent {
-		return nil
-	}
-	if os.Getenv("GITSTEAD_WORKSPACE") != workspace {
-		return nil
-	}
-	return run
-}
-
 // counterpart is r's folder that corresponds to at, in parent's replica:
 // the same copy's, or wherever at is within the replica, else r's own.
 func counterpart(ws *state.WorkspaceState, parent, at string, r *state.ReplicaState) string {
@@ -179,7 +150,7 @@ func counterpart(ws *state.WorkspaceState, parent, at string, r *state.ReplicaSt
 	if from == nil {
 		return r.Path
 	}
-	root := resolvedPath(from.Path)
+	root := pathutil.Resolved(from.Path)
 	rel, inside := pathutil.Below(root, at)
 	if !inside || rel == "." {
 		return r.Path
@@ -210,7 +181,7 @@ func (c *WSWhereCmd) Run(ctx context.Context, rt *Runtime) error {
 	if err != nil {
 		return err
 	}
-	name, agent := placeOf(st, at)
+	name, agent := workspace.PlaceOf(st, at)
 	if name == "" {
 		err = fmt.Errorf("%s is in no workspace's folder", at)
 		return err
@@ -262,7 +233,7 @@ func (c *WSReleaseCmd) Run(ctx context.Context, rt *Runtime) error {
 	// From inside a run, only that run's own claims: a late release never
 	// ends a claim another run took since.
 	path := agents.LeasePath(st.Dir(), name, agent)
-	err = agents.Unclaim(path, callerRun())
+	err = agents.Unclaim(path, rt.caller().Run())
 	switch {
 	case errors.Is(err, agents.ErrRunning):
 		err = fmt.Errorf("%s/%s is an agent's own run, not a subagent's claim; 'gitstead ws stop %s %s' ends runs", name, agent, name, agent)
@@ -308,7 +279,7 @@ func (c *WSReleaseCmd) target(st *state.State) (string, string, error) {
 	if err != nil {
 		return "", "", err
 	}
-	name, agent = placeOf(st, at)
+	name, agent = workspace.PlaceOf(st, at)
 	if agent == "" {
 		err = fmt.Errorf("%s is in no workspace's replica", at)
 		return "", "", err
@@ -663,26 +634,6 @@ func reapOnDemand(ctx context.Context, rt *Runtime, cfg *config.Config, st *stat
 	return removed, nil
 }
 
-// placeOf finds dir among recorded workspaces: the workspace whose folder
-// it is in, and the agent whose replica it is in (replicaAt) -- "" in the
-// workspace's own folder, or in a shared one, which is every agent's.
-func placeOf(st *state.State, dir string) (name, agent string) {
-	name, agent = replicaAt(st, dir)
-	if agent != "" && st.Workspaces[name].Isolation != config.IsolationShared {
-		return name, agent
-	}
-	name, agent = "", ""
-	dir = resolvedPath(dir)
-	best := -1
-	for _, w := range st.Workspaces {
-		root := resolvedPath(w.Dir)
-		if len(root) > best && pathutil.Within(root, dir) {
-			name, best = w.Name, len(root)
-		}
-	}
-	return name, agent
-}
-
 // absDir is dir, default the current folder, absolute and with its symlinks
 // resolved.
 func absDir(dir string) (string, error) {
@@ -697,7 +648,7 @@ func absDir(dir string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	resolved := resolvedPath(abs)
+	resolved := pathutil.Resolved(abs)
 	return resolved, nil
 }
 

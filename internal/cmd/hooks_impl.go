@@ -4,12 +4,11 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"io/fs"
-	"os"
 	"slices"
 
 	"github.com/ashtonian/gitstead/internal/hook"
 	"github.com/ashtonian/gitstead/internal/human"
+	"github.com/ashtonian/gitstead/internal/pathutil"
 	"github.com/ashtonian/gitstead/internal/reconcile"
 	"github.com/ashtonian/gitstead/internal/workspace"
 )
@@ -54,7 +53,7 @@ func (c *HooksPostCloneCmd) Run(ctx context.Context, rt *Runtime) error {
 		if len(commands) == 0 {
 			continue
 		}
-		if !onDisk(repo.LocalPath) {
+		if !pathutil.OnDisk(repo.LocalPath) {
 			fmt.Fprintf(rt.Err, "%s: not cloned at %s; skipped\n", key, rt.tildify(repo.LocalPath))
 			continue
 		}
@@ -126,7 +125,7 @@ func (c *HooksPostCreateCmd) Run(ctx context.Context, rt *Runtime) error {
 			continue
 		}
 		label := l.Label(spec)
-		if !onDisk(l.Path) {
+		if !pathutil.OnDisk(l.Path) {
 			fmt.Fprintf(rt.Err, "%s: no copy at %s; skipped\n", label, rt.tildify(l.Path))
 			continue
 		}
@@ -147,10 +146,4 @@ func (c *HooksPostCreateCmd) Run(ctx context.Context, rt *Runtime) error {
 	}
 	err = rt.finish(doc, outcome(failed, ran, "post_create hooks failed in %d of %d copies", failed, ran))
 	return err
-}
-
-func onDisk(path string) bool {
-	_, err := os.Stat(path)
-	present := path != "" && !errors.Is(err, fs.ErrNotExist)
-	return present
 }

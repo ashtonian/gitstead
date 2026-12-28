@@ -1,7 +1,6 @@
 package cmd
 
 import (
-	"os"
 	"path/filepath"
 	"testing"
 	"time"
@@ -29,34 +28,6 @@ func TestWaitingMessage(t *testing.T) {
 		if got != want {
 			t.Errorf("waitingMessage(%s) = %q, want %q", payload, got, want)
 		}
-	}
-}
-
-func TestReplicaAt(t *testing.T) {
-	root := t.TempDir()
-	shared := filepath.Join(root, "proj")
-	inner := filepath.Join(root, "ws", "app", "agent-1")
-	for _, d := range []string{filepath.Join(inner, "src"), shared} {
-		err := os.MkdirAll(d, 0o755)
-		if err != nil {
-			t.Fatal(err)
-		}
-	}
-	st := &state.State{Workspaces: map[string]*state.WorkspaceState{
-		"app":  {Name: "app", Replicas: []state.ReplicaState{{Agent: "agent-1", Path: inner}}},
-		"wide": {Name: "wide", Replicas: []state.ReplicaState{{Agent: "a", Path: root}}},
-	}}
-	ws, agent := replicaAt(st, filepath.Join(inner, "src"))
-	if ws != "app" || agent != "agent-1" {
-		t.Errorf("the deepest folder wins: %s/%s", ws, agent)
-	}
-	ws, _ = replicaAt(st, shared)
-	if ws != "wide" {
-		t.Errorf("got %s", ws)
-	}
-	ws, _ = replicaAt(st, t.TempDir())
-	if ws != "" {
-		t.Errorf("outside every folder: %s", ws)
 	}
 }
 

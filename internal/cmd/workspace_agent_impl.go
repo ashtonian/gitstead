@@ -9,7 +9,6 @@ import (
 	"io"
 	"maps"
 	"os"
-	"path/filepath"
 	"slices"
 	"strings"
 	"time"
@@ -19,7 +18,6 @@ import (
 	"github.com/ashtonian/gitstead/internal/config"
 	"github.com/ashtonian/gitstead/internal/human"
 	"github.com/ashtonian/gitstead/internal/notify"
-	"github.com/ashtonian/gitstead/internal/pathutil"
 	"github.com/ashtonian/gitstead/internal/shellutil"
 	"github.com/ashtonian/gitstead/internal/state"
 	"github.com/ashtonian/gitstead/internal/workspace"
@@ -48,7 +46,7 @@ func (c *WSEnvCmd) Run(ctx context.Context, rt *Runtime) error {
 		if wdErr != nil {
 			return wdErr
 		}
-		ws, a := replicaAt(st, here)
+		ws, a := workspace.ReplicaAt(st, here)
 		switch {
 		case a == "":
 			err = errors.New("this directory isn't in an agent's folder; name the workspace and agent")
@@ -76,34 +74,6 @@ func (c *WSEnvCmd) Run(ctx context.Context, rt *Runtime) error {
 		fmt.Fprintf(rt.Out, "export %s=%s\n", k, shellutil.Quote(vars[k]))
 	}
 	return nil
-}
-
-// replicaAt finds the agent whose folder holds dir: its workspace and name,
-// or "" for none. The deepest folder wins, so a shared folder inside
-// another's doesn't hide it. dir may spell the folder otherwise than it is
-// recorded, as a shell that got there by another spelling does on a
-// filesystem that ignores case (pathutil.Within).
-func replicaAt(st *state.State, dir string) (ws, agent string) {
-	dir = resolvedPath(dir)
-	best := -1
-	for _, w := range st.Workspaces {
-		for _, r := range w.Replicas {
-			p := resolvedPath(r.Path)
-			if len(p) > best && pathutil.Within(p, dir) {
-				ws, agent, best = w.Name, r.Agent, len(p)
-			}
-		}
-	}
-	return ws, agent
-}
-
-func resolvedPath(p string) string {
-	r, err := filepath.EvalSymlinks(p)
-	if err == nil {
-		return r
-	}
-	clean := filepath.Clean(p)
-	return clean
 }
 
 // WSWaitingCmd tells gitstead an agent is waiting for you: what an agent's own
@@ -144,7 +114,7 @@ func (c *WSWaitingCmd) note(ctx context.Context, rt *Runtime, ws, agent string) 
 	}
 	// The run this hook's agent is: ws run gives its command GITSTEAD_RUN.
 	pid := 0
-	run := callerRunOf(ws, agent)
+	run := rt.caller().RunOf(ws, agent)
 	if run != nil {
 		pid = run.PID
 	}

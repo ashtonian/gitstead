@@ -2,6 +2,7 @@ package workspace
 
 import (
 	"context"
+	"fmt"
 	"path/filepath"
 
 	"golang.org/x/sync/errgroup"
@@ -79,6 +80,25 @@ func forEachRun(ctx context.Context, targets []Located, runs [][]int, concurrenc
 	}
 	_ = g.Wait()
 	return results
+}
+
+// AgentTargets returns the workspace's targets, only the agent's when agent
+// is set.
+func (s *Spec) AgentTargets(agent string) ([]Located, error) {
+	targets := s.Targets()
+	if agent == "" {
+		return targets, nil
+	}
+	if s.Shared() {
+		err := fmt.Errorf("workspace %q is shared: its agents have no copies of their own", s.Name)
+		return nil, err
+	}
+	targets = OfAgent(targets, agent)
+	if len(targets) == 0 {
+		err := fmt.Errorf("no agent %q in workspace %q", agent, s.Name)
+		return nil, err
+	}
+	return targets, nil
 }
 
 // OfAgent keeps the targets of agent; all of them when agent is "".

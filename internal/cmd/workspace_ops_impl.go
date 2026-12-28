@@ -38,9 +38,10 @@ func (c *WSStatusCmd) Run(ctx context.Context, rt *Runtime) error {
 		return err
 	}
 	hs := workspace.Health(ctx, spec, spec.Targets())
-	runs := agentRuns(st, c.Name)
+	runs := workspace.AgentRuns(st, c.Name)
+	var idle map[string]idleView
 	if c.Idle {
-		inspectIdle(ctx, spec, st, runs)
+		idle = inspectIdle(ctx, spec, st, runs)
 	}
 	cfg, err := rt.LoadConfig(ctx)
 	if err == nil {
@@ -61,11 +62,11 @@ func (c *WSStatusCmd) Run(ctx context.Context, rt *Runtime) error {
 		}
 	}
 	if rt.JSON {
-		views := statusViews(spec, st, hs, runs)
+		views := statusViews(spec, st, hs, runs, idle)
 		err = rt.Emit(views)
 		return err
 	}
-	printAgents(rt.Out, st, c.Name, runs, c.Idle, rt.Now())
+	printAgents(rt.Out, st, c.Name, runs, idle, rt.Now())
 	tw := tabwriter.NewWriter(rt.Out, 0, 0, 2, ' ', 0)
 	fmt.Fprintln(tw, "COPY\tBRANCH\tSTATE\tUPSTREAM\tAHEAD/BEHIND\tNOTES")
 	for _, h := range hs {
@@ -106,12 +107,12 @@ func (c *WSOverviewCmd) Run(ctx context.Context, rt *Runtime) error {
 	type row struct {
 		spec *workspace.Spec
 		h    workspace.CopyHealth
-		runs map[string]agentRun
+		runs map[string]workspace.AgentRun
 	}
 	var rows []row
 	for _, n := range slices.Sorted(maps.Keys(st.Workspaces)) {
 		spec := workspace.FromState(cfg, st, st.Workspaces[n])
-		runs := agentRuns(st, n)
+		runs := workspace.AgentRuns(st, n)
 		probeStatuses(ctx, cfg, st, n, runs)
 		for _, h := range workspace.Health(ctx, spec, spec.Targets()) {
 			rows = append(rows, row{spec, h, runs})
@@ -121,7 +122,7 @@ func (c *WSOverviewCmd) Run(ctx context.Context, rt *Runtime) error {
 		views := make([]copyStatusJSON, 0, len(rows))
 		for _, r := range rows {
 			v := healthView(r.spec, r.h)
-			v.addRun(r.runs)
+			v.addRun(r.runs, nil)
 			v.addRequest(st)
 			views = append(views, v)
 		}
@@ -140,7 +141,7 @@ func (c *WSOverviewCmd) Run(ctx context.Context, rt *Runtime) error {
 		if cs != nil && cs.PR != "" {
 			notes = append(notes, state.RequestText(cs.PR, cs.Request))
 		}
-		fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%d/%d\t%s\n", r.h.Label(r.spec), cmp.Or(r.runs[r.h.Agent].state, "-"), cmp.Or(r.h.Branch, "-"), s, r.h.Ahead, r.h.Behind, strings.Join(notes, "; "))
+		fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%d/%d\t%s\n", r.h.Label(r.spec), cmp.Or(r.runs[r.h.Agent].State, "-"), cmp.Or(r.h.Branch, "-"), s, r.h.Ahead, r.h.Behind, strings.Join(notes, "; "))
 	}
 	tw.Flush()
 	var parts []string
@@ -164,7 +165,7 @@ func (c *WSCheckCmd) Run(ctx context.Context, rt *Runtime) error {
 	if err != nil {
 		return err
 	}
-	targets, err := agentTargets(spec, c.Agent)
+	targets, err := spec.AgentTargets(c.Agent)
 	if err != nil {
 		return err
 	}
@@ -330,7 +331,7 @@ func (c *WSCommitCmd) Run(ctx context.Context, rt *Runtime) error {
 	if err != nil {
 		return err
 	}
-	targets, err := agentTargets(spec, c.Agent)
+	targets, err := spec.AgentTargets(c.Agent)
 	if err != nil {
 		return err
 	}
@@ -483,7 +484,7 @@ func (c *WSExecCmd) Run(ctx context.Context, rt *Runtime) error {
 	if err != nil {
 		return err
 	}
-	targets, err := agentTargets(spec, c.Agent)
+	targets, err := spec.AgentTargets(c.Agent)
 	if err != nil {
 		return err
 	}
@@ -625,7 +626,7 @@ func (c *WSRestoreCmd) Run(ctx context.Context, rt *Runtime) error {
 	if err != nil {
 		return err
 	}
-	targets, err := agentTargets(spec, c.Agent)
+	targets, err := spec.AgentTargets(c.Agent)
 	if err != nil {
 		return err
 	}
@@ -671,25 +672,6 @@ func (c *WSRestoreCmd) Run(ctx context.Context, rt *Runtime) error {
 
 // --- shared helpers ---
 
-// agentTargets returns the workspace's targets, only the agent's when agent
-// is set.
-func agentTargets(spec *workspace.Spec, agent string) ([]workspace.Located, error) {
-	targets := spec.Targets()
-	if agent == "" {
-		return targets, nil
-	}
-	if spec.Shared() {
-		err := fmt.Errorf("workspace %q is shared: its agents have no copies of their own", spec.Name)
-		return nil, err
-	}
-	targets = workspace.OfAgent(targets, agent)
-	if len(targets) == 0 {
-		err := fmt.Errorf("no agent %q in workspace %q", agent, spec.Name)
-		return nil, err
-	}
-	return targets, nil
-}
-
 // shortLabel names a copy within its workspace: agent[/folder], or the
 // shared folder.
 func shortLabel(spec *workspace.Spec, l workspace.Located, home string) string {
@@ -729,11 +711,12 @@ func reportOps(rt *Runtime, spec *workspace.Spec, verb string, results []workspa
 	return err
 }
 
-// statusViews is a workspace's copies' health with their agents' runs.
-func statusViews(spec *workspace.Spec, st *state.State, hs []workspace.CopyHealth, runs map[string]agentRun) []copyStatusJSON {
+// statusViews is a workspace's copies' health with their agents' runs and
+// what inspectIdle found, nil when it wasn't asked.
+func statusViews(spec *workspace.Spec, st *state.State, hs []workspace.CopyHealth, runs map[string]workspace.AgentRun, idle map[string]idleView) []copyStatusJSON {
 	views := healthViews(spec, hs)
 	for i := range views {
-		views[i].addRun(runs)
+		views[i].addRun(runs, idle)
 		views[i].addRequest(st)
 	}
 	return views
@@ -747,8 +730,8 @@ type copyStatusJSON struct {
 	// AgentState is the agent's lifecycle state: ready, running, claimed,
 	// stopping, stopped, missing or retiring; Runs its latest run of each
 	// profile, the latest last.
-	AgentState string    `json:"agent_state,omitempty"`
-	Runs       []runView `json:"runs,omitempty"`
+	AgentState string              `json:"agent_state,omitempty"`
+	Runs       []workspace.RunView `json:"runs,omitempty"`
 	// ClaimedFor is, for a replica claimed for a subagent, the agent that
 	// claimed it, and ClaimLabel what for.
 	ClaimedFor string `json:"claimed_for,omitempty"`
@@ -779,54 +762,18 @@ type copyStatusJSON struct {
 	Request *state.RequestStatus `json:"request,omitempty"`
 }
 
-// agentRun is an agent's lifecycle state and its runs.
-type agentRun struct {
-	state string
-	// runs are its latest run of each profile, the latest last.
-	runs []runView
-	// claim is the subagent's claim holding the replica, when one does.
-	claim *agents.Holder
-	// idle says what the replica holds while no run or claim is in it,
-	// when inspectIdle has asked.
-	idle *idleView
-}
-
-// runView is an agent's latest run of a profile, whether it is running,
-// and what the profile's status probe says while it runs.
-type runView struct {
-	state.RunState
-	Running bool `json:"running"`
-	// Gone reports a run whose own process has exited while what it
-	// started still holds the replica (agents.Holder.RunGone).
-	Gone   bool   `json:"run_gone,omitempty"`
-	Status string `json:"agent_status,omitempty"`
-}
-
-// shown are the runs ws status lists: each running one, else the latest.
-func (ar agentRun) shown() []runView {
-	running := slices.DeleteFunc(slices.Clone(ar.runs), func(v runView) bool {
-		idle := !v.Running
-		return idle
-	})
-	if len(running) > 0 || len(ar.runs) == 0 {
-		return running
-	}
-	latest := ar.runs[len(ar.runs)-1:]
-	return latest
-}
-
 // probeStatuses runs, for each running run of workspace name's agents whose
 // profile has a status probe, the probe in its replica, each within
 // sync.inspect_timeout, and keeps what it says in runs.
-func probeStatuses(ctx context.Context, cfg *config.Config, st *state.State, name string, runs map[string]agentRun) {
+func probeStatuses(ctx context.Context, cfg *config.Config, st *state.State, name string, runs map[string]workspace.AgentRun) {
 	ws := st.Workspaces[name]
 	if ws == nil || cfg == nil {
 		return
 	}
 	for _, r := range ws.Replicas {
 		ar := runs[r.Agent]
-		for i := range ar.runs {
-			v := &ar.runs[i]
+		for i := range ar.Runs {
+			v := &ar.Runs[i]
 			profile := cfg.FindAgent(v.Profile)
 			if !v.Running || profile == nil || profile.Status == "" {
 				continue
@@ -843,48 +790,18 @@ func probeStatuses(ctx context.Context, cfg *config.Config, st *state.State, nam
 	}
 }
 
-// agentRuns returns the state of each agent of a recorded workspace.
-func agentRuns(st *state.State, name string) map[string]agentRun {
-	out := map[string]agentRun{}
-	ws := st.Workspaces[name]
-	if ws == nil {
-		return out
-	}
-	for i := range ws.Replicas {
-		r := &ws.Replicas[i]
-		ar := agentRun{state: workspace.AgentState(st.Dir(), name, r)}
-		if ar.state == workspace.AgentClaimed {
-			h, held := agents.Read(agents.LeasePath(st.Dir(), name, r.Agent))
-			if held && h.Claim() {
-				ar.claim = &h
-			}
-		}
-		running := workspace.RunningRuns(st.Dir(), name, r)
-		for _, run := range r.Runs {
-			v := runView{RunState: run}
-			at := slices.IndexFunc(running, func(rr workspace.Running) bool {
-				same := rr.Run != nil && rr.Run.PID == run.PID && rr.Run.Started.Equal(run.Started)
-				return same
-			})
-			if at >= 0 {
-				v.Running = true
-				v.Gone = running[at].Holder.RunGone()
-			}
-			ar.runs = append(ar.runs, v)
-		}
-		out[r.Agent] = ar
-	}
-	return out
-}
-
-func (v *copyStatusJSON) addRun(runs map[string]agentRun) {
+func (v *copyStatusJSON) addRun(runs map[string]workspace.AgentRun, idle map[string]idleView) {
 	ar, ok := runs[v.Agent]
 	if !ok {
 		return
 	}
-	v.AgentState, v.Runs, v.Replica = ar.state, ar.runs, ar.idle
-	if ar.claim != nil {
-		v.ClaimedFor, v.ClaimLabel = ar.claim.Parent.Agent, ar.claim.Label
+	v.AgentState, v.Runs = ar.State, ar.Runs
+	if ar.Claim != nil {
+		v.ClaimedFor, v.ClaimLabel = ar.Claim.Parent.Agent, ar.Claim.Label
+	}
+	replica, inspected := idle[v.Agent]
+	if inspected {
+		v.Replica = &replica
 	}
 }
 
@@ -895,20 +812,8 @@ func (v *copyStatusJSON) addRequest(st *state.State) {
 	}
 }
 
-// runState is the state ws status shows for run v of an agent in state:
-// a stop asked of one run of several shows on that run's row.
-func runState(agentState string, v runView) string {
-	if v.Running && v.StopRequested.After(v.Started) {
-		return workspace.AgentStopping
-	}
-	if v.Running && agentState == workspace.AgentStopping {
-		return workspace.AgentRunning
-	}
-	return agentState
-}
-
 // runText is what ws status says of run v.
-func runText(v runView) string {
+func runText(v workspace.RunView) string {
 	if v.Gone {
 		text := fmt.Sprintf("its run (pid %d) is gone, and what it started still holds the replica; 'gitstead ws stop' names it", v.PID)
 		return text
@@ -932,29 +837,31 @@ func runText(v runView) string {
 	return text
 }
 
-// printAgents lists a workspace's agents and their runs. With inspected,
-// what inspectIdle found is listed too: of each agent no run or claim is
+// printAgents lists a workspace's agents and their runs. What inspectIdle
+// found is listed too, unless idle is nil: of each agent no run or claim is
 // in, what its replica holds at now.
-func printAgents(out io.Writer, st *state.State, name string, runs map[string]agentRun, inspected bool, now time.Time) {
+func printAgents(out io.Writer, st *state.State, name string, runs map[string]workspace.AgentRun, idle map[string]idleView, now time.Time) {
 	ws := st.Workspaces[name]
 	if ws == nil || len(ws.Replicas) == 0 {
 		return
 	}
 	tw := tabwriter.NewWriter(out, 0, 0, 2, ' ', 0)
+	inspected := idle != nil
 	header := []string{"AGENT", "STATE", "PROFILE", "LAST RUN"}
 	if inspected {
 		header = append(header, "REPLICA")
 	}
 	fmt.Fprintln(tw, strings.Join(header, "\t"))
-	idle := 0
+	unused := 0
 	for _, r := range ws.Replicas {
 		ar := runs[r.Agent]
-		if !inUse(ar.state) {
-			idle++
+		if !workspace.InUse(ar.State) {
+			unused++
 		}
 		replica := "in use"
-		if ar.idle != nil {
-			replica = ar.idle.text(now)
+		view, free := idle[r.Agent]
+		if free {
+			replica = view.text(now)
 		}
 		row := func(agentState, profile, last string) {
 			cells := []string{r.Agent, agentState, profile, last}
@@ -963,29 +870,29 @@ func printAgents(out io.Writer, st *state.State, name string, runs map[string]ag
 			}
 			fmt.Fprintln(tw, strings.Join(cells, "\t"))
 		}
-		h := ar.claim
+		h := ar.Claim
 		if h != nil {
 			last := fmt.Sprintf("for a subagent of %s since %s", h.Parent.Agent, h.Started.Local().Format(time.DateTime))
 			if h.Label != "" {
 				last += " (" + h.Label + ")"
 			}
-			row(ar.state, "-", last)
+			row(ar.State, "-", last)
 			continue
 		}
-		shown := ar.shown()
+		shown := ar.Shown()
 		if len(shown) == 0 {
-			row(ar.state, "-", "-")
+			row(ar.State, "-", "-")
 			continue
 		}
 		// A row per running run: profiles sharing the replica each have one.
 		for _, v := range shown {
-			row(runState(ar.state, v), cmp.Or(v.Profile, "-"), runText(v))
+			row(ar.StateOf(v), cmp.Or(v.Profile, "-"), runText(v))
 		}
 	}
 	tw.Flush()
-	if idle > 0 && !inspected {
+	if unused > 0 && !inspected {
 		fmt.Fprintf(out, "%d of %d %s idle; 'gitstead ws status %s --idle' says which replicas are free and when a claim may reclaim the others\n",
-			idle, len(ws.Replicas), human.Plural(idle, "agent is", "agents are"), name)
+			unused, len(ws.Replicas), human.Plural(unused, "agent is", "agents are"), name)
 	}
 	for _, r := range ws.Replicas {
 		for _, c := range r.Copies {

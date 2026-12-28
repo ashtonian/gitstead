@@ -10,6 +10,7 @@ import (
 	"log/slog"
 	"time"
 
+	agents "github.com/ashtonian/gitstead/internal/agent"
 	"github.com/ashtonian/gitstead/internal/config"
 	"github.com/ashtonian/gitstead/internal/human"
 	"github.com/ashtonian/gitstead/internal/oplog"
@@ -154,6 +155,17 @@ func (rt *Runtime) ReloadConfig(ctx context.Context) (*config.Config, error) {
 	s := rt.ownSession()
 	s.loadConfig(ctx, rt)
 	return s.cfg, s.cfgErr
+}
+
+// caller is the run this command was started under, as its environment names
+// it.
+func (rt *Runtime) caller() agents.Caller {
+	caller := agents.Caller{
+		Workspace: rt.Getenv("GITSTEAD_WORKSPACE"),
+		Agent:     rt.Getenv("GITSTEAD_AGENT"),
+		RunPID:    rt.Getenv(config.RunVar),
+	}
+	return caller
 }
 
 // home is the user's home directory, "" when the environment names none.

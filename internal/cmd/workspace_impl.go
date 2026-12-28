@@ -363,8 +363,8 @@ func (c *WSListCmd) Run(ctx context.Context, rt *Runtime) error {
 			}
 			spec := workspace.FromState(cfg, st, ws)
 			row := listed{Name: n, Isolation: ws.Isolation, Agents: len(ws.Replicas), MaxAgents: len(spec.Claimable), Copies: copies, Status: status, Dir: ws.Dir}
-			for _, ar := range agentRuns(st, n) {
-				switch ar.state {
+			for _, ar := range workspace.AgentRuns(st, n) {
+				switch ar.State {
 				case workspace.AgentRunning, workspace.AgentStopping:
 					row.Running++
 				case workspace.AgentClaimed:
