@@ -161,8 +161,9 @@ compares the workspaces in state with the projects it recorded for them
   mounted, keeps its project as it is.
 - Muxy's home project is never removed.
 
-A command that changes no workspace calls no muxy. `gitstead sync` always
-asks Muxy, so a project deleted in Muxy by hand comes back within one sync.
+A command that changes no workspace calls no muxy. `gitstead sync` and
+`gitstead bootstrap` always ask Muxy, so a project deleted in Muxy by hand
+comes back within one sync.
 When no Muxy server runs, nothing happens and none is started. The next
 command after a server starts catches up. A failed muxy command is noted
 on stderr (unless `--quiet`) and logged, and it never fails the gitstead

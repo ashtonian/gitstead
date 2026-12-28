@@ -1881,171 +1881,25 @@ func DetectStale(state, discovered, scope):
 
 ## Git Operations Layer
 
-```go
-// internal/gitops/exec.go
+`internal/gitops` runs every git command (`exec.go`), except that setup reads
+git's config while it looks at the machine. A command in a repository runs with
+`-C <repo>` and `--no-optional-locks`, so reading a status never refreshes the
+index under an agent's git command. Git can't prompt, and when its context ends
+it is killed with what it started, ssh and credential helpers included.
+`GitWithSSHKey` adds an account's key with `IdentitiesOnly=yes`. `Git` and its
+variants fail with a `*CommandError`, which carries git's own message. The
+variables that would tie git to the caller's repository (`GIT_DIR` and the
+rest) are dropped by `main` before anything starts (`internal/gitenv`).
 
-// Git executes a git command in the given repo directory.
-func Git(ctx context.Context, repoPath string, args ...string) (string, error) {
-    cmd := exec.CommandContext(ctx, "git", append([]string{"-C", repoPath}, args...)...)
-    var stdout, stderr bytes.Buffer
-    cmd.Stdout = &stdout
-    cmd.Stderr = &stderr
-    err := cmd.Run()
-    if err != nil {
-        return "", fmt.Errorf("git %s: %w\n%s", strings.Join(args, " "), err, stderr.String())
-    }
-    return strings.TrimSpace(stdout.String()), nil
-}
-
-// GitWithSSHKey executes a git command with a custom SSH key.
-func GitWithSSHKey(ctx context.Context, repoPath, sshKeyPath string, args ...string) (string, error) {
-    cmd := exec.CommandContext(ctx, "git", append([]string{"-C", repoPath}, args...)...)
-    if sshKeyPath != "" {
-        cmd.Env = append(os.Environ(),
-            fmt.Sprintf("GIT_SSH_COMMAND=ssh -i %s -o IdentitiesOnly=yes -o StrictHostKeyChecking=accept-new", sshKeyPath),
-        )
-    }
-    // ... same stdout/stderr capture as Git()
-}
-
-// GitExitCode runs a git command and returns just the exit code.
-func GitExitCode(ctx context.Context, repoPath string, args ...string) int {
-    cmd := exec.CommandContext(ctx, "git", append([]string{"-C", repoPath}, args...)...)
-    cmd.Run()
-    return cmd.ProcessState.ExitCode()
-}
-```
-
-### Lock Detection
-
-```go
-// internal/gitops/lock.go
-
-var gitLockFiles = []string{
-    ".git/index.lock", ".git/HEAD.lock", ".git/config.lock",
-    ".git/shallow.lock", ".git/refs/stash.lock", ".git/packed-refs.lock",
-}
-
-func IsLocked(repoPath string) (bool, string) {
-    for _, lf := range gitLockFiles {
-        if _, err := os.Stat(filepath.Join(repoPath, lf)); err == nil {
-            return true, lf
-        }
-    }
-    return false, ""
-}
-```
-
----
-
-## Sync Orchestrator
-
-```go
-// internal/sync/sync.go
-
-func Sync(ctx context.Context, cfg *config.Config, state *state.State, opts SyncOptions) (*SyncResult, error) {
-    lock, err := acquireLock(cfg.StateFile + ".lock")
-    if err != nil {
-        return nil, fmt.Errorf("another gitstead instance is running")
-    }
-    defer lock.Release()
-
-    // Auto-discover new repos if enabled
-    if cfg.Sync.AutoDiscover && !opts.NoDiscover {
-        discoverAndApply(ctx, cfg, state)
-    }
-
-    result := &SyncResult{}
-    sem := make(chan struct{}, cfg.Concurrency)
-    var mu sync.Mutex
-    g, ctx := errgroup.WithContext(ctx)
-
-    for key, repo := range state.Repos {
-        key, repo := key, repo
-
-        // Resolve per-repo overrides
-        repoCfg := cfg.ResolveForRepo(key)
-
-        // Filter by glob or tag
-        if opts.ReposGlob != "" && !matchGlob(opts.ReposGlob, key): continue
-        if opts.Tag != "" && !containsTag(repo.Tags, opts.Tag): continue
-
-        g.Go(func() error {
-            sem <- struct{}{}
-            defer func() { <-sem }()
-
-            repoCtx, cancel := context.WithTimeout(ctx, repoCfg.Sync.TimeoutPerRepo)
-            defer cancel()
-
-            // Fetch
-            if !opts.NoFetch {
-                if time.Since(repo.LastFetch) < repoCfg.Sync.MinFetchInterval && !opts.Force {
-                    mu.Lock(); result.SkippedRecent++; mu.Unlock()
-                } else {
-                    err := fetchWithRetry(repoCtx, repo, repoCfg)
-                    mu.Lock()
-                    if err != nil {
-                        result.Failed++
-                        result.Errors = append(result.Errors, SyncError{Repo: key, Err: err})
-                        repo.LastFetchError = err.Error()
-                        repo.Status = "error"
-                    } else {
-                        result.Fetched++
-                        repo.LastFetch = time.Now()
-                        repo.LastFetchError = ""
-                    }
-                    mu.Unlock()
-                }
-            }
-
-            // Backup
-            if !opts.NoBackup && repoCfg.Backup.Enabled {
-                err := gitops.Backup(repoCtx, repo, repoCfg.Backup)
-                mu.Lock()
-                if err != nil {
-                    result.BackupErrors = append(result.BackupErrors, SyncError{Repo: key, Err: err})
-                } else if repo.Status == "dirty" {
-                    result.BackedUp++
-                }
-                mu.Unlock()
-            }
-
-            updateRepoStatus(repoCtx, repo)
-            return nil
-        })
-    }
-
-    g.Wait()
-
-    // Notifications
-    if cfg.Notify.Enabled {
-        sendSyncNotifications(cfg, result)
-    }
-
-    if err := state.Save(); err != nil {
-        return result, fmt.Errorf("saving state: %w", err)
-    }
-    return result, nil
-}
-```
-
----
-
-## Remote Sync: Push Refs
-
-```go
-// internal/remote/git_push.go
-
-func PushBackupRefs(ctx context.Context, repoPath, remoteName, sshKeyPath string) error {
-    _, err := gitops.Git(ctx, repoPath, "remote", "get-url", remoteName)
-    if err != nil {
-        return fmt.Errorf("remote %q not found", remoteName)
-    }
-    refspec := "refs/gitstead/*:refs/gitstead/*"
-    _, err = gitops.GitWithSSHKey(ctx, repoPath, sshKeyPath, "push", remoteName, refspec)
-    return err
-}
-```
+`IsLocked` (`lock.go`) reports a git command at work in a repository by its
+lock files, looked for where git keeps them: `index.lock` and `HEAD.lock` in
+the worktree's own git directory, and `config.lock`, `packed-refs.lock`,
+`shallow.lock` and `refs/stash.lock` in the one all its worktrees share.
+`CheckIdle` asks more before a repository is updated from its upstream,
+maintained, archived or deleted: a lock on any ref and `git gc`'s own, in its
+submodules too, and an unfinished rebase, merge, cherry-pick or revert. The
+last doesn't stop upkeep, nor a whole clone moving into the archive, which
+takes it along.
 
 ---
 
@@ -2088,18 +1942,28 @@ gitstead/
 ├── config.example.yaml     # annotated reference config (loaded by a test)
 ├── e2e/                    # end-to-end tests: Forgejo in Docker, plus local ones
 └── internal/
-    ├── cmd/                # the CLI: one *_impl.go per command family
+    ├── cmd/                # the CLI: flags, questions, output; wire.go builds the services
+    ├── layers/             # the layers the packages form, held by tests
+    │   # use cases: what the commands do
+    ├── inventory/, mirror/ # the repos tracked, and mirrors of their upstreams
+    ├── converge/           # planning and applying across repos and workspaces
+    ├── copies/, archives/  # backing up, fetching and restoring copies; what was saved
+    ├── claims/, runs/, fleet/, retirement/, requests/  # agents in their replicas
+    ├── syncrun/            # a sync from end to end
+    ├── setup/, health/, schedules/  # the setup wizard, doctor, background syncs
+    ├── view/, jump/        # gitstead top; finding a place by a short query
+    │   # what they are built on
+    ├── workspace/          # workspaces: specs, planning, copies, health
+    ├── agent/, launch/, activity/, forge/  # agents, their terminals, their requests
+    ├── reconcile/          # desired vs recorded vs on-disk for repos
+    ├── discovery/          # provider clients, filters, stale detection
     ├── config/             # loading (pkg/config), defaults, validation, resolution, edits
-    ├── discovery/          # provider clients, filters, stale detection and cleanup
-    ├── reconcile/          # desired vs recorded vs on-disk for repos; the plan engine
-    ├── workspace/          # workspaces: specs, planning, copies, health (depends on the above)
+    ├── plan/               # the plan engine
     ├── state/              # the state file: schema, migrations, locks, GroupCommit
     ├── gitops/             # everything that runs git
-    ├── scheduler/          # launchd, systemd, cron
-    ├── setup/              # the setup wizard's detection, answers and checks
-    ├── repourl/            # remote URL parsing and redaction
-    ├── oplog/, notify/     # operation log, desktop notifications
-    └── pathtemplate/, pathutil/, shellutil/, ctxutil/
+    ├── hook/, scheduler/   # post_clone and post_create hooks; launchd, systemd, cron
+    ├── oplog/, logfile/, notify/  # operation log, plain-text logs, desktop notifications
+    └── repourl/, human/, pathtemplate/, pathutil/, shellutil/, ctxutil/, filelock/, ...
 ```
 
 The [architecture code map](docs/ARCHITECTURE.md#code-map) says what each package owns.
@@ -2262,10 +2126,10 @@ The workspace subsystem (`internal/workspace`, commands `workspace`, aliases
 `ws` and `wg`) manages repos worked on by several agents at once. Unlike
 discover/sync/backup (read-only with respect to the working tree), workspace
 commands **deliberately mutate** on request — making worktrees and clones and
-running commit/pull/push. It depends on the inventory (tracked repos, the
-reconcile engine) and never the reverse: inventory code reads workspace records
-from state only to keep them consistent (a rename rekeys copies, a move
-reconnects them, a repo with copies is never untracked).
+running commit/pull/push. It builds on the tracked repos and never the reverse:
+`reconcile` and `discovery` read workspace records from state only to keep them
+consistent (a rename rekeys copies, a move reconnects them, a repo with copies
+is never untracked).
 
 ### Model
 
@@ -2711,7 +2575,7 @@ work with how long ago it was last active and what holds it (`Holds`, from
 Only declared workspaces grow; one made from flags has the replicas it has.
 
 `ws run` refused so on a terminal (stdin and stderr, not `--json`) asks
-instead (`claimOrAsk`, `workspace_full_impl.go`, through `Context.Pick`: a
+instead (`claimOrAsk`, `workspace_full_impl.go`, through `Runtime.Pick`: a
 `huh` select on stderr): each held replica it can reclaim
 (`HeldReplica.CanReclaim`: known, not being retired, no linked worktree),
 longest idle first, then raising `max_agents` by one, then quitting. A
@@ -2869,7 +2733,7 @@ JSON on stdin, with `options` from `launchers.plugins.<name>`.
 **Muxy projects for every workspace** (`launchers.muxy.sync_projects`).
 `main` runs `SyncMuxyProjects` after every command, whatever it returned.
 It does nothing unless the command loaded config and state. Otherwise it
-takes the Muxy projects lock, re-reads state and splits it:
+splits state:
 
 - the workspaces whose directories exist, which should have a project;
 - the records of workspaces still in state whose directories are missing,
@@ -2877,8 +2741,9 @@ takes the Muxy projects lock, re-reads state and splits it:
 - every other record.
 
 When every present workspace has a non-pending record at its directory, and
-no non-pending record lacks one, it stops without running muxy. `sync` skips
-that check. Otherwise it runs `server status` (exit 1 means no server, so
+no non-pending record lacks one, it stops without running muxy. `sync` and
+`bootstrap` skip that check. Otherwise it takes the Muxy projects lock, re-reads
+state, checks again, and runs `server status` (exit 1 means no server, so
 nothing happens and no server is started), then lists projects and live
 sessions, then, workspace by workspace in name order:
 

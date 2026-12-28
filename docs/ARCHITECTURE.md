@@ -46,40 +46,48 @@ constraints:
 
 ## Components
 
+The packages under `internal/` form layers. A package imports its own layer or
+a lower one, never a higher one:
+
 ```
-                                main.go           kong command line, signals, exit code
-                                   |
-                              internal/cmd        every command: wiring, output, --json
-                                   |
-     +------------+--------------+-+------------+--------------+------------+
-     |            |              |              |              |            |
-   setup      workspace        launch         view           jump      scheduler
-  (wizard)   (agents' copies)  (tmux, iTerm,  (gitstead top)  (cd/open)  (launchd,
-     |            |             Muxy, plugin)    |                       systemd,
-     |            |   agent, activity            |                       cron)
-     |            |   (runs, leases, terminals)  |
-     +-----+------+                               |
-           |                                      |
-       reconcile ------------- discovery          |      inventory: never imports
-       (plan & apply)          (providers' APIs,  |      workspace (one-way boundary)
-           |                    stale cleanup)    |
-     +-----+-------+------------+-----------------+
-     |             |            |
-   gitops         hook        config ----- state       oplog, notify
-   (git: clone,   (post_clone, (layered      (state.yaml,
-    fetch, backup, post_create) YAML, accounts, locks, group
-    archive, offsite)           overrides)    commit)
-     |
-   pathutil, procutil, shellutil, repourl, pathtemplate, ctxutil, filelock   (leaf helpers)
+main            main.go: the process -- streams, signals, clock, exit status
+  |
+CLI             cmd: flags, questions, output, --json; wire.go builds the services
+  |
+use cases       repos       inventory  mirror
+                agents      claims  runs  fleet  requests  retirement
+                both        converge  copies  archives  syncrun  view  jump
+                machine     setup  health  schedules
+  |
+workspaces      workspace  agent  launch  activity  forge
+  |
+repositories    reconcile  discovery
+  |
+foundation      gitops  config  state  plan  hook  scheduler  oplog  logfile  notify
+  |
+leaves          pathutil  procutil  proclist  filelock  repourl  human
+                shellutil  pathtemplate  ctxutil  gitenv
 ```
 
-The **inventory** subsystem -- `config`, `discovery`, `reconcile`, `gitops`,
-`state` -- tracks repositories: discover, clone, fetch, back up, archive. The
-**workspaces** subsystem -- `workspace`, `agent`, `launch`, `activity`, `view`
--- puts agents on repos. Workspaces depend on the inventory, never the
-reverse. What spans both sits above them: `converge` plans and applies across
-repos and workspaces, and `cmd` wires the commands that touch both (`remove`
-refusing a repo agents' copies are made from). The [code map](#code-map) lists every package.
+- **Repositories don't depend on workspaces.** `reconcile` and `discovery`
+  work out which repos should be on disk, and where. `workspace` puts copies
+  of those in front of agents. The lower two read the copies recorded in the
+  state only to keep them right when a repo is renamed, moved or removed.
+- **A use case is what a command does**, as a rule a method on a service whose
+  constructor takes everything it uses. It returns what happened as a value,
+  tells a small `Reporter` interface of its own what happens along the way, and
+  never prints. What spans repos and workspaces lives here: `converge` plans
+  and applies across both, and `syncrun` runs a sync from end to end.
+- **The CLI adapts and changes nothing.** A command's `Run` opens a session
+  (config, state, log and journal, loaded once), asks `wire.go` for the service
+  it needs, calls it and prints the result. Outside `wire.go`, which opens the
+  log and builds the services, `cmd` takes no lock, writes no state, config or
+  file, and starts no process.
+
+The tests in `internal/layers` read every package's source and fail on an import
+that goes up a layer, on a print or a clock reading outside `main`, and on a
+command that changes something itself. The [code map](#code-map) lists every
+package, those only tests use (`layers`, `testenv`) included.
 
 ## Where things live
 
@@ -163,6 +171,9 @@ gitstead sync
   |-- record              every outcome in one state write
   |-- archive retention   archives past backup.archive_retention, but not a
   |                       whole-history one a kept thin bundle leans on
+  |-- idle replicas       those made past a workspace's agents, idle for
+  |                       shrink_after and with no unfinished work are retired
+  |-- requests            where the workspace copies' pull and merge requests stand
   |-- mirrors             full mirrors due for an update
   `-- notify, oplog       a desktop notification on failures; one log line
 ```
@@ -174,13 +185,16 @@ when nothing could run because another command held what it needed.
 
 ## Config changes: plan and apply
 
-Config is declarative. `reconcile` computes what it takes to bring disk and
-state in line with it; `plan` prints that, `apply` runs it, and `sync` runs
-the part that moves and deletes nothing.
+Config is declarative. `internal/converge` computes what it takes to bring disk
+and state in line with it, repos through `internal/reconcile` and workspaces
+through `internal/workspace`. `gitstead plan` prints that, `apply` runs it, and
+`sync` runs what `reconcile.auto` allows of the repos' part, by default what
+moves and deletes nothing. What a plan is and how it is applied is
+`internal/plan`, which knows neither repos nor workspaces.
 
 ```
 config.yaml --+
-discovery ----+--> Compute --> Plan { Actions, Drift, Blocked }
+discovery ----+--> Everything --> Plan { Actions, Drift, Blocked }
 state.yaml ---+       ^
 disk ---------+       observe each path (outside any lock): exists? repo? which?
 
@@ -337,7 +351,7 @@ With `launchers.muxy.sync_projects`, every workspace on the machine also has a
 Muxy project, fleet or not. Commands don't each remember this: `main` calls
 `SyncMuxyProjects` after every command, which compares state's workspaces with
 the projects recorded (`muxy_projects`). It calls muxy only when they differ,
-or after `sync`, so a new kind of command that changes workspaces is covered
+or after a command that syncs (`sync`, `bootstrap`), so a new kind of command that changes workspaces is covered
 without touching it. A project with live terminals is never removed: it stays
 pending until a later sync finds them gone.
 
@@ -454,12 +468,13 @@ The ones that shape the code most:
 
 | Package | Owns |
 | --- | --- |
-| `main.go`, `internal/cmd` | The CLI: flags, wiring, output. Commands load config and state, call the packages below, print. |
+| `main.go` | The process: its streams, signals, clock and environment, handed to the command that runs, and the exit status. |
+| `internal/cmd` | The CLI: flags, questions, output and `--json`. A command opens its session, calls a use case and prints what it returns; `wire.go` loads the session and builds every service. |
 | `internal/config` | Loading (on [`github.com/ashtonian/pkg/config`](https://github.com/ashtonian/pkg/tree/main/config)), config fragments in `config.d` (`fragments.go`: finding and checking each file; `merge.go`: the merge rules, machine aliases included), defaults, validation, per-repo overrides, per-machine sections (`machines.go`), SSH key and protocol resolution, and editing the config file in place (`edit.go`), refusing what a fragment sets. |
-| `internal/discovery` | Provider clients (GitHub, GitLab, Gitea/Forgejo), rule filtering, stale detection. |
+| `internal/discovery` | Provider clients (GitHub, GitLab, Gitea/Forgejo), rule filtering, stale detection and cleanup. |
 | `internal/forge` | The pull and merge requests workspaces publish: opening, reading and merging them through `gh`, `glab` and the Gitea/Forgejo API, and what keeps one from being merged. |
 | `internal/claims` | Giving a run or a subagent a replica of its own: picking a free one, making a new one, reclaiming one idle long enough; ending claims and retiring the replicas made for them. |
-| `internal/converge` | Reconciling everything: discovering, planning repos and workspaces together, applying a plan and recording each change in the operation log; creating workspaces, declared, undeclared or adopted, and running their hooks again. |
+| `internal/converge` | Bringing everything in line with config: planning repos and workspaces together, applying a plan and recording each change in the operation log; creating workspaces, declared, undeclared or adopted, and running their hooks again. |
 | `internal/archives` | What is saved before a clone or a copy is taken away: the catalog, restoring, deleting and pruning archives, and taking a tracked repo's clone away with its unique work archived first. |
 | `internal/copies` | What a run does to one working copy, a tracked repo's clone or a workspace copy: back up, fetch, fast-forward, take offsite, maintain, record; listing and restoring backups; commit, pull, push and exec across a workspace's copies. |
 | `internal/fleet` | Opening the agents of several workspaces with a launcher, reaching a fleet's gitstead on another host, and keeping Muxy's projects in step with the workspaces. |
@@ -476,12 +491,12 @@ The ones that shape the code most:
 | `internal/state` | The state file: schema, migrations, locking, atomic writes, and `GroupCommit`, which saves concurrent changes in one write. |
 | `internal/filelock` | Waiting for the locks on gitstead's own files (on [`github.com/ashtonian/pkg/state`](https://github.com/ashtonian/pkg/tree/main/state)): how long, what an interrupt does, and the error for a lock another run holds. |
 | `internal/gitops` | Everything that runs git: clone, fetch, status, snapshots, backups, restore, archives, upkeep (`maintain.go`), copy IDs, worktrees, and telling work merged by squash or rebase from work that isn't (`landed.go`). |
-| `internal/workspace` | Workspaces: resolving config into replicas and copies, planning their changes, making, moving and removing copies, health and what a copy is compared with (which `ws pull` brings it up to). Depends on the inventory, never the reverse. |
+| `internal/workspace` | Workspaces: resolving config into replicas and copies, planning their changes, making, moving and removing copies, health and what a copy is compared with (which `ws pull` brings it up to). |
 | `internal/hook` | Running `post_clone` and `post_create` hooks: environment, timeouts, logs. |
 | `internal/agent` | Running agents: profile commands, the lease that marks an agent running, subagents' claims, and `ws run` itself. |
 | `internal/launch` | Fleets' terminals: the launch plan, and the tmux, iTerm, Muxy and plugin launchers; Muxy projects kept in step with workspaces (`sync_projects`). |
 | `internal/activity` | Reading agents' terminal activity (tmux panes, Muxy), and watching a pane for an agent waiting. |
-| `internal/view` | `gitstead top` and `gitstead status --live`: collecting every repo and copy's state and terminal activity, and laying it out. |
+| `internal/view` | `gitstead top` and `gitstead status --live`: collecting every repo and copy's state and terminal activity, and laying `top` out. |
 | `internal/jump` | Matching a short query to a repo, workspace, agent or copy, for `cd`, `path` and `open`, and opening it in an editor or its page in a browser. |
 | `internal/setup` | `gitstead setup`'s logic: detecting what the machine has, proposing answers, looking up what an account's tracks find, rendering the answers into config, checking and writing it, and the shell's startup-file line. |
 | `internal/repourl` | Parsing remote URLs into host/owner/name keys. |
