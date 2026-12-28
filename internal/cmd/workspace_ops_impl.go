@@ -13,10 +13,7 @@ import (
 	"text/tabwriter"
 	"time"
 
-	agents "github.com/ashtonian/gitstead/internal/agent"
-	"github.com/ashtonian/gitstead/internal/config"
 	"github.com/ashtonian/gitstead/internal/copies"
-	"github.com/ashtonian/gitstead/internal/ctxutil"
 	"github.com/ashtonian/gitstead/internal/gitops"
 	"github.com/ashtonian/gitstead/internal/human"
 	"github.com/ashtonian/gitstead/internal/state"
@@ -43,7 +40,7 @@ func (c *WSStatusCmd) Run(ctx context.Context, rt *Runtime) error {
 	}
 	cfg, err := rt.LoadConfig(ctx)
 	if err == nil {
-		probeStatuses(ctx, cfg, st, c.Name, runs)
+		rt.runs(cfg, st).Probe(ctx, c.Name, runs)
 	}
 	if c.Requests {
 		if err != nil {
@@ -111,7 +108,9 @@ func (c *WSOverviewCmd) Run(ctx context.Context, rt *Runtime) error {
 	for _, n := range slices.Sorted(maps.Keys(st.Workspaces)) {
 		spec := workspace.FromState(cfg, st, st.Workspaces[n])
 		runs := workspace.AgentRuns(st, n)
-		probeStatuses(ctx, cfg, st, n, runs)
+		if cfg != nil {
+			rt.runs(cfg, st).Probe(ctx, n, runs)
+		}
 		for _, h := range workspace.Health(ctx, spec, spec.Targets()) {
 			rows = append(rows, row{spec, h, runs})
 		}
@@ -517,34 +516,6 @@ type copyStatusJSON struct {
 	// forge last said of it.
 	PR      string               `json:"pr,omitempty"`
 	Request *state.RequestStatus `json:"request,omitempty"`
-}
-
-// probeStatuses runs, for each running run of workspace name's agents whose
-// profile has a status probe, the probe in its replica, each within
-// sync.inspect_timeout, and keeps what it says in runs.
-func probeStatuses(ctx context.Context, cfg *config.Config, st *state.State, name string, runs map[string]workspace.AgentRun) {
-	ws := st.Workspaces[name]
-	if ws == nil || cfg == nil {
-		return
-	}
-	for _, r := range ws.Replicas {
-		ar := runs[r.Agent]
-		for i := range ar.Runs {
-			v := &ar.Runs[i]
-			profile := cfg.FindAgent(v.Profile)
-			if !v.Running || profile == nil || profile.Status == "" {
-				continue
-			}
-			env, err := agentEnv(ctx, cfg, st, name, r.Agent)
-			if err != nil {
-				v.Status = "status probe not run: " + err.Error()
-				continue
-			}
-			pctx, cancel := ctxutil.WithTimeout(ctx, cfg.Sync.InspectTimeout)
-			v.Status = agents.Probe(pctx, r.Path, profile.Status, append(envList(profile.Env), env...))
-			cancel()
-		}
-	}
 }
 
 func (v *copyStatusJSON) addRun(runs map[string]workspace.AgentRun, idle map[string]idleView) {

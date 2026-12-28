@@ -72,17 +72,25 @@ var purePackages = map[string]string{
 var allowedCalls = map[string]string{
 	"config.DefaultScheduleLogPath": "names a file in the data directory",
 	"config.ExpandHome":             "pure but for the home directory",
-	"scheduler.CaptureEnv":          "pure: reads the variables it is given",
-	"scheduler.DefaultKind":         "which scheduler this system has",
 	"pathutil.OnDisk":               "reads one path",
 	"pathutil.Resolved":             "reads one path's symlinks",
 	"plan.AutoFilter":               "pure",
 	"plan.Safe":                     "pure",
+	"scheduler.CaptureEnv":          "pure: reads the variables it is given",
+	"scheduler.DefaultKind":         "which scheduler this system has",
 	"scheduler.Kind":                "a conversion to a string type",
+	"state.RequestText":             "pure",
 	"workspace.AgentRuns":           "reads the leases of a workspace's agents",
+	"workspace.Flagged":             "pure",
+	"workspace.FromState":           "reads config and state already loaded",
+	"workspace.Health":              "reads each copy's status through git",
 	"workspace.InUse":               "pure",
+	"workspace.LabelOf":             "pure",
+	"workspace.OK":                  "pure",
 	"workspace.PlaceOf":             "compares a path with those in state",
+	"workspace.Remarked":            "pure",
 	"workspace.ReplicaAt":           "compares a path with those in state",
+	"workspace.WaitingFor":          "pure",
 }
 
 func TestSourceUsesOnlyWhatItsLayerMay(t *testing.T) {

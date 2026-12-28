@@ -16,6 +16,7 @@ import (
 	"github.com/ashtonian/gitstead/internal/mirror"
 	"github.com/ashtonian/gitstead/internal/oplog"
 	"github.com/ashtonian/gitstead/internal/reconcile"
+	"github.com/ashtonian/gitstead/internal/runs"
 	"github.com/ashtonian/gitstead/internal/schedules"
 	"github.com/ashtonian/gitstead/internal/state"
 	"github.com/ashtonian/gitstead/internal/workspace"
@@ -231,6 +232,12 @@ func (rt *Runtime) schedules(st *state.State) (*schedules.Service, error) {
 	}
 	service := schedules.New(host, st, rt.Now)
 	return service, nil
+}
+
+// runs runs the agents of the workspaces of cfg and st.
+func (rt *Runtime) runs(cfg *config.Config, st *state.State) *runs.Service {
+	service := runs.New(cfg, st, rt.Now)
+	return service
 }
 
 // latestState reads the state as it is now, beside any session: top looks

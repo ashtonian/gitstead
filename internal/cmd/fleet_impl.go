@@ -16,10 +16,8 @@ import (
 	"time"
 
 	"github.com/ashtonian/gitstead/internal/config"
-	"github.com/ashtonian/gitstead/internal/gitops"
 	"github.com/ashtonian/gitstead/internal/launch"
 	"github.com/ashtonian/gitstead/internal/plan"
-	"github.com/ashtonian/gitstead/internal/reconcile"
 	"github.com/ashtonian/gitstead/internal/shellutil"
 	"github.com/ashtonian/gitstead/internal/state"
 	"github.com/ashtonian/gitstead/internal/workspace"
@@ -270,7 +268,7 @@ func fleetPlan(ctx context.Context, rt *Runtime, cfg *config.Config, st *state.S
 			}
 		}
 	}
-	err := checkSigning(ctx, cfg, st, copies)
+	err := rt.runs(cfg, st).CheckSigning(ctx, copies)
 	if err != nil {
 		return launch.Plan{}, err
 	}
@@ -282,32 +280,6 @@ func fleetPlan(ctx context.Context, rt *Runtime, cfg *config.Config, st *state.S
 		Fleet: fleet, Workspaces: names, Agent: agent, Command: command, Fresh: fresh, Self: self,
 	})
 	return planned, err
-}
-
-// checkSigning makes a test signature for each account with signing.mode
-// required that covers a repo copies are of: an agent that can't sign
-// without a terminal would stall on its first commit. Every agent launch --
-// fleet open, ws open, ws run -- passes through it.
-func checkSigning(ctx context.Context, cfg *config.Config, st *state.State, copies []state.CopyState) error {
-	tested := map[string]bool{}
-	var errs []error
-	for _, c := range copies {
-		repo := st.Repos[c.Repo]
-		if repo == nil {
-			continue
-		}
-		a := cfg.AccountFor(c.Repo, repo.DiscoveredBy)
-		if a == nil || a.Signing.Mode != "required" || tested[a.Name] {
-			continue
-		}
-		tested[a.Name] = true
-		err := gitops.TestSign(ctx, reconcile.AccountConfig(a))
-		if err != nil {
-			errs = append(errs, fmt.Errorf("account %q requires signing, but a test signature failed, so agents would stall on their first commit: %w", a.Name, err))
-		}
-	}
-	err := errors.Join(errs...)
-	return err
 }
 
 // selfInvocation is how a terminal runs this gitstead, with this run's
@@ -643,7 +615,7 @@ func (c *FleetStatusCmd) Run(ctx context.Context, rt *Runtime) error {
 				continue
 			}
 			runs := workspace.AgentRuns(st, name)
-			probeStatuses(ctx, cfg, st, name, runs)
+			rt.runs(cfg, st).Probe(ctx, name, runs)
 			doc[name] = statusViews(spec, st, workspace.Health(ctx, spec, spec.Targets()), runs, nil)
 		}
 		err = rt.finish(doc, errors.Join(errs...))
@@ -694,7 +666,7 @@ func (c *FleetStopCmd) Run(ctx context.Context, rt *Runtime) error {
 	doc := []stopJSON{}
 	var errs []error
 	for _, name := range f.AllWorkspaces() {
-		stopped, err := stopAgents(ctx, rt, cfg, st, name, "", "", c.Timeout, c.Kill)
+		stopped, err := (&WSStopCmd{Name: name, Timeout: c.Timeout, Kill: c.Kill}).stop(ctx, rt, cfg, st)
 		doc = append(doc, stopped...)
 		if err != nil {
 			errs = append(errs, fmt.Errorf("%s: %w", name, err))

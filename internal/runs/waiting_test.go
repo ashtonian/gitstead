@@ -1,4 +1,4 @@
-package cmd
+package runs
 
 import (
 	"path/filepath"
@@ -32,53 +32,54 @@ func TestWaitingMessage(t *testing.T) {
 }
 
 // A watched pane's report doesn't replace the agent's own; the agent's own
-// replaces a pane's, and clearing ends the wait.
-func TestNoteWaiting(t *testing.T) {
-	st, err := state.Load(filepath.Join(t.TempDir(), "state.yaml"))
+// replaces a pane's, and working again ends the wait.
+func TestWaiting(t *testing.T) {
+	w := newWorld(t)
+	err := w.st.Update(t.Context(), time.Second, func(st *state.State) error {
+		st.Workspaces["app"].Replica("agent-1").RecordRun(state.RunState{Command: "claude", Started: w.clock.Add(-time.Hour)})
+		return nil
+	})
 	if err != nil {
 		t.Fatal(err)
 	}
-	st.Workspaces = map[string]*state.WorkspaceState{"app": {Name: "app", Replicas: []state.ReplicaState{
-		{Agent: "agent-1", Runs: []state.RunState{{Command: "claude", Started: time.Now().Add(-time.Hour)}}},
-	}}}
-	err = st.Save()
-	if err != nil {
-		t.Fatal(err)
-	}
-	cfg := &config.Config{LockTimeout: time.Second}
 	run := func() *state.RunState {
-		lastRun := st.Workspaces["app"].Replica("agent-1").LastRun()
+		lastRun := w.st.Workspaces["app"].Replica("agent-1").LastRun()
 		return lastRun
 	}
 
-	err = noteWaiting(t.Context(), cfg, st, "app", "agent-1", 0, "its pane has been quiet for 30s", true)
+	err = w.noteWaiting(t.Context(), "app", "agent-1", 0, "its pane has been quiet for 30s", true)
 	if err != nil {
 		t.Fatal(err)
 	}
-	first := run().Waiting
-	if first.IsZero() {
-		t.Fatal("a watched pane's wait wasn't recorded")
+	if !run().Waiting.Equal(w.clock) {
+		t.Fatalf("a watched pane's wait was recorded at %s, want %s", run().Waiting, w.clock)
 	}
-	_ = noteWaiting(t.Context(), cfg, st, "app", "agent-1", 0, "quiet again", true)
+	w.clock = w.clock.Add(waitingBurst - time.Second)
+	_ = w.noteWaiting(t.Context(), "app", "agent-1", 0, "quiet again", true)
 	if run().WaitingFor != "its pane has been quiet for 30s" {
 		t.Errorf("a second watched report replaced the first: %q", run().WaitingFor)
 	}
-	run().Waiting = time.Now().Add(-time.Minute)
-	err = st.Save()
-	if err != nil {
-		t.Fatal(err)
+	_ = w.Waiting(t.Context(), "app", "agent-1", 0, "too soon", nil)
+	if run().WaitingFor != "its pane has been quiet for 30s" {
+		t.Errorf("a report within the burst replaced the first: %q", run().WaitingFor)
 	}
-	_ = noteWaiting(t.Context(), cfg, st, "app", "agent-1", 0, "Claude needs your permission to use Bash", false)
+	w.clock = w.clock.Add(time.Second)
+	_ = w.Waiting(t.Context(), "app", "agent-1", 0, "", []byte(`{"message": "Claude needs your permission to use Bash"}`))
 	if run().WaitingFor != "Claude needs your permission to use Bash" {
 		t.Errorf("the agent's own report should replace the pane's: %q", run().WaitingFor)
 	}
-	err = clearWaiting(t.Context(), cfg, st, "app", "agent-1", 0)
+	err = w.Working(t.Context(), "app", "agent-1", 0)
 	if err != nil || !run().Waiting.IsZero() {
-		t.Errorf("clear: %v, waiting %v", err, run().Waiting)
+		t.Errorf("Working: %v, waiting %v", err, run().Waiting)
 	}
-	run().Ended = time.Now()
-	_ = st.Save()
-	_ = noteWaiting(t.Context(), cfg, st, "app", "agent-1", 0, "late", false)
+	_ = w.Waiting(t.Context(), "app", "agent-1", 0, "", nil)
+	if run().WaitingFor != "waiting for you" {
+		t.Errorf("a report that says nothing: %q", run().WaitingFor)
+	}
+	_ = w.Working(t.Context(), "app", "agent-1", 0)
+	run().Ended = w.clock
+	_ = w.st.Save()
+	_ = w.Waiting(t.Context(), "app", "agent-1", 0, "late", nil)
 	if !run().Waiting.IsZero() {
 		t.Error("a run that ended can't be waiting")
 	}
@@ -86,7 +87,7 @@ func TestNoteWaiting(t *testing.T) {
 
 // A hook naming its run by pid records on the run holding the replica with
 // that pid, not on another profile's ended run whose pid was the same.
-func TestNoteWaitingByPID(t *testing.T) {
+func TestWaiting_ByPID(t *testing.T) {
 	st, err := state.Load(filepath.Join(t.TempDir(), "state.yaml"))
 	if err != nil {
 		t.Fatal(err)
@@ -108,9 +109,9 @@ func TestNoteWaitingByPID(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(lease.Release)
-	cfg := &config.Config{LockTimeout: time.Second}
+	service := New(&config.Config{LockTimeout: time.Second}, st, time.Now)
 
-	err = noteWaiting(t.Context(), cfg, st, "app", "agent-1", 77, "Claude needs your permission to use Bash", false)
+	err = service.Waiting(t.Context(), "app", "agent-1", 77, "Claude needs your permission to use Bash", nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -123,7 +124,7 @@ func TestNoteWaitingByPID(t *testing.T) {
 	if !codex.Waiting.IsZero() {
 		t.Error("the ended codex run was marked waiting")
 	}
-	err = noteWaiting(t.Context(), cfg, st, "app", "agent-1", 78, "no such run", false)
+	err = service.Waiting(t.Context(), "app", "agent-1", 78, "no such run", nil)
 	if err != nil {
 		t.Fatal(err)
 	}
