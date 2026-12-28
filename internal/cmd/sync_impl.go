@@ -376,7 +376,7 @@ func forgetFleets(cfg *config.Config, st *state.State) {
 // its repo stops being tracked or its replica is removed, so the sync
 // bounds them as it does the background sync's log.
 func pruneHookLogs(rt *Runtime, cfg *config.Config, st *state.State, log *slog.Logger) {
-	runner := rt.hookRunner(cfg, st, nil)
+	runner := rt.hookRunner(cfg, st)
 	names := hookLogNames(st)
 	before := rt.Now().Add(-hook.OrphanRetention)
 	removed, err := runner.Prune(names, before)

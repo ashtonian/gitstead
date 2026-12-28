@@ -542,7 +542,7 @@ func startAfresh(ctx context.Context, rt *Runtime, cfg *config.Config, st *state
 	if err != nil || !used {
 		return archives, err
 	}
-	err = rerunPostCreate(ctx, rt, cfg, st, spec, agent)
+	err = rt.workspaces(ctx, cfg, st).RerunPostCreate(ctx, spec, agent)
 	return archives, err
 }
 

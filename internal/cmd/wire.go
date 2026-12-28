@@ -196,9 +196,9 @@ func openLogFile(errOut io.Writer, path string) (*os.File, error) {
 
 // hookRunner runs hooks within hooks.timeout, logging each checkout's last
 // run of each event under <state dir>/hooks; echo also gets the output.
-func (rt *Runtime) hookRunner(cfg *config.Config, st *state.State, echo io.Writer) hook.Runner {
+func (rt *Runtime) hookRunner(cfg *config.Config, st *state.State) hook.Runner {
 	logDir := filepath.Join(st.Dir(), "hooks")
-	runner := hook.Runner{LogDir: logDir, Timeout: cfg.Hooks.Timeout, Echo: echo, Now: rt.Now}
+	runner := hook.Runner{LogDir: logDir, Timeout: cfg.Hooks.Timeout, Now: rt.Now}
 	return runner
 }
 
@@ -210,7 +210,7 @@ func planTimeouts(cfg *config.Config) reconcile.Timeouts {
 
 // repoPlanner plans the repos cfg tracks.
 func (rt *Runtime) repoPlanner(cfg *config.Config, st *state.State) *reconcile.Planner {
-	planner := reconcile.NewPlanner(rt.hookRunner(cfg, st, nil), planTimeouts(cfg), cfg.KeepDirs(st.Dir()))
+	planner := reconcile.NewPlanner(rt.hookRunner(cfg, st), planTimeouts(cfg), cfg.KeepDirs(st.Dir()))
 	return planner
 }
 
@@ -220,7 +220,7 @@ func (rt *Runtime) repoPlanner(cfg *config.Config, st *state.State) *reconcile.P
 // that lock itself.
 func (rt *Runtime) converger(ctx context.Context, cfg *config.Config, st *state.State) *converge.Planner {
 	opts := workspace.PlannerOptions{
-		Hooks:      rt.hookRunner(cfg, st, nil),
+		Hooks:      rt.hookRunner(cfg, st),
 		Timeouts:   planTimeouts(cfg),
 		KeepDirs:   cfg.KeepDirs(st.Dir()),
 		ArchiveDir: cfg.Backup.ArchiveDir,
@@ -231,6 +231,16 @@ func (rt *Runtime) converger(ctx context.Context, cfg *config.Config, st *state.
 	workspaces := workspace.NewPlanner(rt.repoPlanner(cfg, st), st, update, opts)
 	planner := converge.NewPlanner(cfg, st, update, workspaces, rt.journal(ctx))
 	return planner
+}
+
+// workspaces creates the workspaces of cfg and st.
+func (rt *Runtime) workspaces(ctx context.Context, cfg *config.Config, st *state.State) *converge.Workspaces {
+	workspaces := converge.NewWorkspaces(
+		cfg, rt.configFile(), st,
+		rt.converger(ctx, cfg, st), rt.hookRunner(cfg, st),
+		rt.journal(ctx), rt.Now,
+	)
+	return workspaces
 }
 
 // copies works on the repos and workspace copies of cfg and st.
@@ -250,7 +260,7 @@ func (rt *Runtime) inventory(ctx context.Context, cfg *config.Config, st *state.
 	service := inventory.New(
 		cfg, rt.configFile(), st,
 		rt.repoPlanner(cfg, st), rt.converger(ctx, cfg, st),
-		rt.archives(ctx, cfg, st), rt.hookRunner(cfg, st, nil),
+		rt.archives(ctx, cfg, st), rt.hookRunner(cfg, st),
 		rt.journal(ctx), rt.Now,
 	)
 	return service

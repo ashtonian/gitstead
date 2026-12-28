@@ -4,13 +4,10 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"slices"
 
 	"github.com/ashtonian/gitstead/internal/hook"
 	"github.com/ashtonian/gitstead/internal/human"
-	"github.com/ashtonian/gitstead/internal/pathutil"
 	"github.com/ashtonian/gitstead/internal/reconcile"
-	"github.com/ashtonian/gitstead/internal/workspace"
 )
 
 // HooksCmd runs hooks again: after fixing one that failed, or changing one.
@@ -79,6 +76,10 @@ func (r hookReporter) NotCloned(key, path string) {
 	fmt.Fprintf(r.rt.Err, "%s: not cloned at %s; skipped\n", key, r.rt.tildify(path))
 }
 
+func (r hookReporter) NoCopy(label, path string) {
+	fmt.Fprintf(r.rt.Err, "%s: no copy at %s; skipped\n", label, r.rt.tildify(path))
+}
+
 func (r hookReporter) HooksStarting(target string) {
 	fmt.Fprintf(r.rt.Out, "== %s\n", target)
 }
@@ -117,43 +118,14 @@ func (c *HooksPostCreateCmd) Run(ctx context.Context, rt *Runtime) error {
 	if err != nil {
 		return err
 	}
-	ws := st.Workspaces[c.Workspace]
-	if ws == nil {
-		err = fmt.Errorf("no workspace %q; `gitstead ws ls` lists them", c.Workspace)
+	results, err := rt.workspaces(ctx, cfg, st).RunPostCreate(ctx, c.Workspace, c.Agents, rt.Out, hookReporter{rt})
+	if err != nil {
 		return err
 	}
-	spec := workspace.FromState(cfg, st, ws)
-	runner := rt.hookRunner(cfg, st, rt.Out)
-	ran, failed := 0, 0
-	doc := []hookRunJSON{}
-	for _, l := range spec.Copies() {
-		if len(c.Agents) > 0 && !slices.Contains(c.Agents, l.Agent) {
-			continue
-		}
-		if len(l.PostCreate) == 0 {
-			continue
-		}
-		label := l.Label(spec)
-		if !pathutil.OnDisk(l.Path) {
-			fmt.Fprintf(rt.Err, "%s: no copy at %s; skipped\n", label, rt.tildify(l.Path))
-			continue
-		}
-		ran++
-		fmt.Fprintf(rt.Out, "== %s\n", label)
-		vars, envErr := agentEnv(ctx, cfg, st, spec.Name, l.Agent)
-		err = envErr
-		if err == nil {
-			err = runner.Run(ctx, workspace.PostCreateHook(spec.Name, l.Agent, l.Copy, vars))
-		}
-		doc = append(doc, hookResult(label, l.Path, err))
-		if err != nil {
-			fmt.Fprintf(rt.Err, "%s: %v\n", label, err)
-			failed++
-		}
-	}
-	if ran == 0 {
+	if len(results) == 0 {
 		fmt.Fprintln(rt.Out, "No post_create hooks to run in these copies.")
 	}
-	err = rt.finish(doc, outcome(failed, ran, "post_create hooks failed in %d of %d copies", failed, ran))
+	doc, failed := hookResults(results)
+	err = rt.finish(doc, outcome(failed, len(results), "post_create hooks failed in %d of %d copies", failed, len(results)))
 	return err
 }

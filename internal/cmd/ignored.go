@@ -2,13 +2,11 @@ package cmd
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"io"
 	"strings"
 
 	"github.com/ashtonian/gitstead/internal/archives"
-	"github.com/ashtonian/gitstead/internal/config"
 	"github.com/ashtonian/gitstead/internal/gitops"
 	"github.com/ashtonian/gitstead/internal/human"
 	"github.com/ashtonian/gitstead/internal/state"
@@ -95,29 +93,6 @@ func reportIgnoredDeleted(rt *Runtime, spec *workspace.Spec, r workspace.Retired
 			fmt.Fprintf(rt.Err, "gitstead: removing %s deleted %s%s\n", l.Label(spec), found, found.Fate())
 		}
 	}
-}
-
-// rerunPostCreate runs the post_create hooks again in the copies of agent's
-// replica that starting it afresh cleaned: what they set up went with the
-// ignored files.
-func rerunPostCreate(ctx context.Context, rt *Runtime, cfg *config.Config, st *state.State, spec *workspace.Spec, agent string) error {
-	runner := rt.hookRunner(cfg, st, nil)
-	var errs []error
-	for _, l := range workspace.OfAgent(spec.Copies(), agent) {
-		if !l.Ignored.Clean || len(l.PostCreate) == 0 {
-			continue
-		}
-		vars, err := agentEnv(ctx, cfg, st, spec.Name, agent)
-		if err == nil {
-			toRun := workspace.PostCreateHook(spec.Name, agent, l.Copy, vars)
-			err = runner.Run(ctx, toRun)
-		}
-		if err != nil {
-			errs = append(errs, fmt.Errorf("%s was cleaned, but %w", l.Label(spec), err))
-		}
-	}
-	err := errors.Join(errs...)
-	return err
 }
 
 // printReposIgnored says, before the clones of the repos keys name are

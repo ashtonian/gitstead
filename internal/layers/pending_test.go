@@ -31,15 +31,6 @@ var pending = map[string][]string{
 	"internal/cmd/helpers.go": {
 		".Update",
 		"pathutil.NewGuard",
-		"workspace.AgentEnv",
-		"workspace.SettingsFor",
-	},
-	"internal/cmd/hooks_impl.go": {
-		"workspace.PostCreateHook",
-	},
-	"internal/cmd/ignored.go": {
-		"workspace.OfAgent",
-		"workspace.PostCreateHook",
 	},
 	"internal/cmd/jump_impl.go": {
 		"os/exec",
@@ -104,15 +95,8 @@ var pending = map[string][]string{
 	},
 	"internal/cmd/workspace_impl.go": {
 		".Update",
-		"config.SaveWorkspace",
-		"gitops.Git",
 		"gitops.HasGitDir",
-		"gitops.IsStaging",
-		"gitops.ParseRemoteURL",
-		"gitops.ReadCopyID",
-		"gitops.ResolveGitDirs",
 		"pathutil.RemoveEmptyParents",
-		"time.Now",
 		"workspace.DropCopies",
 		"workspace.ForgetRuns",
 		"workspace.OfAgent",

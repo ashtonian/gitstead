@@ -6,7 +6,6 @@ import (
 	"github.com/ashtonian/gitstead/internal/config"
 	"github.com/ashtonian/gitstead/internal/pathutil"
 	"github.com/ashtonian/gitstead/internal/state"
-	"github.com/ashtonian/gitstead/internal/workspace"
 )
 
 // stateUpdater returns a func that applies a change to st under the state
@@ -29,13 +28,4 @@ func deletionGuard(cfg *config.Config, st *state.State) pathutil.Guard {
 	recorded := st.Paths()
 	guard := pathutil.NewGuard(keep, recorded)
 	return guard
-}
-
-// agentEnv is the environment of agent's commands in workspace ws, giving
-// the agent its ports first if it has none (see workspace.AgentEnv).
-func agentEnv(ctx context.Context, cfg *config.Config, st *state.State, ws, agent string) ([]string, error) {
-	update := stateUpdater(cfg, st)
-	settings := workspace.SettingsFor(cfg, ws)
-	env, err := workspace.AgentEnv(ctx, st, update, settings, ws, agent)
-	return env, err
 }
