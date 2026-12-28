@@ -34,7 +34,7 @@ type Env struct {
 
 // ProcessEnv is the Env of this process; confirm asks on its terminal.
 func ProcessEnv(confirm func(string) bool) Env {
-	return Env{
+	env := Env{
 		Getenv: os.Getenv, LookPath: exec.LookPath,
 		Stdin: os.Stdin, Stdout: os.Stdout, Stderr: os.Stderr,
 		Confirm: confirm,
@@ -43,9 +43,11 @@ func ProcessEnv(confirm func(string) bool) Env {
 			if err != nil {
 				return err
 			}
-			return syscall.Exec(path, argv, os.Environ())
+			err = syscall.Exec(path, argv, os.Environ())
+			return err
 		},
 	}
+	return env
 }
 
 // PluginPrefix starts the name of a launcher plugin's executable.
@@ -61,19 +63,25 @@ func New(name string, cfg config.LaunchersConfig, env Env) (Launcher, error) {
 	}
 	switch name {
 	case "auto", "":
-		return auto(cfg, env)
+		launcher, err := auto(cfg, env)
+		return launcher, err
 	case "tmux":
-		return &Tmux{Opts: cfg.Tmux, Env: env}, nil
+		tmux := &Tmux{Opts: cfg.Tmux, Env: env}
+		return tmux, nil
 	case "iterm":
-		return &ITerm{Opts: cfg.ITerm, Env: env}, nil
+		iterm := &ITerm{Opts: cfg.ITerm, Env: env}
+		return iterm, nil
 	case "muxy":
-		return &Muxy{Opts: cfg.Muxy, Env: env}, nil
+		muxy := &Muxy{Opts: cfg.Muxy, Env: env}
+		return muxy, nil
 	}
 	path, err := env.LookPath(PluginPrefix + name)
 	if err != nil {
-		return nil, fmt.Errorf("launcher %q: no %s%s on PATH", name, PluginPrefix, name)
+		err = fmt.Errorf("launcher %q: no %s%s on PATH", name, PluginPrefix, name)
+		return nil, err
 	}
-	return &Plugin{Launcher: name, Path: path, Options: cfg.Plugins[name], Env: env}, nil
+	plugin := &Plugin{Launcher: name, Path: path, Options: cfg.Plugins[name], Env: env}
+	return plugin, nil
 }
 
 // auto picks the launcher for the terminal gitstead runs in: tmux inside
@@ -82,14 +90,19 @@ func New(name string, cfg config.LaunchersConfig, env Env) (Launcher, error) {
 func auto(cfg config.LaunchersConfig, env Env) (Launcher, error) {
 	switch {
 	case env.Getenv("TMUX") != "":
-		return New("tmux", cfg, env)
+		launcher, err := New("tmux", cfg, env)
+		return launcher, err
 	case env.Getenv("MUXY_SESSION_ID") != "" || env.Getenv("TERM_PROGRAM") == "muxy":
-		return New("muxy", cfg, env)
+		launcher, err := New("muxy", cfg, env)
+		return launcher, err
 	case env.Getenv("TERM_PROGRAM") == "iTerm.app" || env.Getenv("LC_TERMINAL") == "iTerm2":
-		return New("iterm", cfg, env)
+		launcher, err := New("iterm", cfg, env)
+		return launcher, err
 	}
-	if _, err := env.LookPath("tmux"); err == nil {
-		return New("tmux", cfg, env)
+	_, err := env.LookPath("tmux")
+	if err != nil {
+		return nil, ErrNoLauncher
 	}
-	return nil, ErrNoLauncher
+	launcher, err := New("tmux", cfg, env)
+	return launcher, err
 }
