@@ -476,6 +476,7 @@ The ones that shape the code most:
 | `internal/gitenv` | Dropping the variables that tie git to the caller's repository (`GIT_DIR` and the rest), before anything is started. |
 | `internal/scheduler` | launchd, systemd and cron installation. |
 | `internal/oplog`, `internal/logfile`, `internal/notify` | The operation log; rotating the plain-text logs, `log.file` and the scheduled sync's output, past their bound; desktop notifications. |
+| `internal/layers` | Which package may import which, and what the CLI may do itself: the rules, and the tests that hold them over every package's source. |
 | `internal/testenv` | Isolating each package's tests from the machine: home, XDG directories, git config, the repository a git hook names, temporary directories. |
 | `e2e/` | End-to-end tests, a module of their own: the built binary against local remotes and a Forgejo container. |
 | `examples/` | Complete configs for common setups, and a config directory with fragments (`examples/fragments`), each loaded by the tests, and [what each one produces](../examples/README.md). |

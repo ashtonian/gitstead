@@ -60,7 +60,7 @@ jobs:
         with:
           go-version-file: go.mod
       # internal/config's tests load examples/*.yaml, examples/fragments and
-      # config.example.yaml.
+      # config.example.yaml; internal/layers' read every package's source.
       # The e2e module builds the binary (the root package) and drives it.
       - id: scope
         uses: ashtonian/go-ci-actions/scope@0811736d358decb5154f7223573037b93338a520 # v1.17.0
@@ -79,7 +79,9 @@ jobs:
             {
               "examples/*.yaml": ["./internal/config"],
               "examples/fragments/**": ["./internal/config"],
-              "config.example.yaml": ["./internal/config"]
+              "config.example.yaml": ["./internal/config"],
+              "*.go": ["./internal/layers"],
+              "internal/**/*.go": ["./internal/layers"]
             }
           go-ignore: |
             .github/**

@@ -2166,15 +2166,16 @@ All dependencies pinned to latest stable versions at build time. No go-git.
   run when the binary (the root package) is affected or their own files
   (`e2e/`, `Dockerfile`, `scripts/build-binaries.sh`) change. internal/config's
   tests read `examples/*.yaml` and `config.example.yaml`, so those count as
-  its files. A pull request is measured from its base, a push from the last
-  green run on `master`. A change to `ci.yml`, `go.mod` or `go.sum`, a file no
-  package owns, or the `full-ci` label runs everything, as do the nightly
-  (skipped when `master` has not moved since the last green one) and a manual
-  run. A pull request builds the image for linux/amd64 only, without
-  provenance or an SBOM; `master` builds linux/amd64 + linux/arm64 and pushes
-  `ghcr.io/ashtonian/gitstead:edge` with the workflow's own token. The
-  binaries are cross-compiled on the runner with its remote build cache. A
-  pull request's run ends by recording a receipt of the tested merge tree and
+  its files; internal/layers' tests read every package's source, so they run
+  when any Go file changes. A pull request is measured from its base, a push
+  from the last green run on `master`. A change to `ci.yml`, `go.mod` or
+  `go.sum`, a file no package owns, or the `full-ci` label runs everything, as
+  do the nightly (skipped when `master` has not moved since the last green
+  one) and a manual run. A pull request builds the image for linux/amd64
+  only, without provenance or an SBOM; `master` builds linux/amd64 +
+  linux/arm64 and pushes `ghcr.io/ashtonian/gitstead:edge` with the
+  workflow's own token. The binaries are cross-compiled on the runner with
+  its remote build cache. A pull request's run ends by recording a receipt of the tested merge tree and
   the jobs that passed ([go-ci-actions acceptance](https://github.com/ashtonian/go-ci-actions#push-acceptance)).
   The push that merges it skips every check its own scope selects that
   passed on the same tree, when the commit it merges onto has a green run,
