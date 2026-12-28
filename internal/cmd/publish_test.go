@@ -31,7 +31,8 @@ func TestForge(t *testing.T) {
 	tokens := func(env []string) []string {
 		var out []string
 		for _, kv := range env {
-			if name, _, _ := strings.Cut(kv, "="); slices.Contains(forgeTokenVars, name) {
+			name, _, _ := strings.Cut(kv, "=")
+			if slices.Contains(forgeTokenVars, name) {
 				out = append(out, kv)
 			}
 		}
@@ -87,21 +88,25 @@ func TestForge(t *testing.T) {
 func TestForge_NoProvider(t *testing.T) {
 	st := &state.State{Repos: map[string]*state.RepoState{}}
 	one := &config.Config{Accounts: []config.Account{{Name: "me", Hosts: []string{"github.com"}}}}
-	if kind, _, err := forge(one, st, "github.com/me/x", repourl.Identity{Host: "github.com"}); err != nil || kind != "github" {
+	kind, _, err := forge(one, st, "github.com/me/x", repourl.Identity{Host: "github.com"})
+	if err != nil || kind != "github" {
 		t.Errorf("one account: %q, %v", kind, err)
 	}
 	two := &config.Config{Accounts: []config.Account{{Name: "me", Hosts: []string{"github.com"}}, {Name: "work", Hosts: []string{"github.com"}}}}
-	if _, _, err := forge(two, st, "github.com/me/x", repourl.Identity{Host: "github.com"}); err == nil {
+	_, _, err = forge(two, st, "github.com/me/x", repourl.Identity{Host: "github.com"})
+	if err == nil {
 		t.Error("two accounts on the host and no provider must not fall back to gh's login")
 	}
 }
 
 func TestLastURL(t *testing.T) {
 	out := "a pull request for branch \"x\" into branch \"main\" already exists:\nhttps://github.com/me/app/pull/7"
-	if got := lastURL(out); got != "https://github.com/me/app/pull/7" {
+	got := lastURL(out)
+	if got != "https://github.com/me/app/pull/7" {
 		t.Errorf("lastURL = %q", got)
 	}
-	if got := lastURL("nothing here"); got != "" {
+	got = lastURL("nothing here")
+	if got != "" {
 		t.Errorf("lastURL = %q", got)
 	}
 }
