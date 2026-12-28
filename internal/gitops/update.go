@@ -134,7 +134,8 @@ func busy(ctx context.Context, repoPath string) (reason string, err error) {
 // onBranch reports whether the repo at repoPath has a branch checked out.
 func onBranch(ctx context.Context, repoPath string) bool {
 	_, err := Git(ctx, repoPath, "symbolic-ref", "-q", "HEAD")
-	return err == nil
+	on := err == nil
+	return on
 }
 
 // FreshStart says where StartAfresh starts a copy, and where it saves what

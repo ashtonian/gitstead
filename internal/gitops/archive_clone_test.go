@@ -30,14 +30,17 @@ func TestArchiveClone_MovesTheWholeClone(t *testing.T) {
 	if filepath.Dir(dest) != dir || !strings.HasPrefix(filepath.Base(dest), "github.com_acme_app-") {
 		t.Errorf("archived to %s, want github.com_acme_app-<time> in %s", dest, dir)
 	}
-	if _, err := os.Lstat(clone); !os.IsNotExist(err) {
+	_, err = os.Lstat(clone)
+	if !os.IsNotExist(err) {
 		t.Errorf("the clone should have moved: %v", err)
 	}
-	if got := mustGit(t, dest, "rev-parse", "HEAD"); got != tip {
+	got := mustGit(t, dest, "rev-parse", "HEAD")
+	if got != tip {
 		t.Errorf("archived HEAD = %s, want %s", got, tip)
 	}
 	for _, f := range []string{"notes.txt", "vendor-repo/only-copy.txt"} {
-		if _, err := os.Stat(filepath.Join(dest, f)); err != nil {
+		_, err = os.Stat(filepath.Join(dest, f))
+		if err != nil {
 			t.Errorf("%s didn't move with the clone: %v", f, err)
 		}
 	}
@@ -61,17 +64,20 @@ func TestArchiveClone_KeepsACloneWithWorktrees(t *testing.T) {
 	ctx := context.Background()
 	repo := setupTestRepo(t)
 	wt := filepath.Join(t.TempDir(), "agent-1")
-	if err := gitops.WorktreeAdd(ctx, repo, wt, "agent-1", ""); err != nil {
+	err := gitops.WorktreeAdd(ctx, repo, wt, "agent-1", "")
+	if err != nil {
 		t.Fatal(err)
 	}
 	dir := t.TempDir()
-	if _, err := gitops.ArchiveClone(ctx, repo, dir, "repo"); !errors.Is(err, gitops.ErrHasWorktrees) {
+	_, err = gitops.ArchiveClone(ctx, repo, dir, "repo")
+	if !errors.Is(err, gitops.ErrHasWorktrees) {
 		t.Fatalf("ArchiveClone = %v, want ErrHasWorktrees", err)
 	}
 	if !gitops.HasGitDir(repo) || !gitops.HasGitDir(wt) {
 		t.Fatal("the clone or its worktree moved")
 	}
-	if entries, _ := os.ReadDir(dir); len(entries) != 0 {
+	entries, _ := os.ReadDir(dir)
+	if len(entries) != 0 {
 		t.Errorf("a refused archive left %d files behind", len(entries))
 	}
 }
@@ -100,18 +106,21 @@ func TestDeleteArchive(t *testing.T) {
 	}
 
 	for _, path := range []string{dest, bundle} {
-		if err := gitops.DeleteArchive(path); err != nil {
+		err = gitops.DeleteArchive(path)
+		if err != nil {
 			t.Fatalf("DeleteArchive(%s): %v", path, err)
 		}
 	}
-	if entries, _ := os.ReadDir(dir); len(entries) != 0 {
+	entries, _ := os.ReadDir(dir)
+	if len(entries) != 0 {
 		var names []string
 		for _, e := range entries {
 			names = append(names, e.Name())
 		}
 		t.Errorf("left behind: %v", names)
 	}
-	if err := gitops.DeleteArchive(dest); err != nil {
+	err = gitops.DeleteArchive(dest)
+	if err != nil {
 		t.Errorf("deleting an archive already gone: %v", err)
 	}
 }
@@ -122,10 +131,12 @@ func TestDeleteArchive_OnlyDeletesItsOwnFiles(t *testing.T) {
 	victim := filepath.Join(elsewhere, "keep.bundle")
 	writeFile(t, victim, []byte("x"))
 	writeFile(t, filepath.Join(dir, "a.json"), []byte(`{"submodules": {"sub": "`+victim+`"}}`))
-	if err := gitops.DeleteArchive(filepath.Join(dir, "a.json")); err == nil {
+	err := gitops.DeleteArchive(filepath.Join(dir, "a.json"))
+	if err == nil {
 		t.Error("DeleteArchive must refuse a submodule archive outside its own directory")
 	}
-	if _, err := os.Stat(victim); err != nil {
+	_, err = os.Stat(victim)
+	if err != nil {
 		t.Errorf("a file outside the archive was deleted: %v", err)
 	}
 }
@@ -134,10 +145,12 @@ func TestDeleteArchive_OnlyDeletesItsOwnFiles(t *testing.T) {
 // recorded wrongly, or hand-edited -- never gets it deleted.
 func TestDeleteArchive_LeavesADirectoryNotDescribedAsAClone(t *testing.T) {
 	_, clone := remoteAndClone(t)
-	if err := gitops.DeleteArchive(clone); err == nil {
+	err := gitops.DeleteArchive(clone)
+	if err == nil {
 		t.Fatal("DeleteArchive must refuse a directory with no description naming it")
 	}
-	if _, err := os.Stat(filepath.Join(clone, "a.txt")); err != nil {
+	_, err = os.Stat(filepath.Join(clone, "a.txt"))
+	if err != nil {
 		t.Fatalf("the working copy was deleted: %v", err)
 	}
 }
@@ -145,13 +158,16 @@ func TestDeleteArchive_LeavesADirectoryNotDescribedAsAClone(t *testing.T) {
 func TestArchiveClone_RefusesASymlink(t *testing.T) {
 	_, clone := remoteAndClone(t)
 	link := filepath.Join(t.TempDir(), "link")
-	if err := os.Symlink(clone, link); err != nil {
+	err := os.Symlink(clone, link)
+	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := gitops.ArchiveClone(context.Background(), link, t.TempDir(), "x"); err == nil || !strings.Contains(err.Error(), "symlink") {
+	_, err = gitops.ArchiveClone(context.Background(), link, t.TempDir(), "x")
+	if err == nil || !strings.Contains(err.Error(), "symlink") {
 		t.Fatalf("ArchiveClone of a symlink = %v", err)
 	}
-	if _, err := os.Lstat(link); err != nil {
+	_, err = os.Lstat(link)
+	if err != nil {
 		t.Error("the link moved")
 	}
 }

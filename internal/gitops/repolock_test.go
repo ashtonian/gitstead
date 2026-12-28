@@ -23,7 +23,8 @@ func TestLockRepo(t *testing.T) {
 		if err != nil {
 			t.Fatalf("a second copy: %v", err)
 		}
-		if _, err := gitops.LockRepo(ctx, repo, true, 0); !errors.Is(err, gitops.ErrRepoInUse) {
+		_, err = gitops.LockRepo(ctx, repo, true, 0)
+		if !errors.Is(err, gitops.ErrRepoInUse) {
 			t.Fatalf("a delete during copies = %v, want ErrRepoInUse", err)
 		}
 		first()
@@ -32,7 +33,8 @@ func TestLockRepo(t *testing.T) {
 		if err != nil {
 			t.Fatalf("a delete after them: %v", err)
 		}
-		if _, err := gitops.LockRepo(ctx, repo, false, 0); !errors.Is(err, gitops.ErrRepoInUse) {
+		_, err = gitops.LockRepo(ctx, repo, false, 0)
+		if !errors.Is(err, gitops.ErrRepoInUse) {
 			t.Fatalf("a copy during a delete = %v, want ErrRepoInUse", err)
 		}
 		release()
@@ -44,20 +46,24 @@ func TestLockRepo(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if err := os.Rename(repo, repo+"-moved"); err != nil {
+		err = os.Rename(repo, repo+"-moved")
+		if err != nil {
 			t.Fatal(err)
 		}
-		if err := os.MkdirAll(filepath.Join(repo, ".git"), 0o755); err != nil {
+		err = os.MkdirAll(filepath.Join(repo, ".git"), 0o755)
+		if err != nil {
 			t.Fatal(err)
 		}
 		release()
-		if _, err := gitops.LockRepo(ctx, repo, false, 0); err != nil {
+		_, err = gitops.LockRepo(ctx, repo, false, 0)
+		if err != nil {
 			t.Fatalf("a new repo at the path: %v", err)
 		}
 	})
 
 	t.Run("no repo", func(t *testing.T) {
-		if _, err := gitops.LockRepo(ctx, t.TempDir(), false, 0); !errors.Is(err, gitops.ErrRepoGone) {
+		_, err := gitops.LockRepo(ctx, t.TempDir(), false, 0)
+		if !errors.Is(err, gitops.ErrRepoGone) {
 			t.Fatalf("LockRepo = %v, want ErrRepoGone", err)
 		}
 	})
@@ -69,7 +75,8 @@ func TestLockRepo(t *testing.T) {
 			t.Fatal(err)
 		}
 		defer release()
-		if _, err := gitops.RemoveClone(ctx, repo, t.TempDir(), "x", gitops.RemoveOptions{Discard: true}); err != nil {
+		_, err = gitops.RemoveClone(ctx, repo, t.TempDir(), "x", gitops.RemoveOptions{Discard: true})
+		if err != nil {
 			t.Fatalf("RemoveClone under the lock: %v", err)
 		}
 	})

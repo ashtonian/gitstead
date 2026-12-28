@@ -24,7 +24,8 @@ func TestMirror(t *testing.T) {
 		t.Fatalf("Mirror = %v, %v; want created", created, err)
 	}
 	for _, ref := range []string{"refs/heads/main", "refs/heads/doomed", "refs/tags/v1", "refs/pull/1/head"} {
-		if _, err := gitops.Git(ctx, path, "rev-parse", "--verify", "-q", ref); err != nil {
+		_, err = gitops.Git(ctx, path, "rev-parse", "--verify", "-q", ref)
+		if err != nil {
 			t.Errorf("the mirror lacks %s", ref)
 		}
 	}
@@ -34,7 +35,8 @@ func TestMirror(t *testing.T) {
 	mustGit(t, clone, "push", "-q", "origin", ":refs/heads/doomed")
 	tip := mustGit(t, clone, "rev-parse", "HEAD")
 	moved := filepath.Join(filepath.Dir(remote), "moved.git")
-	if err := os.Rename(remote, moved); err != nil {
+	err = os.Rename(remote, moved)
+	if err != nil {
 		t.Fatal(err)
 	}
 
@@ -42,13 +44,16 @@ func TestMirror(t *testing.T) {
 	if err != nil || created {
 		t.Fatalf("update = %v, %v", created, err)
 	}
-	if got := mustGit(t, path, "rev-parse", "refs/heads/main"); got != tip {
+	got := mustGit(t, path, "rev-parse", "refs/heads/main")
+	if got != tip {
 		t.Errorf("main = %s, want %s", got, tip)
 	}
-	if _, err := gitops.Git(ctx, path, "rev-parse", "--verify", "-q", "refs/heads/doomed"); err != nil {
+	_, err = gitops.Git(ctx, path, "rev-parse", "--verify", "-q", "refs/heads/doomed")
+	if err != nil {
 		t.Error("a branch deleted upstream must stay in the mirror")
 	}
-	if got := mustGit(t, path, "remote", "get-url", "origin"); got != moved {
+	got = mustGit(t, path, "remote", "get-url", "origin")
+	if got != moved {
 		t.Errorf("origin = %s, want the new URL %s", got, moved)
 	}
 }
@@ -72,7 +77,8 @@ func TestMirror_LFS(t *testing.T) {
 		t.Skip("git-lfs is not installed")
 	}
 	path := filepath.Join(t.TempDir(), "remote.git")
-	if _, err := gitops.Mirror(context.Background(), f.url, path, gitops.MirrorOptions{LFS: true}); err != nil {
+	_, err := gitops.Mirror(context.Background(), f.url, path, gitops.MirrorOptions{LFS: true})
+	if err != nil {
 		t.Fatal(err)
 	}
 	var objects []string
@@ -85,7 +91,8 @@ func TestMirror_LFS(t *testing.T) {
 	if len(objects) != 1 {
 		t.Fatalf("the mirror should hold the one LFS object, has %v", objects)
 	}
-	if got, _ := os.ReadFile(objects[0]); string(got) != string(f.content) {
+	got, _ := os.ReadFile(objects[0])
+	if string(got) != string(f.content) {
 		t.Error("the LFS object isn't the content")
 	}
 }
@@ -99,16 +106,19 @@ func TestMirror_NeverPrunes(t *testing.T) {
 			remote, clone := remoteAndClone(t)
 			mustGit(t, clone, "push", "-q", "origin", "HEAD:refs/heads/precious", "HEAD:refs/tags/v1")
 			path := filepath.Join(t.TempDir(), "app.git")
-			if _, err := gitops.Mirror(ctx, remote, path, gitops.MirrorOptions{}); err != nil {
+			_, err := gitops.Mirror(ctx, remote, path, gitops.MirrorOptions{})
+			if err != nil {
 				t.Fatal(err)
 			}
 			mustGit(t, path, "config", setting, "true")
 			mustGit(t, clone, "push", "-q", "origin", ":refs/heads/precious", ":refs/tags/v1")
-			if _, err := gitops.Mirror(ctx, remote, path, gitops.MirrorOptions{}); err != nil {
+			_, err = gitops.Mirror(ctx, remote, path, gitops.MirrorOptions{})
+			if err != nil {
 				t.Fatal(err)
 			}
 			for _, ref := range []string{"refs/heads/precious", "refs/tags/v1"} {
-				if _, err := gitops.Git(ctx, path, "rev-parse", "--verify", "-q", ref); err != nil {
+				_, err = gitops.Git(ctx, path, "rev-parse", "--verify", "-q", ref)
+				if err != nil {
 					t.Errorf("%s was pruned", ref)
 				}
 			}
@@ -124,15 +134,18 @@ func TestMirror_KeepsRewrittenHistory(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "app.git")
 	now := time.Date(2026, 10, 13, 12, 0, 0, 0, time.UTC)
 	opts := gitops.MirrorOptions{KeepRewritten: 48 * time.Hour, Now: func() time.Time { return now }}
-	if _, err := gitops.Mirror(ctx, remote, path, opts); err != nil {
+	_, err := gitops.Mirror(ctx, remote, path, opts)
+	if err != nil {
 		t.Fatal(err)
 	}
 	commitFile(t, clone, "b.txt", "b\n")
 	mustGit(t, clone, "push", "-q", "origin", "HEAD:main")
-	if _, err := gitops.Mirror(ctx, remote, path, opts); err != nil {
+	_, err = gitops.Mirror(ctx, remote, path, opts)
+	if err != nil {
 		t.Fatal(err)
 	}
-	if kept := mustGit(t, path, "for-each-ref", gitops.RewrittenPrefix); kept != "" {
+	kept := mustGit(t, path, "for-each-ref", gitops.RewrittenPrefix)
+	if kept != "" {
 		t.Fatalf("a fast-forward kept:\n%s", kept)
 	}
 
@@ -141,22 +154,27 @@ func TestMirror_KeepsRewrittenHistory(t *testing.T) {
 	commitFile(t, clone, "c.txt", "c\n")
 	mustGit(t, clone, "push", "-q", "--force", "origin", "HEAD:main")
 	now = now.Add(time.Hour)
-	if _, err := gitops.Mirror(ctx, remote, path, opts); err != nil {
+	_, err = gitops.Mirror(ctx, remote, path, opts)
+	if err != nil {
 		t.Fatal(err)
 	}
 	ref := gitops.RewrittenPrefix + "20261013T130000Z/heads/main"
-	if got := mustGit(t, path, "rev-parse", ref); got != lost {
+	got := mustGit(t, path, "rev-parse", ref)
+	if got != lost {
 		t.Errorf("%s = %s, want the old tip %s", ref, got, lost)
 	}
-	if got, want := mustGit(t, path, "rev-parse", "refs/heads/main"), mustGit(t, clone, "rev-parse", "HEAD"); got != want {
+	got, want := mustGit(t, path, "rev-parse", "refs/heads/main"), mustGit(t, clone, "rev-parse", "HEAD")
+	if got != want {
 		t.Errorf("main = %s, want the remote's %s", got, want)
 	}
 
 	now = now.Add(49 * time.Hour)
-	if _, err := gitops.Mirror(ctx, remote, path, opts); err != nil {
+	_, err = gitops.Mirror(ctx, remote, path, opts)
+	if err != nil {
 		t.Fatal(err)
 	}
-	if kept := mustGit(t, path, "for-each-ref", gitops.RewrittenPrefix); kept != "" {
+	kept = mustGit(t, path, "for-each-ref", gitops.RewrittenPrefix)
+	if kept != "" {
 		t.Errorf("kept past KeepRewritten:\n%s", kept)
 	}
 }

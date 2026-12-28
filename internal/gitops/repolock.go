@@ -33,15 +33,18 @@ const (
 // it. Call release once done.
 func LockRepo(ctx context.Context, repoPath string, exclusive bool, wait time.Duration) (release func(), err error) {
 	if !HasGitDir(repoPath) {
-		return nil, fmt.Errorf("%s: %w", repoPath, ErrRepoGone)
+		err = fmt.Errorf("%s: %w", repoPath, ErrRepoGone)
+		return nil, err
 	}
 	path := filepath.Join(ResolveGitDirs(ctx, repoPath).CommonDir, repoLockFile)
 	f, err := os.OpenFile(path, os.O_CREATE|os.O_RDWR, 0o600)
 	if errors.Is(err, fs.ErrNotExist) {
-		return nil, fmt.Errorf("%s: %w", repoPath, ErrRepoGone)
+		err = fmt.Errorf("%s: %w", repoPath, ErrRepoGone)
+		return nil, err
 	}
 	if err != nil {
-		return nil, fmt.Errorf("opening %s: %w", path, err)
+		err = fmt.Errorf("opening %s: %w", path, err)
+		return nil, err
 	}
 	how := syscall.LOCK_SH
 	if exclusive {
@@ -55,16 +58,19 @@ func LockRepo(ctx context.Context, repoPath string, exclusive bool, wait time.Du
 		}
 		if !errors.Is(err, syscall.EWOULDBLOCK) {
 			f.Close()
-			return nil, fmt.Errorf("locking %s: %w", path, err)
+			err = fmt.Errorf("locking %s: %w", path, err)
+			return nil, err
 		}
 		if !time.Now().Before(deadline) {
 			f.Close()
-			return nil, fmt.Errorf("%s: %w (waited %s)", repoPath, ErrRepoInUse, wait)
+			err = fmt.Errorf("%s: %w (waited %s)", repoPath, ErrRepoInUse, wait)
+			return nil, err
 		}
 		select {
 		case <-ctx.Done():
 			f.Close()
-			return nil, ctx.Err()
+			err = ctx.Err()
+			return nil, err
 		case <-time.After(repoLockPoll):
 		}
 	}
@@ -78,7 +84,8 @@ func LockRepo(ctx context.Context, repoPath string, exclusive bool, wait time.Du
 	now, nerr := os.Stat(path)
 	if herr != nil || nerr != nil || !os.SameFile(held, now) {
 		release()
-		return nil, fmt.Errorf("%s: %w (deleted or moved meanwhile)", repoPath, ErrRepoGone)
+		err = fmt.Errorf("%s: %w (deleted or moved meanwhile)", repoPath, ErrRepoGone)
+		return nil, err
 	}
 	return release, nil
 }

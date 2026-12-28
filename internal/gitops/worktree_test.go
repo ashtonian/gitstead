@@ -15,7 +15,8 @@ func TestWorktreeAddListRemove(t *testing.T) {
 	ctx := context.Background()
 	wt := filepath.Join(t.TempDir(), "agent-1")
 
-	if err := gitops.WorktreeAdd(ctx, repo, wt, "agent-1", ""); err != nil {
+	err := gitops.WorktreeAdd(ctx, repo, wt, "agent-1", "")
+	if err != nil {
 		t.Fatalf("worktree add: %v", err)
 	}
 	if !gitops.HasGitDir(wt) {
@@ -39,10 +40,12 @@ func TestWorktreeAddListRemove(t *testing.T) {
 		t.Errorf("expected a worktree on branch agent-1, got %+v", list)
 	}
 
-	if err := gitops.WorktreeRemove(ctx, repo, wt, true); err != nil {
+	err = gitops.WorktreeRemove(ctx, repo, wt, true)
+	if err != nil {
 		t.Fatalf("worktree remove: %v", err)
 	}
-	if _, err := os.Stat(wt); !os.IsNotExist(err) {
+	_, err = os.Stat(wt)
+	if !os.IsNotExist(err) {
 		t.Errorf("expected worktree dir to be removed")
 	}
 }
@@ -62,7 +65,8 @@ func TestBranchExists(t *testing.T) {
 
 func TestUpstream_None(t *testing.T) {
 	repo := setupTestRepo(t)
-	if up := gitops.Upstream(context.Background(), repo); up != "" {
+	up := gitops.Upstream(context.Background(), repo)
+	if up != "" {
 		t.Errorf("expected no upstream for a fresh repo, got %q", up)
 	}
 }
@@ -71,10 +75,11 @@ func TestRemoveClone_KeepsAcloneWithWorktrees(t *testing.T) {
 	repo := setupTestRepo(t)
 	ctx := context.Background()
 	wt := filepath.Join(t.TempDir(), "agent-1")
-	if err := gitops.WorktreeAdd(ctx, repo, wt, "agent-1", ""); err != nil {
+	err := gitops.WorktreeAdd(ctx, repo, wt, "agent-1", "")
+	if err != nil {
 		t.Fatal(err)
 	}
-	_, err := gitops.RemoveClone(ctx, repo, t.TempDir(), "repo", gitops.RemoveOptions{Discard: true})
+	_, err = gitops.RemoveClone(ctx, repo, t.TempDir(), "repo", gitops.RemoveOptions{Discard: true})
 	if !errors.Is(err, gitops.ErrHasWorktrees) {
 		t.Fatalf("RemoveClone = %v, want ErrHasWorktrees even when discarding", err)
 	}
@@ -83,10 +88,12 @@ func TestRemoveClone_KeepsAcloneWithWorktrees(t *testing.T) {
 	}
 
 	// Once its worktree is gone, it can be removed.
-	if err := gitops.WorktreeRemove(ctx, repo, wt, true); err != nil {
+	err = gitops.WorktreeRemove(ctx, repo, wt, true)
+	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := gitops.RemoveClone(ctx, repo, t.TempDir(), "repo", gitops.RemoveOptions{Discard: true}); err != nil {
+	_, err = gitops.RemoveClone(ctx, repo, t.TempDir(), "repo", gitops.RemoveOptions{Discard: true})
+	if err != nil {
 		t.Fatalf("RemoveClone without worktrees = %v", err)
 	}
 }

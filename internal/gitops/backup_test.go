@@ -101,19 +101,23 @@ func messyRepo(t *testing.T) string {
 	mustGit(t, dir, "add", "notes.txt", "staged.txt", "blob.bin", "zz-staged.txt")
 	writeFile(t, filepath.Join(dir, "notes.txt"), []byte("a  \nB"))
 	writeFile(t, filepath.Join(dir, "zz-last.txt"), []byte("1\n2\n3\n"))
-	if err := os.Remove(filepath.Join(dir, "gone.txt")); err != nil {
+	err := os.Remove(filepath.Join(dir, "gone.txt"))
+	if err != nil {
 		t.Fatal(err)
 	}
 
 	writeFile(t, filepath.Join(dir, "café notes.txt"), []byte("untracked\n"))
-	if err := os.MkdirAll(filepath.Join(dir, "sub", "deeper"), 0o755); err != nil {
+	err = os.MkdirAll(filepath.Join(dir, "sub", "deeper"), 0o755)
+	if err != nil {
 		t.Fatal(err)
 	}
 	writeFile(t, filepath.Join(dir, "sub", "deeper", "nested.txt"), []byte("nested\n"))
-	if err := os.WriteFile(filepath.Join(dir, "run.sh"), []byte("#!/bin/sh\n"), 0o755); err != nil {
+	err = os.WriteFile(filepath.Join(dir, "run.sh"), []byte("#!/bin/sh\n"), 0o755)
+	if err != nil {
 		t.Fatal(err)
 	}
-	if err := os.Symlink("notes.txt", filepath.Join(dir, "link")); err != nil {
+	err = os.Symlink("notes.txt", filepath.Join(dir, "link"))
+	if err != nil {
 		t.Fatal(err)
 	}
 	writeFile(t, filepath.Join(dir, "debug.log"), []byte("ignored\n"))
@@ -137,10 +141,12 @@ func TestBackup_CleanRepoSavesNothing(t *testing.T) {
 	if res.Dirty() || res.ID != "" {
 		t.Fatalf("clean repo: %+v", res)
 	}
-	if refs := mustGit(t, dir, "for-each-ref", "refs/gitstead/"); refs != "" {
+	refs := mustGit(t, dir, "for-each-ref", "refs/gitstead/")
+	if refs != "" {
 		t.Errorf("clean repo got refs: %s", refs)
 	}
-	if entries, _ := os.ReadDir(patchRoot); len(entries) != 0 {
+	entries, _ := os.ReadDir(patchRoot)
+	if len(entries) != 0 {
 		t.Errorf("clean repo got patch backups: %v", entries)
 	}
 }
@@ -174,14 +180,16 @@ func TestBackup_RestoresExactly(t *testing.T) {
 				}
 				if into {
 					scratch := filepath.Join(t.TempDir(), "scratch")
-					if err := gitops.RestoreBackupInto(ctx, dir, b, scratch); err != nil {
+					err = gitops.RestoreBackupInto(ctx, dir, b, scratch)
+					if err != nil {
 						t.Fatal(err)
 					}
 					assertSameState(t, want, captureState(t, scratch))
 					return
 				}
 				resetToHead(t, dir)
-				if err := gitops.ApplyBackup(ctx, dir, b); err != nil {
+				err = gitops.ApplyBackup(ctx, dir, b)
+				if err != nil {
 					t.Fatal(err)
 				}
 				assertSameState(t, want, captureState(t, dir))
@@ -206,15 +214,18 @@ func TestBackup_SeesSameSizeEditInTheIndexsSecond(t *testing.T) {
 	mustGit(t, dir, "config", "core.checkstat", "minimal")
 
 	stamp := time.Now().Add(-time.Hour).Truncate(time.Second)
-	if err := os.Chtimes(file, stamp, stamp); err != nil {
+	err := os.Chtimes(file, stamp, stamp)
+	if err != nil {
 		t.Fatal(err)
 	}
 	mustGit(t, dir, "update-index", "--refresh")
-	if err := os.Chtimes(filepath.Join(dir, ".git", "index"), stamp, stamp); err != nil {
+	err = os.Chtimes(filepath.Join(dir, ".git", "index"), stamp, stamp)
+	if err != nil {
 		t.Fatal(err)
 	}
 	writeFile(t, file, []byte("a\nB\n"))
-	if err := os.Chtimes(file, stamp, stamp); err != nil {
+	err = os.Chtimes(file, stamp, stamp)
+	if err != nil {
 		t.Fatal(err)
 	}
 	if gitops.GitExitCode(context.Background(), dir, "diff", "--quiet") != 1 {
@@ -225,7 +236,8 @@ func TestBackup_SeesSameSizeEditInTheIndexsSecond(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got := mustGit(t, dir, "show", snap.Commit+":f"); got != "a\nB" {
+	got := mustGit(t, dir, "show", snap.Commit+":f")
+	if got != "a\nB" {
 		t.Errorf("snapshot holds %q, want the edit", got)
 	}
 }
@@ -249,10 +261,12 @@ func TestBackup_WorksWhileAgentHoldsIndexLock(t *testing.T) {
 	if res.Outcome != gitops.BackupSaved {
 		t.Fatalf("backup: %+v", res)
 	}
-	if got, _ := os.ReadFile(lock); string(got) != "agent" {
+	got, _ := os.ReadFile(lock)
+	if string(got) != "agent" {
 		t.Error("index.lock was touched")
 	}
-	if got, _ := os.ReadFile(indexPath); !bytes.Equal(got, indexBefore) {
+	got, _ = os.ReadFile(indexPath)
+	if !bytes.Equal(got, indexBefore) {
 		t.Error("the index was rewritten")
 	}
 }
@@ -323,10 +337,12 @@ func TestBackup_WorktreesKeepSeparateBackups(t *testing.T) {
 			t.Fatal(err)
 		}
 		scratch := filepath.Join(t.TempDir(), "scratch")
-		if err := gitops.RestoreBackupInto(ctx, dir, b, scratch); err != nil {
+		err = gitops.RestoreBackupInto(ctx, dir, b, scratch)
+		if err != nil {
 			t.Fatal(err)
 		}
-		if got, _ := os.ReadFile(filepath.Join(scratch, "README.md")); string(got) != want {
+		got, _ := os.ReadFile(filepath.Join(scratch, "README.md"))
+		if string(got) != want {
 			t.Errorf("%s restored %q, want %q", dir, got, want)
 		}
 	}
@@ -343,7 +359,8 @@ func TestBackup_RecloneFindsEarlierPatchBackups(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if err := os.RemoveAll(clone); err != nil {
+	err = os.RemoveAll(clone)
+	if err != nil {
 		t.Fatal(err)
 	}
 	mustGit(t, filepath.Dir(clone), "clone", "-q", remote, clone)
@@ -355,10 +372,12 @@ func TestBackup_RecloneFindsEarlierPatchBackups(t *testing.T) {
 	if b.Ref != "" || b.PatchDir == "" {
 		t.Fatalf("only the patch backup survives a re-clone: %+v", b)
 	}
-	if err := gitops.ApplyBackup(ctx, clone, b); err != nil {
+	err = gitops.ApplyBackup(ctx, clone, b)
+	if err != nil {
 		t.Fatal(err)
 	}
-	if got, _ := os.ReadFile(filepath.Join(clone, "a.txt")); string(got) != "lost with the clone\n" {
+	got, _ := os.ReadFile(filepath.Join(clone, "a.txt"))
+	if string(got) != "lost with the clone\n" {
 		t.Errorf("restored a.txt = %q", got)
 	}
 }
@@ -373,7 +392,8 @@ func TestBackup_ReportsSkippedUntrackedPaths(t *testing.T) {
 	writeFile(t, filepath.Join(nested, "f"), []byte("x"))
 	if os.Geteuid() != 0 {
 		writeFile(t, filepath.Join(dir, "secret.txt"), []byte("x"))
-		if err := os.Chmod(filepath.Join(dir, "secret.txt"), 0o000); err != nil {
+		err := os.Chmod(filepath.Join(dir, "secret.txt"), 0o000)
+		if err != nil {
 			t.Fatal(err)
 		}
 		t.Cleanup(func() { os.Chmod(filepath.Join(dir, "secret.txt"), 0o644) })
@@ -397,7 +417,8 @@ func TestBackup_ReportsSkippedUntrackedPaths(t *testing.T) {
 	if os.Geteuid() != 0 && reasons["secret.txt"] != "unreadable" {
 		t.Errorf("secret.txt: %q", reasons["secret.txt"])
 	}
-	if got := mustGit(t, dir, "show", res.Ref+"^3:small.txt"); got != "kept" {
+	got := mustGit(t, dir, "show", res.Ref+"^3:small.txt")
+	if got != "kept" {
 		t.Errorf("small.txt in snapshot = %q", got)
 	}
 }
@@ -414,7 +435,8 @@ func TestBackup_IndexWithConflicts(t *testing.T) {
 	mustGit(t, dir, "switch", "-q", base)
 	writeFile(t, filepath.Join(dir, "README.md"), []byte("mine\n"))
 	mustGit(t, dir, "commit", "-qam", "mine")
-	if _, err := gitops.Git(ctx, dir, "merge", "other"); err == nil {
+	_, err := gitops.Git(ctx, dir, "merge", "other")
+	if err == nil {
 		t.Fatal("merge should conflict")
 	}
 	conflicted, _ := os.ReadFile(filepath.Join(dir, "README.md"))
@@ -426,7 +448,8 @@ func TestBackup_IndexWithConflicts(t *testing.T) {
 	if !res.IndexUnmerged || res.Outcome != gitops.BackupSaved {
 		t.Fatalf("conflicted backup: %+v", res)
 	}
-	if got := mustGit(t, dir, "show", res.Ref+":README.md"); got != strings.TrimSpace(string(conflicted)) {
+	got := mustGit(t, dir, "show", res.Ref+":README.md")
+	if got != strings.TrimSpace(string(conflicted)) {
 		t.Errorf("snapshot README.md = %q, want the conflicted file", got)
 	}
 }
@@ -451,13 +474,15 @@ func TestBackup_UnbornRepo(t *testing.T) {
 		t.Fatal(err)
 	}
 	scratch := filepath.Join(t.TempDir(), "scratch")
-	if err := gitops.RestoreBackupInto(ctx, dir, b, scratch); err != nil {
+	err = gitops.RestoreBackupInto(ctx, dir, b, scratch)
+	if err != nil {
 		t.Fatal(err)
 	}
 	assertSameState(t, want, captureState(t, scratch))
 
 	resetToHead(t, dir)
-	if err := gitops.ApplyBackup(ctx, dir, b); err != nil {
+	err = gitops.ApplyBackup(ctx, dir, b)
+	if err != nil {
 		t.Fatal(err)
 	}
 	assertSameState(t, want, captureState(t, dir))
@@ -516,7 +541,8 @@ func TestBackup_FailedPatchKeepsEarlierBackups(t *testing.T) {
 		t.Fatal(err)
 	}
 	copyDir := filepath.Join(patchRoot, first.CopyID)
-	if err := os.Chmod(copyDir, 0o500); err != nil {
+	err = os.Chmod(copyDir, 0o500)
+	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { os.Chmod(copyDir, 0o700) })
@@ -560,7 +586,8 @@ func superWithSubmodule(t *testing.T) (super, lib string) {
 	mustGit(t, super, "-c", "protocol.file.allow=always", "submodule", "add", "-q", subRemote, "lib")
 	mustGit(t, super, "add", ".")
 	mustGit(t, super, "-c", "user.email=t@t", "-c", "user.name=t", "commit", "-qm", "super")
-	return super, filepath.Join(super, "lib")
+	joined := filepath.Join(super, "lib")
+	return super, joined
 }
 
 // Work inside a submodule is backed up with its parent's and restored with
@@ -589,7 +616,8 @@ func TestBackup_RestoresSubmoduleWork(t *testing.T) {
 					if res.Outcome != gitops.BackupSaved || res.Submodules["lib"] == nil || res.Submodules["lib"].Outcome != gitops.BackupSaved {
 						t.Fatalf("backup: %+v", res)
 					}
-					if again, err := gitops.Backup(ctx, super, cfg); err != nil || again.Outcome != gitops.BackupUnchanged {
+					again, err := gitops.Backup(ctx, super, cfg)
+					if err != nil || again.Outcome != gitops.BackupUnchanged {
 						t.Fatalf("an unchanged state was saved again: %+v, %v", again, err)
 					}
 					b, err := gitops.FindBackup(ctx, super, patchRoot, "latest")
@@ -598,12 +626,14 @@ func TestBackup_RestoresSubmoduleWork(t *testing.T) {
 					}
 					if into {
 						scratch := filepath.Join(t.TempDir(), "scratch")
-						if err := gitops.RestoreBackupInto(ctx, super, b, scratch); err != nil {
+						err = gitops.RestoreBackupInto(ctx, super, b, scratch)
+						if err != nil {
 							t.Fatal(err)
 						}
 						assertSameState(t, wantLib, captureState(t, filepath.Join(scratch, "lib")))
 						if parentDirty {
-							if got, _ := os.ReadFile(filepath.Join(scratch, "app.txt")); string(got) != "edited\n" {
+							got, _ := os.ReadFile(filepath.Join(scratch, "app.txt"))
+							if string(got) != "edited\n" {
 								t.Errorf("restored app.txt = %q", got)
 							}
 						}
@@ -611,7 +641,8 @@ func TestBackup_RestoresSubmoduleWork(t *testing.T) {
 					}
 					resetToHead(t, lib)
 					resetToHead(t, super)
-					if err := gitops.ApplyBackup(ctx, super, b); err != nil {
+					err = gitops.ApplyBackup(ctx, super, b)
+					if err != nil {
 						t.Fatal(err)
 					}
 					assertSameState(t, wantLib, captureState(t, lib))
@@ -666,17 +697,21 @@ func TestRestoreBackupInto_NestedInASubmoduleWithoutABackup(t *testing.T) {
 		t.Fatal(err)
 	}
 	scratch := filepath.Join(t.TempDir(), "scratch")
-	if err := gitops.RestoreBackupInto(ctx, top, b, scratch); err != nil {
+	err = gitops.RestoreBackupInto(ctx, top, b, scratch)
+	if err != nil {
 		t.Fatal(err)
 	}
-	if got := mustGit(t, filepath.Join(scratch, "mid"), "rev-parse", "HEAD"); got != midCommit {
+	got := mustGit(t, filepath.Join(scratch, "mid"), "rev-parse", "HEAD")
+	if got != midCommit {
 		t.Errorf("mid is at %s, want %s", got, midCommit)
 	}
-	if got, _ := os.ReadFile(filepath.Join(scratch, "mid", "mid.txt")); string(got) != "mid\n" {
-		t.Errorf("mid/mid.txt = %q; mid should be checked out", got)
+	midText, _ := os.ReadFile(filepath.Join(scratch, "mid", "mid.txt"))
+	if string(midText) != "mid\n" {
+		t.Errorf("mid/mid.txt = %q; mid should be checked out", midText)
 	}
-	if got, _ := os.ReadFile(filepath.Join(scratch, "mid", "leaf", "leaf.txt")); string(got) != "edited deep down\n" {
-		t.Errorf("mid/leaf/leaf.txt = %q", got)
+	leafText, _ := os.ReadFile(filepath.Join(scratch, "mid", "leaf", "leaf.txt"))
+	if string(leafText) != "edited deep down\n" {
+		t.Errorf("mid/leaf/leaf.txt = %q", leafText)
 	}
 }
 
@@ -726,14 +761,16 @@ func TestBackup_SubmoduleBackupsLiveAsLongAsTheirParents(t *testing.T) {
 	clock.Advance(time.Minute)
 	writeFile(t, filepath.Join(lib, "lib.txt"), []byte("second\n"))
 	parentDir := filepath.Join(patchRoot, first.CopyID)
-	if err := os.Chmod(parentDir, 0o500); err != nil {
+	err = os.Chmod(parentDir, 0o500)
+	if err != nil {
 		t.Fatal(err)
 	}
 	second, err := gitops.Backup(ctx, super, cfg)
 	if err == nil || second.Submodules["lib"] == nil || second.Submodules["lib"].Outcome != gitops.BackupSaved {
 		t.Fatalf("want the submodule saved and the parent failed: %+v, %v", second, err)
 	}
-	if err := os.Chmod(parentDir, 0o700); err != nil {
+	err = os.Chmod(parentDir, 0o700)
+	if err != nil {
 		t.Fatal(err)
 	}
 
@@ -742,10 +779,12 @@ func TestBackup_SubmoduleBackupsLiveAsLongAsTheirParents(t *testing.T) {
 		t.Fatal(err)
 	}
 	scratch := filepath.Join(t.TempDir(), "scratch")
-	if err := gitops.RestoreBackupInto(ctx, super, b, scratch); err != nil {
+	err = gitops.RestoreBackupInto(ctx, super, b, scratch)
+	if err != nil {
 		t.Fatalf("the earlier backup is no longer restorable: %v", err)
 	}
-	if got, _ := os.ReadFile(filepath.Join(scratch, "lib", "lib.txt")); string(got) != "first\n" {
+	got, _ := os.ReadFile(filepath.Join(scratch, "lib", "lib.txt"))
+	if string(got) != "first\n" {
 		t.Errorf("restored lib.txt = %q", got)
 	}
 
@@ -764,7 +803,8 @@ func TestBackup_SubmoduleBackupsLiveAsLongAsTheirParents(t *testing.T) {
 	for _, sb := range subBackups {
 		ids = append(ids, sb.ID)
 	}
-	if want := third.Submodules["lib"].ID; len(ids) != 1 || ids[0] != want {
+	want := third.Submodules["lib"].ID
+	if len(ids) != 1 || ids[0] != want {
 		t.Errorf("submodule backups = %v, want only %s", ids, want)
 	}
 }

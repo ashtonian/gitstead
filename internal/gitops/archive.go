@@ -65,7 +65,10 @@ type ArchiveMeta struct {
 
 // Thin reports that the archive's bundle holds only what its base lacked,
 // so restoring it may need that repository's history.
-func (m ArchiveMeta) Thin() bool { return m.Bundle != "" && !m.Complete }
+func (m ArchiveMeta) Thin() bool {
+	thin := m.Bundle != "" && !m.Complete
+	return thin
+}
 
 // LeansOn reports whether restoring the archive may need the history of
 // tracked repo, whose clone is at path: it is thin and is of that repo, or
