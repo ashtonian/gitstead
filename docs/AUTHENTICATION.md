@@ -9,8 +9,11 @@
 
 gitstead separates two auth surfaces and **does not store credentials** itself:
 
-- **Provider APIs** (discovery) use a PAT from the provider's one token source
-  (e.g. `token_command: "gh auth token"`).
+- **Provider APIs** (discovery, and the pull requests workspaces
+  [publish and land](WORKSPACES.md#publishing-and-retiring)) use a PAT from the
+  provider's one token source (e.g. `token_command: "gh auth token"`).
+  Discovery needs to read repos; opening and merging requests needs write
+  access to them.
 - **Git transport** (clone/fetch) uses `clone_protocol` — `ssh` (default; your
   SSH agent/keys, or a provider/override `ssh_key`) or `https`. Over HTTPS, auth
   flows through git's own credential helper (`gh auth setup-git`, osxkeychain, a

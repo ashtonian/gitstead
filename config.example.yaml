@@ -335,8 +335,9 @@ sync:
   # Run discovery before every sync (auto-clone new repos).
   auto_discover: true
 
-  # Minimum time between fetches for the same repo.
-  # Frequent cron runs skip recently-fetched repos.
+  # Minimum time between fetches for the same repo, and between reads of a
+  # workspace copy's pull request. Frequent cron runs skip recently-fetched
+  # repos.
   min_fetch_interval: "10m"
 
   # Deadlines. Each bounds one external call; when it passes, git and

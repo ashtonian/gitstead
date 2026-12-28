@@ -174,6 +174,26 @@ func (c *SyncCmd) Run(ctx *Context) error {
 		}
 	}
 
+	// Where the requests ws publish opened stand. One that can't be read
+	// keeps what was last read of it, and is no reason for the sync to fail.
+	if !c.NoFetch {
+		requests, requestsErr := refreshRequests(ctx, cfg, st, c.requestsDue(cfg, st, pass, ctx.now()))
+		if requestsErr != nil {
+			return requestsErr
+		}
+		for _, r := range requests {
+			entry := requestJSON{Copy: r.label, PR: r.url}
+			if r.err != nil {
+				log.Warn("reading a request", "copy", r.label, "url", r.url, "error", r.err)
+				entry.Error = r.err.Error()
+			} else {
+				status := r.status
+				entry.Request = &status
+			}
+			doc.Requests = append(doc.Requests, entry)
+		}
+	}
+
 	// Mirrors after fetches, which a slow mirror mustn't hold up.
 	mirrored := 0
 	if !c.NoFetch {
@@ -298,8 +318,18 @@ type syncJSON struct {
 	Archives *archivePrune `json:"archives,omitempty"`
 	// RetiredReplicas are the replicas made past their workspaces' agents
 	// that this run retired, vacant for shrink_after: workspace/agent.
-	RetiredReplicas []string      `json:"retired_replicas,omitempty"`
-	Failures        []targetError `json:"failures,omitempty"`
+	RetiredReplicas []string `json:"retired_replicas,omitempty"`
+	// Requests are the requests of workspace copies whose state this run read.
+	Requests []requestJSON `json:"requests,omitempty"`
+	Failures []targetError `json:"failures,omitempty"`
+}
+
+// requestJSON is what reading one copy's request gave.
+type requestJSON struct {
+	Copy    string               `json:"copy"`
+	PR      string               `json:"pr"`
+	Request *state.RequestStatus `json:"request,omitempty"`
+	Error   string               `json:"error,omitempty"`
 }
 
 type syncError struct {

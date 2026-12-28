@@ -3,6 +3,7 @@ package discovery
 import (
 	"context"
 	"fmt"
+	"net/http"
 	"strconv"
 	"strings"
 	"time"
@@ -24,18 +25,29 @@ type GiteaProvider struct {
 	host   string
 }
 
-// NewGiteaProvider creates a Gitea/Forgejo provider. The SDK targets the
-// instance base URL and appends /api/v1 itself, so a URL copied from the
-// GitHub-shim style (".../api/v1/") is normalized back to the base.
-func NewGiteaProvider(cfg config.Provider, apiTimeout time.Duration) (*GiteaProvider, error) {
+// GiteaAPI returns the base URL of a Gitea or Forgejo provider and the client
+// to call it with, which retries transient failures. The SDK appends /api/v1
+// to the base URL itself, so a URL copied from the GitHub-shim style
+// (".../api/v1/") is normalized back to it.
+func GiteaAPI(cfg config.Provider, apiTimeout time.Duration) (string, *http.Client, error) {
 	if cfg.URL == "" {
-		return nil, fmt.Errorf("gitea provider %q requires 'url'", cfg.Name)
+		err := fmt.Errorf("gitea provider %q requires 'url'", cfg.Name)
+		return "", nil, err
 	}
 	base := strings.TrimRight(cfg.URL, "/")
 	base = strings.TrimSuffix(base, "/api/v1")
 	base = strings.TrimRight(base, "/")
+	client := newRetryClient(apiTimeout)
+	return base, client, nil
+}
 
-	opts := []gitea.ClientOption{gitea.SetHTTPClient(newRetryClient(apiTimeout))}
+// NewGiteaProvider creates a Gitea/Forgejo provider.
+func NewGiteaProvider(cfg config.Provider, apiTimeout time.Duration) (*GiteaProvider, error) {
+	base, httpClient, err := GiteaAPI(cfg, apiTimeout)
+	if err != nil {
+		return nil, err
+	}
+	opts := []gitea.ClientOption{gitea.SetHTTPClient(httpClient)}
 	tok, err := ResolveToken(cfg)
 	if err != nil {
 		return nil, err
@@ -45,9 +57,12 @@ func NewGiteaProvider(cfg config.Provider, apiTimeout time.Duration) (*GiteaProv
 	}
 	client, err := gitea.NewClient(base, opts...)
 	if err != nil {
-		return nil, fmt.Errorf("creating gitea client: %w", err)
+		err = fmt.Errorf("creating gitea client: %w", err)
+		return nil, err
 	}
-	return &GiteaProvider{client: client, name: cfg.Name, host: hostFromURL(cfg.URL, cfg.Name)}, nil
+	host := hostFromURL(cfg.URL, cfg.Name)
+	provider := &GiteaProvider{client: client, name: cfg.Name, host: host}
+	return provider, nil
 }
 
 func (g *GiteaProvider) Name() string { return g.name }
@@ -76,13 +91,15 @@ func (g *GiteaProvider) Discover(ctx context.Context, rule config.DiscoveryRule)
 
 	repos := make([]Repo, 0, len(gRepos))
 	for _, r := range gRepos {
-		repos = append(repos, g.toRepo(r))
+		repo := g.toRepo(r)
+		repos = append(repos, repo)
 	}
-	return ProviderResult{
+	result := ProviderResult{
 		Repos:        repos,
 		Applied:      applied,
 		Capabilities: Capabilities{CanEnrichLanguages: true, CanEnrichTopics: true},
-	}, nil
+	}
+	return result, nil
 }
 
 func (g *GiteaProvider) listOrg(org string) ([]*gitea.Repository, error) {
@@ -92,7 +109,8 @@ func (g *GiteaProvider) listOrg(org string) ([]*gitea.Repository, error) {
 			ListOptions: gitea.ListOptions{Page: page, PageSize: giteaPageSize},
 		})
 		if err != nil {
-			return nil, fmt.Errorf("listing repos for org %s: %w", org, err)
+			err = fmt.Errorf("listing repos for org %s: %w", org, err)
+			return nil, err
 		}
 		if len(repos) == 0 {
 			break
@@ -109,7 +127,8 @@ func (g *GiteaProvider) listUser(user string) ([]*gitea.Repository, error) {
 			ListOptions: gitea.ListOptions{Page: page, PageSize: giteaPageSize},
 		})
 		if err != nil {
-			return nil, fmt.Errorf("listing repos for user %s: %w", user, err)
+			err = fmt.Errorf("listing repos for user %s: %w", user, err)
+			return nil, err
 		}
 		if len(repos) == 0 {
 			break
@@ -126,7 +145,8 @@ func (g *GiteaProvider) listSelf() ([]*gitea.Repository, error) {
 			ListOptions: gitea.ListOptions{Page: page, PageSize: giteaPageSize},
 		})
 		if err != nil {
-			return nil, fmt.Errorf("listing repos for authenticated user: %w", err)
+			err = fmt.Errorf("listing repos for authenticated user: %w", err)
+			return nil, err
 		}
 		if len(repos) == 0 {
 			break
@@ -145,7 +165,8 @@ func (g *GiteaProvider) search(query string) ([]*gitea.Repository, error) {
 			Keyword:     query,
 		})
 		if err != nil {
-			return nil, fmt.Errorf("searching repos: %w", err)
+			err = fmt.Errorf("searching repos: %w", err)
+			return nil, err
 		}
 		if len(repos) == 0 {
 			break
@@ -167,7 +188,7 @@ func (g *GiteaProvider) toRepo(r *gitea.Repository) Repo {
 	case r.Internal:
 		visibility = "internal"
 	}
-	return Repo{
+	repo := Repo{
 		Host:          g.host,
 		Owner:         owner,
 		Name:          r.Name,
@@ -182,30 +203,35 @@ func (g *GiteaProvider) toRepo(r *gitea.Repository) Repo {
 		Visibility:    visibility,
 		DefaultBranch: r.DefaultBranch,
 	}
+	return repo
 }
 
 // EnrichLanguages fills Repo.Languages from Gitea's per-repo languages endpoint.
 func (g *GiteaProvider) EnrichLanguages(ctx context.Context, repos []Repo, concurrency int) error {
 	g.client.SetContext(ctx)
-	return enrichConcurrent(ctx, repos, concurrency, func(ctx context.Context, r *Repo) error {
+	err := enrichConcurrent(ctx, repos, concurrency, func(ctx context.Context, r *Repo) error {
 		langs, _, err := g.client.GetRepoLanguages(r.Owner, r.Name)
 		if err != nil {
-			return fmt.Errorf("listing languages: %w", err)
+			err = fmt.Errorf("listing languages: %w", err)
+			return err
 		}
 		r.Languages = mapKeys(langs)
 		return nil
 	})
+	return err
 }
 
 // EnrichTopics fills Repo.Topics from Gitea's per-repo topics endpoint.
 func (g *GiteaProvider) EnrichTopics(ctx context.Context, repos []Repo, concurrency int) error {
 	g.client.SetContext(ctx)
-	return enrichConcurrent(ctx, repos, concurrency, func(ctx context.Context, r *Repo) error {
+	err := enrichConcurrent(ctx, repos, concurrency, func(ctx context.Context, r *Repo) error {
 		topics, _, err := g.client.ListRepoTopics(r.Owner, r.Name, gitea.ListRepoTopicsOptions{})
 		if err != nil {
-			return fmt.Errorf("listing topics: %w", err)
+			err = fmt.Errorf("listing topics: %w", err)
+			return err
 		}
 		r.Topics = topics
 		return nil
 	})
+	return err
 }

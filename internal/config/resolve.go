@@ -2,6 +2,7 @@ package config
 
 import (
 	"fmt"
+	"net/url"
 	"os"
 	"path/filepath"
 	"slices"
@@ -22,7 +23,8 @@ func ExpandHome(path string) string {
 		if err != nil {
 			return path
 		}
-		return filepath.Join(home, path[1:])
+		expanded := filepath.Join(home, path[1:])
+		return expanded
 	}
 	return path
 }
@@ -108,7 +110,8 @@ func (c *Config) ResolveForRepo(repoKey string) *Config {
 // its account's, then any override's.
 func (c *Config) RemoteSyncFor(repoKey, ruleName string) RemoteSyncConfig {
 	r := c.RemoteSync
-	if a := c.AccountFor(repoKey, ruleName); a != nil {
+	a := c.AccountFor(repoKey, ruleName)
+	if a != nil {
 		a.RemoteSync.apply(&r)
 	}
 	for _, o := range c.Overrides {
@@ -123,7 +126,8 @@ func (c *Config) RemoteSyncFor(repoKey, ruleName string) RemoteSyncConfig {
 // then its account's, then any override's.
 func (c *Config) CloneFor(repoKey, ruleName string) CloneConfig {
 	r := c.Clone
-	if a := c.AccountFor(repoKey, ruleName); a != nil {
+	a := c.AccountFor(repoKey, ruleName)
+	if a != nil {
 		a.Clone.apply(&r)
 	}
 	for _, o := range c.Overrides {
@@ -138,7 +142,8 @@ func (c *Config) CloneFor(repoKey, ruleName string) CloneConfig {
 // workspace: the repo's, then the workspace's.
 func (c *Config) RemoteSyncInWorkspace(repoKey, ruleName, workspace string) RemoteSyncConfig {
 	r := c.RemoteSyncFor(repoKey, ruleName)
-	if w := c.FindWorkspace(workspace); w != nil {
+	w := c.FindWorkspace(workspace)
+	if w != nil {
 		w.RemoteSync.apply(&r)
 	}
 	return r
@@ -150,7 +155,8 @@ func (c *Config) RemoteSyncInWorkspace(repoKey, ruleName, workspace string) Remo
 // default.
 func (c *Config) CloneProtocolFor(repoKey, discoveredBy string) string {
 	for i := len(c.Overrides) - 1; i >= 0; i-- {
-		if o := c.Overrides[i]; matchesOverride(repoKey, o.Repos) && o.CloneProtocol != "" {
+		o := c.Overrides[i]
+		if o.CloneProtocol != "" && matchesOverride(repoKey, o.Repos) {
 			return o.CloneProtocol
 		}
 	}
@@ -177,12 +183,18 @@ type binding struct {
 func (c *Config) bindings(repoKey, ruleName string) []binding {
 	var out []binding
 	for i := len(c.Overrides) - 1; i >= 0; i-- {
-		if o := c.Overrides[i]; matchesOverride(repoKey, o.Repos) {
+		o := c.Overrides[i]
+		if matchesOverride(repoKey, o.Repos) {
 			out = append(out, binding{o.SSHKey, o.Account})
 		}
 	}
 	for _, mr := range c.Repos {
-		if id, err := mr.Identity(); err == nil && id.Key() == repoKey {
+		id, err := mr.Identity()
+		if err != nil {
+			continue
+		}
+		key := id.Key()
+		if key == repoKey {
 			out = append(out, binding{mr.SSHKey, mr.Account})
 		}
 	}
@@ -206,10 +218,12 @@ func (c *Config) bindings(repoKey, ruleName string) []binding {
 func (c *Config) AccountFor(repoKey, ruleName string) *Account {
 	for _, b := range c.bindings(repoKey, ruleName) {
 		if b.account != "" {
-			return c.FindAccount(b.account)
+			named := c.FindAccount(b.account)
+			return named
 		}
 	}
-	return c.accountByOwner(repoKey)
+	account := c.accountByOwner(repoKey)
+	return account
 }
 
 // ResolveSSHKey returns the SSH key for a repo: from the most specific binding
@@ -219,22 +233,28 @@ func (c *Config) ResolveSSHKey(repoKey, ruleName string) string {
 	for _, b := range c.bindings(repoKey, ruleName) {
 		switch {
 		case b.sshKey != "":
-			return ExpandHome(b.sshKey)
+			key := ExpandHome(b.sshKey)
+			return key
 		case b.account != "":
-			if a := c.FindAccount(b.account); a != nil {
-				return ExpandHome(a.SSHKey)
+			named := c.FindAccount(b.account)
+			if named == nil {
+				return ""
 			}
-			return ""
+			key := ExpandHome(named.SSHKey)
+			return key
 		}
 	}
-	if a := c.accountByOwner(repoKey); a != nil {
-		return ExpandHome(a.SSHKey)
+	account := c.accountByOwner(repoKey)
+	if account == nil {
+		return ""
 	}
-	return ""
+	key := ExpandHome(account.SSHKey)
+	return key
 }
 
-// Host is the host a provider's repos are on: its URL's, without an "api."
-// prefix, else github.com or gitlab.com for those types; "" when unknown.
+// Host is the host a provider's repos are on, as their keys have it: its
+// URL's, without a port or an "api." prefix, else github.com or gitlab.com for
+// those types; "" when unknown.
 func (p Provider) Host() string {
 	if p.URL == "" {
 		switch NormalizeProviderType(p.Type) {
@@ -245,9 +265,16 @@ func (p Provider) Host() string {
 		}
 		return ""
 	}
-	u := strings.TrimPrefix(strings.TrimPrefix(p.URL, "https://"), "http://")
-	host, _, _ := strings.Cut(u, "/")
-	return strings.TrimPrefix(host, "api.")
+	address := p.URL
+	if !strings.Contains(address, "://") {
+		address = "https://" + address
+	}
+	parsed, err := url.Parse(address)
+	if err != nil {
+		return ""
+	}
+	host := strings.TrimPrefix(parsed.Hostname(), "api.")
+	return host
 }
 
 // ProviderFor returns the provider whose token acts for repoKey on its host:
@@ -260,7 +287,8 @@ func (c *Config) ProviderFor(repoKey, ruleName string) (*Provider, error) {
 		if r.Name == ruleName {
 			for i := range c.Providers {
 				if c.Providers[i].Name == r.Provider {
-					return &c.Providers[i], nil
+					provider := &c.Providers[i]
+					return provider, nil
 				}
 			}
 		}
@@ -268,8 +296,10 @@ func (c *Config) ProviderFor(repoKey, ruleName string) (*Provider, error) {
 	host, _ := splitKey(repoKey)
 	var onHost []*Provider
 	for i := range c.Providers {
-		if c.Providers[i].Host() == host {
-			onHost = append(onHost, &c.Providers[i])
+		provider := &c.Providers[i]
+		served := provider.Host()
+		if served == host {
+			onHost = append(onHost, provider)
 		}
 	}
 	if len(onHost) == 0 {
@@ -288,7 +318,8 @@ func (c *Config) ProviderFor(repoKey, ruleName string) (*Provider, error) {
 			return bound[0], nil
 		case 0:
 		default:
-			return nil, fmt.Errorf("%s: providers %s and %s both act for account %s on %s; keep one", repoKey, bound[0].Name, bound[1].Name, account.Name, host)
+			err := fmt.Errorf("%s: providers %s and %s both act for account %s on %s; keep one", repoKey, bound[0].Name, bound[1].Name, account.Name, host)
+			return nil, err
 		}
 	}
 	if len(onHost) == 1 && (onHost[0].Account == "" || account == nil || onHost[0].Account == account.Name) {
@@ -298,7 +329,8 @@ func (c *Config) ProviderFor(repoKey, ruleName string) (*Provider, error) {
 	if account != nil {
 		who = "account " + account.Name
 	}
-	return nil, fmt.Errorf("%s: no provider on %s acts for %s; bind one to its account (providers[].account) or the repo to an account (repos[].account, overrides[].account)", repoKey, host, who)
+	err := fmt.Errorf("%s: no provider on %s acts for %s; bind one to its account (providers[].account) or the repo to an account (repos[].account, overrides[].account)", repoKey, host, who)
+	return nil, err
 }
 
 // AccountsOn counts the accounts that cover repos on host.
@@ -316,7 +348,8 @@ func (c *Config) AccountsOn(host string) int {
 func (c *Config) FindAccount(name string) *Account {
 	for i := range c.Accounts {
 		if c.Accounts[i].Name == name {
-			return &c.Accounts[i]
+			account := &c.Accounts[i]
+			return account
 		}
 	}
 	return nil
@@ -350,7 +383,8 @@ func (c *Config) accountByOwner(repoKey string) *Account {
 // span several segments.
 func splitKey(repoKey string) (host, owner string) {
 	host, rest, _ := strings.Cut(repoKey, "/")
-	if i := strings.LastIndex(rest, "/"); i >= 0 {
+	i := strings.LastIndex(rest, "/")
+	if i >= 0 {
 		owner = rest[:i]
 	}
 	return host, owner
@@ -359,10 +393,20 @@ func splitKey(repoKey string) (host, owner string) {
 // ownerCovers reports whether an account owner covers a repo owner: the same
 // owner, or a group the repo's owner is a subgroup of.
 func ownerCovers(accountOwner, repoOwner string) bool {
-	return strings.EqualFold(accountOwner, repoOwner) ||
-		strings.HasPrefix(strings.ToLower(repoOwner), strings.ToLower(accountOwner)+"/")
+	if strings.EqualFold(accountOwner, repoOwner) {
+		return true
+	}
+	group := strings.ToLower(accountOwner) + "/"
+	owner := strings.ToLower(repoOwner)
+	inGroup := strings.HasPrefix(owner, group)
+	return inGroup
 }
 
 func matchesOverride(repoKey string, patterns []string) bool {
-	return slices.ContainsFunc(patterns, func(pat string) bool { return repourl.MatchKey(pat, repoKey) })
+	matches := func(pattern string) bool {
+		matched := repourl.MatchKey(pattern, repoKey)
+		return matched
+	}
+	covered := slices.ContainsFunc(patterns, matches)
+	return covered
 }

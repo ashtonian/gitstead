@@ -43,6 +43,7 @@ type WorkspaceCmd struct {
 	Waiting  WSWaitingCmd  `cmd:"" help:"Tell gitstead an agent is waiting for you: for agents' own notification hooks."`
 	Stop     WSStopCmd     `cmd:"" help:"End agents' runs, as closing their terminals would."`
 	Publish  WSPublishCmd  `cmd:"" help:"Push agents' branches, and with --pr open a pull request per repo."`
+	Land     WSLandCmd     `cmd:"" help:"Have the forge merge the requests ws publish opened, now or once their checks pass."`
 	Retire   WSRetireCmd   `cmd:"" help:"Retire agents: archive their copies' unique work, remove the copies, keep tombstones."`
 	Backup   WSBackupCmd   `cmd:"" help:"Back up every copy's uncommitted work."`
 	Restore  WSRestoreCmd  `cmd:"" help:"Restore a copy's backed-up work (print, --into or --apply)."`

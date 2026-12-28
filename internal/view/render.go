@@ -9,6 +9,7 @@ import (
 	"charm.land/lipgloss/v2"
 
 	"github.com/ashtonian/gitstead/internal/activity"
+	"github.com/ashtonian/gitstead/internal/state"
 )
 
 // RenderOptions shape a rendering.
@@ -74,7 +75,7 @@ func Render(s Snapshot, o RenderOptions) string {
 			notes = append(notes, c.Issues...)
 			notes = append(notes, c.Notes...)
 			if c.PR != "" {
-				notes = append(notes, c.PR)
+				notes = append(notes, state.RequestText(c.PR, c.Request))
 			}
 			agent := c.AgentState
 			if !c.Waiting.IsZero() {

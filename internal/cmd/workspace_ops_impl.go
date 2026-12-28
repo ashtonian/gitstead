@@ -25,8 +25,9 @@ import (
 
 // WSStatusCmd shows the status of a workspace's copies.
 type WSStatusCmd struct {
-	Name string `arg:"" help:"Workspace name." predictor:"workspace"`
-	Idle bool   `help:"Say of each agent no run or claim is in whether its replica is free or holds work, and when a claim may reclaim it. Slower: it reads those replicas as a claim does."`
+	Name     string `arg:"" help:"Workspace name." predictor:"workspace"`
+	Requests bool   `help:"Ask the forges where the copies' pull and merge requests stand, instead of showing what the last sync read."`
+	Idle     bool   `help:"Say of each agent no run or claim is in whether its replica is free or holds work, and when a claim may reclaim it. Slower: it reads those replicas as a claim does."`
 }
 
 func (c *WSStatusCmd) Run(ctx *Context) error {
@@ -43,8 +44,22 @@ func (c *WSStatusCmd) Run(ctx *Context) error {
 	if err == nil {
 		probeStatuses(ctx.GoCtx(), cfg, st, c.Name, runs)
 	}
+	if c.Requests {
+		if err != nil {
+			return err
+		}
+		read, requestsErr := refreshRequests(ctx, cfg, st, publishedCopies(cfg, st, st.Workspaces[c.Name]))
+		if requestsErr != nil {
+			return requestsErr
+		}
+		for _, r := range read {
+			if r.err != nil {
+				fmt.Fprintf(os.Stderr, "  %s: reading %s: %v\n", r.label, r.url, r.err)
+			}
+		}
+	}
 	if ctx.JSON {
-		views := statusViews(spec, hs, runs)
+		views := statusViews(spec, st, hs, runs)
 		err = ctx.Emit(views)
 		return err
 	}
@@ -104,6 +119,7 @@ func (c *WSOverviewCmd) Run(ctx *Context) error {
 		for _, r := range rows {
 			v := healthView(r.spec, r.h)
 			v.addRun(r.runs)
+			v.addRequest(st)
 			views = append(views, v)
 		}
 		err = ctx.Emit(views)
@@ -116,7 +132,12 @@ func (c *WSOverviewCmd) Run(ctx *Context) error {
 	for _, r := range rows {
 		s := r.h.State()
 		counts[s]++
-		fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%d/%d\t%s\n", r.h.Label(r.spec), dashIfEmpty(r.runs[r.h.Agent].state), dashIfEmpty(r.h.Branch), s, r.h.Ahead, r.h.Behind, strings.Join(r.h.Remarks(), "; "))
+		notes := r.h.Remarks()
+		cs := st.CopyAt(r.spec.Name, r.h.Agent, r.h.Path)
+		if cs != nil && cs.PR != "" {
+			notes = append(notes, state.RequestText(cs.PR, cs.Request))
+		}
+		fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%d/%d\t%s\n", r.h.Label(r.spec), dashIfEmpty(r.runs[r.h.Agent].state), dashIfEmpty(r.h.Branch), s, r.h.Ahead, r.h.Behind, strings.Join(notes, "; "))
 	}
 	tw.Flush()
 	var parts []string
@@ -707,10 +728,11 @@ func reportOps(ctx *Context, spec *workspace.Spec, verb string, results []worksp
 }
 
 // statusViews is a workspace's copies' health with their agents' runs.
-func statusViews(spec *workspace.Spec, hs []workspace.CopyHealth, runs map[string]agentRun) []copyStatusJSON {
+func statusViews(spec *workspace.Spec, st *state.State, hs []workspace.CopyHealth, runs map[string]agentRun) []copyStatusJSON {
 	views := healthViews(spec, hs)
 	for i := range views {
 		views[i].addRun(runs)
+		views[i].addRequest(st)
 	}
 	return views
 }
@@ -749,6 +771,10 @@ type copyStatusJSON struct {
 	// from one just set up and brought up to date (workspace.CopyHealth).
 	Issues []string `json:"issues,omitempty"`
 	Notes  []string `json:"notes,omitempty"`
+	// PR is the request ws publish opened or found, and Request what its
+	// forge last said of it.
+	PR      string               `json:"pr,omitempty"`
+	Request *state.RequestStatus `json:"request,omitempty"`
 }
 
 // agentRun is an agent's lifecycle state and its runs.
@@ -857,6 +883,13 @@ func (v *copyStatusJSON) addRun(runs map[string]agentRun) {
 	}
 }
 
+func (v *copyStatusJSON) addRequest(st *state.State) {
+	cs := st.CopyAt(v.Workspace, v.Agent, v.Path)
+	if cs != nil {
+		v.PR, v.Request = cs.PR, cs.Request
+	}
+}
+
 // runState is the state ws status shows for run v of an agent in state:
 // a stop asked of one run of several shows on that run's row.
 func runState(agentState string, v runView) string {
@@ -952,7 +985,11 @@ func printAgents(st *state.State, name string, runs map[string]agentRun, inspect
 	for _, r := range ws.Replicas {
 		for _, c := range r.Copies {
 			if c.PR != "" {
-				fmt.Printf("%s published %s: %s\n", workspace.LabelOf(ws, r.Agent, c.Path), c.Published.Local().Format(time.DateTime), c.PR)
+				line := fmt.Sprintf("%s published %s: %s", workspace.LabelOf(ws, r.Agent, c.Path), c.Published.Local().Format(time.DateTime), state.RequestText(c.PR, c.Request))
+				if c.Request != nil {
+					line += ", read " + c.Request.Read.Local().Format(time.DateTime)
+				}
+				fmt.Println(line)
 			}
 		}
 	}

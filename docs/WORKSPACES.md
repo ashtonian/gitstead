@@ -493,8 +493,8 @@ pushes each of its copies' branches to origin, tracking them, and with `--pr`
 opens a pull request per repo -- one per copy, against the repo's default
 branch (`--base`), titled after the branch's last commit and listing its
 commits (`--title`, `--body`, `--draft`). It runs `gh` for GitHub and `glab`
-for GitLab with the token of the provider that acts for the repo, so the
-request is opened by the right account: the provider whose rule discovered
+for GitLab, and calls the API of Gitea and Forgejo, with the token of the
+provider that acts for the repo, so the request is opened by the right account: the provider whose rule discovered
 the repo, else the one bound to the repo's account on its host
 (`providers[].account`), else the only one on its host.
 
@@ -512,8 +512,55 @@ resolve, when several providers serve the host and nothing says which acts
 for the repo, or when no provider serves the host but several accounts cover
 it, since gh's or glab's own login may be another account's. With one
 account, or none, and no provider, their own login is used. A request that is
-already open is found instead. For other hosts it prints the compare URL. The
-request's URL is recorded and shown by `ws status`.
+already open is found instead. For other hosts, and a Gitea or Forgejo whose
+provider has no token, it prints the compare URL. The request's URL is recorded
+and shown by `ws status`.
+
+### Landing requests
+
+`gitstead ws land <workspace> [agent...]` has the forge merge the request
+recorded for each copy, so one command lands the work an agent did in several
+repos. The forges do it under the same accounts as `publish --pr`; gitstead
+merges nothing itself, and deletes no branch, copy or replica. `--merge`,
+`--squash` or `--rebase` says how, where the repo allows it; without one the
+repo's own default is used. On GitLab the project's settings decide between a
+merge commit and a fast-forward, and `--merge` changes nothing.
+
+Each copy is landed on its own, one after the other, and one that can't be
+leaves the others to land (exit 3). A copy is refused, with the reason, when:
+
+- its branch has commits the request lacks, which are named: publish them
+  first;
+- it has commits and no request;
+- the request is a draft, was closed, conflicts with its base branch, or is
+  behind it where the repo requires branches to be up to date;
+- a check failed, whether the repo requires it or not;
+- the forge refuses the merge: its own words are given.
+
+A request that waits for something is left for the forge to merge, and reported
+as queued:
+
+| Forge | Merged later when |
+| --- | --- |
+| GitHub | A required check, a review or another rule holds it, and the repo allows auto-merge |
+| GitLab | Its pipeline runs |
+| Gitea, Forgejo | Its checks run, or its base branch requires checks that haven't passed |
+
+GitHub waits only for checks the repo requires, and would merge at once while
+others run, so there a request with only such checks running is refused: land it
+once they pass.
+
+`ws status`, `ws overview` and `top` show where each request stands beside its
+URL -- open, a draft, queued, in conflict, its checks and reviews, merged or
+closed -- as `gitstead sync` last read it, at most once per
+`sync.min_fetch_interval`. `ws status --requests` asks the forges first. Under
+`--json` that is a copy's `request`. A forge that can't be asked is a warning in
+the sync's log, not a failed sync.
+
+Once everything in a replica has landed, the replica is vacant and the next
+claim [starts it afresh](#claiming-replicas-runs-and-subagents).
+
+### Retiring agents
 
 When an agent is done, `gitstead ws retire <workspace> <agent...>` (or
 `--all`) removes its copies and keeps the work in them
@@ -581,9 +628,10 @@ that act on copies take `--agent` to pick one agent's.
 | `stop <name> [agent]` | End running agents as closing their terminals would; subagents' claims end with them. `--profile` (only that profile's runs), `--timeout`, `--kill`. |
 | `where [dir]` | Print where `ws run` started in a folder would run: the workspace, and the agent whose replica the folder is in (none in the workspace's own folder, where it claims one); exit non-zero where `ws run` needs names, outside every workspace and in a shared folder. For shell functions that start agents: in a workspace's folder, start them with `ws run` so each gets a replica of its own. `--json`. |
 | `publish <name> [agent...]` | Push agents' branches; `--pr` opens a pull request per repo (`--draft`, `--base`, `--title`, `--body`). |
+| `land <name> [agent...]` | Have the forge merge the copies' requests, now or once their checks pass ([Landing requests](#landing-requests)). `--merge`, `--squash`, `--rebase`. |
 | `retire <name> <agent...>` | Archive the agents' copies' unique work, remove the copies, keep tombstones. `--all`, `--dry-run`, `--stop`, `--timeout`, `--force`, `--yes`. |
 | `check <name>` | Exit non-zero when a copy is missing, on the wrong branch, mid-rebase or merge, or behind. `--agent`. |
-| `status <name>` / `overview` | Agents' states and copies' status for one workspace / across all of them (`--json`). `status --idle` also inspects the replicas no run or claim is in: which are free, what the others hold and when a claim may reclaim them. |
+| `status <name>` / `overview` | Agents' states and copies' status for one workspace / across all of them (`--json`). `status --requests` asks the forges where the requests stand first; `status --idle` also inspects the replicas no run or claim is in: which are free, what the others hold and when a claim may reclaim them. |
 | `fetch <name>` | Fetch each source once, then refresh the clones from it. |
 | `pull <name>` | Bring every copy up to what `status` compares it with: its upstream (`git pull`), or for an agent branch without one what it started from (`base_ref`, else origin's default branch), fetched first as `fetch` fetches it. Fast-forwards only, unless `--rebase`; a copy that has diverged, has a change in the way, or whose rebase stops is left as it was, with the reason. Backs up dirty copies first (`--backup-first`, on by default). |
 | `commit`, `push`, `exec` | Run across copies. |

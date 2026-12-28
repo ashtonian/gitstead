@@ -73,7 +73,10 @@ type CopyRow struct {
 	Ahead      int           `json:"ahead"`
 	Behind     int           `json:"behind"`
 	LastBackup time.Time     `json:"last_backup,omitzero"`
-	PR         string        `json:"pr,omitempty"`
+	// PR is the copy's pull or merge request, and Request what its forge
+	// last said of it.
+	PR      string               `json:"pr,omitempty"`
+	Request *state.RequestStatus `json:"request,omitempty"`
 	// Issues are what a person should look at; Notes how the copy differs
 	// from one just set up and brought up to date (workspace.CopyHealth).
 	Issues []string `json:"issues,omitempty"`
@@ -187,7 +190,7 @@ func copyRow(ctx context.Context, st *state.State, spec *workspace.Spec, l works
 	}
 	c := r.CopyAt(l.Path)
 	if c != nil {
-		row.LastBackup, row.PR = c.LastBackup, c.PR
+		row.LastBackup, row.PR, row.Request = c.LastBackup, c.PR, c.Request
 	}
 	return row
 }

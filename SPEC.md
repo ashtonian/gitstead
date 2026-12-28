@@ -250,6 +250,7 @@ Syncing 83 repos (concurrency: 8)...
 - Backs up each working copy first on `sync.backup_timeout`, then fetches on `sync.timeout_per_repo`; tracked repos run first, then workspace copies, each phase on the `concurrency` pool, and each working copy is visited once
 - Workspace clones aren't fetched: once their repo's clone has fetched, their `refs/remotes/origin/*` are refreshed from it (`git fetch <clone> +refs/remotes/origin/*:refs/remotes/origin/*`), without the network; worktrees share their repo's refs
 - Respects `min_fetch_interval` -- skips repos fetched within the window
+- After the fetches, reads the requests of the workspace copies it covers (each copy's `pr`) from their forges, `concurrency` at a time, and records each as the copy's `request`: not one that is merged, nor one read within `min_fetch_interval`. One that can't be read keeps what was recorded and is logged as a warning, not failed; a URL of a host gitstead can't ask is left out. `--no-fetch` skips it. `requests` under `--json`
 - Last in each working copy's job, upkeep (`maintenance.enabled`): the temporary packs in its `objects/pack` older than `maintenance.temp_pack_age` -- `tmp_pack_*`, `tmp_idx_*` and the like from interrupted fetches, `.tmp-<pid>-pack-*` from interrupted repacks -- are deleted, then `git -c maintenance.autoDetach=false -c gc.autoDetach=false maintenance run --auto` runs, all on `maintenance.timeout`. Worktree copies are skipped; their objects are their repo's clone's. A repo with a git lock (`index.lock`, a ref's `.lock`, `gc.pid`) or whose repo lock another gitstead command holds is skipped and reported (`maintain_skipped`), not failed
 - After recording the run, archives older than `backup.archive_retention` are pruned as `archives prune` does; each one deleted, or that fails to be, counts as an operation of the run
 - All errors are collected, not fatal -- partial success is fine
@@ -1371,6 +1372,14 @@ workspaces:
             managed_config: {}   # a clone's managed git config
             published: 2026-10-12T17:00:00Z    # when ws publish last pushed the branch
             pr: https://github.com/ashtonian/gitstead/pull/42
+            request:             # what its forge last said of pr; absent until read, and after a publish until read again
+              state: open        # open | merged | closed
+              draft: false
+              conflict: false    # with its base branch
+              checks: running    # "" (none) | running | passed | failed
+              review: approved   # "" | approved | changes_requested | review_required
+              queued: false      # the forge is to merge it later
+              read: 2026-10-12T17:10:00Z
             last_backup: 2026-10-12T14:00:00Z   # backup and offsite status, and failed_runs, failing_since and last_failure, as for repos
         retiring: ""             # when a retire began; set until it finishes
         port: 41000              # the agent's block of ports, given on first need, kept for the replica's life
@@ -2404,6 +2413,10 @@ work (`Spec.InspectHeld`) and when a claim may reclaim it. That reads each
 such copy's files and history again, several times the cost of the rest, so
 it is asked for rather than done on every `ws status`.
 
+`ws status` and `ws overview` show each copy's `pr` with its recorded
+`request`. `ws status --requests` first reads those not merged from their
+forges, as sync does, and records them.
+
 ### Pull
 
 `ws pull` brings each copy up to what `ws status` compares it with:
@@ -2643,7 +2656,7 @@ branch at its base (its landed commits archived and catalogued, `git
 switch --no-track --force-create <branch> <base>`, then `git branch
 --unset-upstream` when it has one, then its submodules), then given the ignored
 files it lacks, as a new copy is; its copies' recorded
-`pr` and `published` are cleared. With `ignored_files.clean`, a replica an agent
+`pr`, `request` and `published` are cleared. With `ignored_files.clean`, a replica an agent
 had before is cleaned first (`git clean -d -X`, in each submodule too, which
 leaves nested repositories), the ignored files to keep archived with the landed
 commits, and its `post_create` hooks run again after. A replica that can't be readied for a reason
@@ -2884,24 +2897,70 @@ records, plus the held ones, are written with one state update.
 ### Publish
 
 `ws publish` pushes each selected copy's branch (`git push -u origin
-<branch>`, with the repo's SSH key) and records `published`. With `--pr` it
-opens a request per copy: `gh pr create --repo [host/]owner/name --head
-<branch> --base <base> --title --body [--draft]` for a GitHub host,
-`glab mr create --repo owner/name --source-branch --target-branch --title
---description --yes [--draft]` for a GitLab host, the host's kind and token
-coming from `config.ProviderFor`: the provider whose rule discovered the repo,
-else the one bound to the repo's account on its host, else the only one on its
-host not bound to another account; several candidates and nothing to choose is
-an error. The token goes in `GH_TOKEN` (github.com, `*.ghe.com`),
+<branch>`, with the repo's SSH key) and records `published`, clearing what was
+read of the copy's request. With `--pr` it opens a request per copy, unless
+the branch has no commits the base lacks, which fails: `gh pr create --repo
+[host/]owner/name --head <branch> --base <base> --title --body [--draft]` for
+a GitHub host, `glab mr create --repo owner/name --source-branch
+--target-branch --title --description --yes [--draft]` for a GitLab host,
+`POST /repos/{owner}/{repo}/pulls` for Gitea and Forgejo (`WIP: ` before the
+title makes it a draft), the host's kind and token coming from
+`config.ProviderFor`: the provider whose rule discovered the repo, else the
+one bound to the repo's account on its host, else the only one on its host not
+bound to another account; several candidates and nothing to choose is an
+error. The token goes in `GH_TOKEN` (github.com, `*.ghe.com`),
 `GH_ENTERPRISE_TOKEN` (GitHub Enterprise Server) or `GITLAB_TOKEN`, with
 `GH_HOST`/`GITLAB_HOST`, and the caller's forge token variables are dropped. A
 token that doesn't resolve is an error, as is no provider for the host when
 several accounts cover it; otherwise gh's or glab's own login is used. An open
-request is found (the URL in gh's error, or `gh pr view`/`glab mr view`)
-rather than duplicated. The base defaults to origin's default branch, the
-title to the branch's last commit subject, the body to `git log --format='- %s'
-origin/<base>..<branch>`. Other hosts get the compare URL. The URL is
-recorded as the copy's `pr`.
+request is found (the URL in gh's error, `gh pr view`/`glab mr view`, or after
+a 409 the open pulls of Gitea and Forgejo) rather than duplicated. The base
+defaults to origin's default branch, the title to the branch's last commit
+subject, the body to `git log --format='- %s' origin/<base>..<branch>`. Other
+hosts, and a Gitea or Forgejo whose provider has no token, get the compare
+URL. The URL is recorded as the copy's `pr`.
+
+### Land
+
+`ws land <workspace> [agent...]` has the forge merge each selected copy's `pr`
+(`internal/forge`), as the account `ws publish --pr` acts as. gitstead merges
+nothing locally and passes no option that deletes a branch. Copies are landed
+one after the other, since merging one request may put another of the same repo
+in conflict; each has 3 minutes. A failure is that copy's, and the exit code is
+3 when others landed. For each copy:
+
+1. Without a `pr`: nothing to land, or a failure when HEAD has commits
+   `origin/<default branch>` lacks.
+2. The request is read: `gh pr view --json`, `glab mr view --output json`, or
+   the pull, its base branch, the combined status of its commit and its reviews
+   from Gitea and Forgejo. While the forge is still working out whether it can be
+   merged it is read again, up to five times a second apart.
+3. HEAD may have no commit that neither the request's head nor its base has; the
+   head is fetched when the copy lacks it. This holds for a merged request too:
+   commits made since need a new one. A request that is merged is then done.
+4. A closed, draft or conflicting request is refused, and one with a failed
+   check, required or not. One the forge has queued already is left so, unless a
+   method is given.
+5. The merge is asked for at the head that was read, so a push in between fails
+   it (a merge Gitea or Forgejo schedules has no such check):
+   - GitHub: `gh pr merge <url> --merge|--squash|--rebase --match-head-commit
+     <sha>`, with `--auto` when `mergeStateStatus` is `BLOCKED`. gh
+     merges a request at once while checks run that no rule requires, so a
+     request that nothing holds and whose checks run is refused, as is one
+     `BEHIND` its base, which auto-merge would wait on for ever.
+   - GitLab: `glab mr merge <id> --sha <sha> --auto-merge --yes
+     [--squash|--rebase]`.
+   - Gitea, Forgejo: `POST /repos/{owner}/{repo}/pulls/{index}/merge` with
+     `head_commit_id`, and `merge_when_checks_succeed` when checks run or the
+     base branch requires some; the server merges at once when those it requires
+     have passed. It is called without the SDK, which drops the reason a merge is
+     refused, and isn't retried.
+   The method defaults to the repo's own (`viewerDefaultMergeMethod`,
+   `default_merge_style`), and one it doesn't allow is refused; GitLab's project
+   settings decide unless `--squash` or `--rebase` is given.
+6. The request is read again and recorded: merged, or `queued` when it is still
+   open. After a refusal it is read again too, since a merge may have been done
+   though its answer was lost.
 
 ### Retire
 

@@ -609,7 +609,7 @@ func startAfresh(ctx *Context, cfg *config.Config, st *state.State, spec *worksp
 			return nil
 		}
 		for i := range r.Copies {
-			r.Copies[i].PR, r.Copies[i].Published = "", time.Time{}
+			r.Copies[i].PR, r.Copies[i].Request, r.Copies[i].Published = "", nil, time.Time{}
 		}
 		return nil
 	})
