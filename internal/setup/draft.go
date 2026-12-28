@@ -4,10 +4,14 @@ import (
 	"context"
 	"fmt"
 	"os"
+	"time"
 
 	"github.com/ashtonian/gitstead/internal/config"
 	"github.com/ashtonian/gitstead/internal/gitops"
 )
+
+// diffLimit bounds comparing the config with the one there now.
+const diffLimit = 10 * time.Second
 
 // Existing loads the config at path, with its fragments, or nil if there is
 // none yet. It is the top level, without this machine's machines: section:
@@ -34,9 +38,10 @@ type Draft struct {
 	// Config is what the file will load as.
 	Config *config.Config
 	// Text is the file; Diff how it differs from the one there now, "" when
-	// it doesn't.
-	Text []byte
-	Diff string
+	// it doesn't or DiffErr says why that isn't known.
+	Text    []byte
+	Diff    string
+	DiffErr error
 
 	file config.File
 	doc  *config.Document
@@ -63,9 +68,13 @@ func NewDraft(ctx context.Context, file config.File, answers Answers) (*Draft, e
 		err = fmt.Errorf("the answers make an invalid config: %w", err)
 		return nil, err
 	}
-	// The diff is only for reading; the draft stands without one.
-	diff, _ := gitops.DiffText(ctx, before, text)
-	draft := &Draft{Config: cfg, Text: text, Diff: diff, file: file, doc: doc}
+	// An interrupted lookup leaves setup to ask its last question, which needs
+	// the diff all the same.
+	lasting := context.WithoutCancel(ctx)
+	limited, cancel := context.WithTimeout(lasting, diffLimit)
+	defer cancel()
+	diff, diffErr := gitops.DiffText(limited, before, text)
+	draft := &Draft{Config: cfg, Text: text, Diff: diff, DiffErr: diffErr, file: file, doc: doc}
 	return draft, nil
 }
 

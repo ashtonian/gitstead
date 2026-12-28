@@ -121,7 +121,7 @@ func (c *SetupCmd) Run(ctx context.Context, rt *Runtime) error {
 	}
 	candidate := draft.Config
 
-	printSetupReview(rt.Out, rt.home(), configPath, draft.Diff, answers, det)
+	printSetupReview(rt.Out, rt.home(), configPath, draft, answers, det)
 	checks := (setup.Checker{Probe: !c.Offline, RunCombined: setup.ExecCombinedRunner}).Check(ctx, candidate)
 	if answers.Schedule {
 		checks = append(checks, setup.ScheduleChecks(candidate, rt.Getenv)...)
@@ -306,11 +306,14 @@ func printSetupDone(out io.Writer, home, configPath string, a setup.Answers, det
 	fmt.Fprintln(out, "  gitstead doctor            if anything looks wrong")
 }
 
-func printSetupReview(out io.Writer, home, path, diff string, a setup.Answers, det setup.Detected) {
+func printSetupReview(out io.Writer, home, path string, draft *setup.Draft, a setup.Answers, det setup.Detected) {
 	fmt.Fprintf(out, "\nChanges to %s:\n", human.Tildify(path, home))
-	if diff != "" {
-		fmt.Fprintln(out, diff)
-	} else {
+	switch {
+	case draft.DiffErr != nil:
+		fmt.Fprintf(out, "  (can't be shown: %v)\n", draft.DiffErr)
+	case draft.Diff != "":
+		fmt.Fprintln(out, draft.Diff)
+	default:
 		fmt.Fprintln(out, "  (none)")
 	}
 	if len(a.Adopt) > 0 {

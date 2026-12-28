@@ -26,6 +26,16 @@ func TestDiffText(t *testing.T) {
 	}
 }
 
+// Someone's own diff tool prints whatever it likes, which holds no hunks.
+func TestDiffText_ExternalDiff(t *testing.T) {
+	t.Setenv("GIT_EXTERNAL_DIFF", "echo side by side")
+	got, err := gitops.DiffText(t.Context(), []byte("a: 1\n"), []byte("a: 2\n"))
+	want := "@@ -1 +1 @@\n-a: 1\n+a: 2"
+	if err != nil || got != want {
+		t.Errorf("diff = %q, %v; want %q", got, err, want)
+	}
+}
+
 // A git that can't diff isn't one that found a difference, or none.
 func TestDiffText_GitFails(t *testing.T) {
 	bin := t.TempDir()

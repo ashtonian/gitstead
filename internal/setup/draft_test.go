@@ -1,6 +1,7 @@
 package setup
 
 import (
+	"context"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
@@ -92,6 +93,36 @@ func TestDraft(t *testing.T) {
 	again, err := NewDraft(t.Context(), file, draftAnswers(base))
 	if err != nil || again.Diff != "" {
 		t.Errorf("the same answers change the file again: %v\n%s", err, again.Diff)
+	}
+}
+
+// Setup goes on to its question after an interrupt during a lookup: what it
+// asks about must not read as no change at all.
+func TestNewDraft_Interrupted(t *testing.T) {
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	path := filepath.Join(t.TempDir(), "config.yaml")
+
+	draft, err := NewDraft(ctx, config.NewFile(path), draftAnswers("/repos"))
+
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(draft.Diff, "+base_dir: /repos") {
+		t.Errorf("diff = %q, want what the new file has", draft.Diff)
+	}
+}
+
+// A diff that can't be made is not one that found no change.
+func TestNewDraft_NoDiff(t *testing.T) {
+	t.Setenv("PATH", t.TempDir())
+	path := filepath.Join(t.TempDir(), "config.yaml")
+	draft, err := NewDraft(t.Context(), config.NewFile(path), draftAnswers("/repos"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if draft.Diff != "" || draft.DiffErr == nil {
+		t.Errorf("without git: diff = %q, %v; want why there is none", draft.Diff, draft.DiffErr)
 	}
 }
 

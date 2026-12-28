@@ -26,7 +26,7 @@ func DiffText(ctx context.Context, before, after []byte) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	args := []string{"--no-pager", "diff", "--no-index", "--no-color", "--", was, is}
+	args := []string{"--no-pager", "diff", "--no-index", "--no-color", "--no-ext-diff", "--", was, is}
 	cmd := newGit(ctx, nil, args...)
 	out, err := runGit(cmd, args)
 	if err != nil {
