@@ -7,16 +7,20 @@ import (
 	"maps"
 	"os"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/ashtonian/gitstead/internal/config"
 	"github.com/ashtonian/gitstead/internal/discovery"
+	"github.com/ashtonian/gitstead/internal/filelock"
 	"github.com/ashtonian/gitstead/internal/gitops"
+	"github.com/ashtonian/gitstead/internal/hook"
 	"github.com/ashtonian/gitstead/internal/logfile"
 	"github.com/ashtonian/gitstead/internal/notify"
 	"github.com/ashtonian/gitstead/internal/reconcile"
 	"github.com/ashtonian/gitstead/internal/scheduler"
 	"github.com/ashtonian/gitstead/internal/state"
+	"github.com/ashtonian/gitstead/internal/workspace"
 )
 
 func (c *SyncCmd) Run(ctx *Context) error {
@@ -37,9 +41,9 @@ func (c *SyncCmd) Run(ctx *Context) error {
 	// Syncs don't overlap; a scheduled one that finds another running is
 	// routine. Other commands only wait on the state lock, which this run
 	// takes just long enough to record each change.
-	release, err := st.RunLock("sync")
+	release, err := st.RunLock(ctx.GoCtx(), "sync")
 	if err != nil {
-		if !errors.Is(err, state.ErrLocked) {
+		if !errors.Is(err, filelock.ErrLocked) {
 			return err
 		}
 		if !ctx.Quiet {
@@ -57,6 +61,7 @@ func (c *SyncCmd) Run(ctx *Context) error {
 
 	log := ctx.Logger()
 	rotateScheduleLogs(st, os.Getenv(scheduler.LogEnv), log)
+	pruneHookLogs(cfg, st, time.Now(), log)
 	var failures []syncError
 	tried := 0
 	var doc syncJSON
@@ -94,10 +99,10 @@ func (c *SyncCmd) Run(ctx *Context) error {
 			log.Warn("skipping stale detection: one or more discovery rules failed")
 		} else {
 			cleanup := staleCleanup(ctx, cfg, st)
-			outcome, staleErr := cleanup.Run(st, discoveredKeys(scope.Discovered), scope.Rules)
+			outcome, staleErr := cleanup.Run(ctx.GoCtx(), st, discoveredKeys(scope.Discovered), scope.Rules)
 			tried++
 			if staleErr != nil {
-				failures = append(failures, syncError{"stale cleanup", staleErr})
+				failures = append(failures, syncError{repo: "stale cleanup", err: staleErr})
 			}
 			doc.Stale = &staleJSON{NewlyStale: outcome.NewlyStale, Reapable: outcome.Reapable, Reaped: outcome.Reaped}
 			for _, key := range slices.Sorted(maps.Keys(outcome.Kept)) {
@@ -108,14 +113,14 @@ func (c *SyncCmd) Run(ctx *Context) error {
 			}
 			for _, key := range slices.Sorted(maps.Keys(outcome.Kept)) {
 				tried++
-				failures = append(failures, syncError{key, fmt.Errorf("stale cleanup kept its files: %w", outcome.Kept[key])})
+				failures = append(failures, syncError{repo: key, err: fmt.Errorf("stale cleanup kept its files: %w", outcome.Kept[key])})
 			}
 		}
 	}
 
 	machine := ""
 	if offsiteWanted(cfg) {
-		machine, err = ensureMachine(cfg, st)
+		machine, err = ensureMachine(ctx.GoCtx(), cfg, st)
 		if err != nil {
 			err = fmt.Errorf("naming this machine for offsite refs: %w", err)
 			return err
@@ -127,8 +132,9 @@ func (c *SyncCmd) Run(ctx *Context) error {
 	repoJobs, copyJobs := splitJobs(jobs)
 	outcomes := runCopies(ctx.GoCtx(), log, repoJobs, cfg.Concurrency)
 	outcomes = append(outcomes, runCopies(ctx.GoCtx(), log, copyJobs, cfg.Concurrency)...)
-	err = st.Update(cfg.LockTimeout, func(st *state.State) error {
+	err = st.Update(ctx.GoCtx(), cfg.LockTimeout, func(st *state.State) error {
 		recordCopies(st, outcomes)
+		forgetFleets(cfg, st)
 		st.LastSync = time.Now()
 		return nil
 	})
@@ -143,14 +149,28 @@ func (c *SyncCmd) Run(ctx *Context) error {
 		doc.Archives = &pruned
 		tried += len(pruned.Deleted) + len(pruned.Failed)
 		for _, f := range pruned.Failed {
-			failures = append(failures, syncError{f.Target, fmt.Errorf("pruning archive: %s", f.Error)})
+			failures = append(failures, syncError{repo: f.Target, err: fmt.Errorf("pruning archive: %s", f.Error)})
 		}
 		if err != nil {
 			tried++
-			failures = append(failures, syncError{"archives", err})
+			failures = append(failures, syncError{repo: "archives", err: err})
 		}
 		if len(pruned.Deleted) > 0 {
 			log.Info("pruned archives", "count", len(pruned.Deleted), "bytes", pruned.Bytes, "retention", cfg.Backup.ArchiveRetention)
+		}
+	}
+
+	// Workspaces shrink once this run has fetched: whether a replica holds
+	// work is asked of its remote.
+	if !c.NoFetch {
+		retired, kept := shrinkWorkspaces(ctx, cfg, st, time.Now())
+		doc.RetiredReplicas = retired
+		tried += len(retired) + len(kept)
+		for _, k := range kept {
+			failures = append(failures, syncError{repo: k.label, err: fmt.Errorf("retiring the idle replica: %w", k.err)})
+		}
+		if len(retired) > 0 {
+			log.Info("retired idle replicas", "replicas", retired)
 		}
 	}
 
@@ -160,7 +180,7 @@ func (c *SyncCmd) Run(ctx *Context) error {
 		jobs, _ := mirrorJobs(cfg, st, pass, c.Force)
 		mirrors := runMirrors(ctx.GoCtx(), jobs, cfg.Concurrency)
 		doc.Mirrors = mirrorsJSON(mirrors)
-		recordMirrorsErr := recordMirrors(cfg, st, mirrors)
+		recordMirrorsErr := recordMirrors(ctx.GoCtx(), cfg, st, mirrors)
 		if recordMirrorsErr != nil {
 			recordingMirrorsErr := fmt.Errorf("recording mirrors: %w", recordMirrorsErr)
 			return recordingMirrorsErr
@@ -168,7 +188,7 @@ func (c *SyncCmd) Run(ctx *Context) error {
 		for _, o := range mirrors {
 			tried++
 			if o.err != nil {
-				failures = append(failures, syncError{o.job.key, fmt.Errorf("mirror: %w", o.err)})
+				failures = append(failures, syncError{repo: o.job.key, err: fmt.Errorf("mirror: %w", o.err)})
 			} else {
 				mirrored++
 			}
@@ -207,19 +227,19 @@ func (c *SyncCmd) Run(ctx *Context) error {
 			log.Info("not fast-forwarded", "repo", o.job.label, "reason", o.updateSkipped)
 		}
 		for _, err := range o.failed() {
-			failures = append(failures, syncError{o.job.label, err})
+			failures = append(failures, syncError{repo: o.job.label, err: err, tracked: o.job.repoKey})
 		}
 	}
 
 	if cfg.Notify.Enabled {
-		notifySync(ctx, cfg.Notify, len(failures), fetched, backedUp, doc.Stale)
+		notifySync(ctx, cfg.Notify, st, failures, fetched, backedUp, doc.Stale)
 	}
 	pruned := 0
 	if doc.Archives != nil {
 		pruned = len(doc.Archives.Deleted)
 	}
-	logEvent(ctx, "sync", "", fmt.Sprintf("fetched=%d backed_up=%d mirrored=%d failed=%d skipped_recent=%d skipped_locked=%d maintained=%d temp_pack_bytes=%d archives_pruned=%d",
-		fetched, backedUp, mirrored, len(failures), skippedRecent, skippedLocked, maintained, tempPackBytes, pruned))
+	logEvent(ctx, "sync", "", fmt.Sprintf("fetched=%d backed_up=%d mirrored=%d failed=%d skipped_recent=%d skipped_locked=%d maintained=%d temp_pack_bytes=%d archives_pruned=%d replicas_retired=%d",
+		fetched, backedUp, mirrored, len(failures), skippedRecent, skippedLocked, maintained, tempPackBytes, pruned, len(doc.RetiredReplicas)))
 	if !ctx.Quiet {
 		fmt.Printf("Synced: %d fetched, %d skipped (recent), %d skipped (locked), %d failed, %d backed up",
 			fetched, skippedRecent, skippedLocked, len(failures), backedUp)
@@ -235,10 +255,14 @@ func (c *SyncCmd) Run(ctx *Context) error {
 		if pruned > 0 {
 			fmt.Printf(", %d archives pruned (%s)", pruned, gitops.FormatBytes(doc.Archives.Bytes))
 		}
+		if len(doc.RetiredReplicas) > 0 {
+			replicas := plural(len(doc.RetiredReplicas), "idle replica", "idle replicas")
+			fmt.Printf(", %d %s retired (%s)", len(doc.RetiredReplicas), replicas, strings.Join(doc.RetiredReplicas, ", "))
+		}
 		fmt.Println()
 	}
 	for _, e := range failures {
-		fmt.Fprintf(os.Stderr, "  %s: %v\n", e.repo, e.err)
+		fmt.Fprintf(os.Stderr, "  %s: %v%s\n", e.repo, e.err, streakNote(st, e.tracked))
 	}
 	doc.Changes, doc.Copies = ctx.changes, copiesJSON(outcomes)
 	doc.Fetched, doc.SkippedRecent, doc.SkippedLocked, doc.BackedUp, doc.Mirrored = fetched, skippedRecent, skippedLocked, backedUp, mirrored
@@ -272,12 +296,30 @@ type syncJSON struct {
 	TempPackBytes int64 `json:"temp_pack_bytes"`
 	// Archives is what archive retention deleted; nil when it is off.
 	Archives *archivePrune `json:"archives,omitempty"`
-	Failures []targetError `json:"failures,omitempty"`
+	// RetiredReplicas are the replicas made past their workspaces' agents
+	// that this run retired, vacant for shrink_after: workspace/agent.
+	RetiredReplicas []string      `json:"retired_replicas,omitempty"`
+	Failures        []targetError `json:"failures,omitempty"`
 }
 
 type syncError struct {
 	repo string
 	err  error
+	// tracked is the tracked repo's key when the failure is of its sync,
+	// backup or offsite push, which state counts run after run.
+	tracked string
+}
+
+// streakNote says, for a failure's line, that tracked repo key has failed
+// more runs than this one; "" when it hasn't, or key is "".
+func streakNote(st *state.State, key string) string {
+	repo := st.Repos[key]
+	if repo == nil || repo.FailedRuns < 2 {
+		return ""
+	}
+	since := repo.FailingSince.Local().Format("2006-01-02 15:04")
+	note := fmt.Sprintf(" (failed %d runs in a row, since %s)", repo.FailedRuns, since)
+	return note
 }
 
 // rotateScheduleLogs moves a background sync's output aside once it has
@@ -307,6 +349,63 @@ func rotateScheduleLogs(st *state.State, current string, log *slog.Logger) {
 			log.Info("rotated the background sync's log", "path", p, "older", logfile.Rotated(p))
 		}
 	}
+}
+
+// forgetFleets drops what opening left of a fleet that can't be opened
+// again: one that is no longer in config, or the one ws open keeps for a
+// workspace that is gone. Nothing else removes such a record, and while it
+// stays the Muxy projects it names count as in use, so no other fleet's open
+// prunes them.
+func forgetFleets(cfg *config.Config, st *state.State) {
+	openable := make(map[string]bool)
+	for i := range cfg.Fleets {
+		fleet := &cfg.Fleets[i]
+		for _, part := range fleet.Parts() {
+			name := fleet.PlanName(part)
+			openable[name] = true
+		}
+	}
+	for name := range st.Workspaces {
+		openable[name] = true
+	}
+	for name := range st.Fleets {
+		if !openable[name] {
+			delete(st.Fleets, name)
+		}
+	}
+}
+
+// pruneHookLogs removes the hook logs of checkouts state doesn't record,
+// once they are hook.OrphanRetention old: nothing else removes a log when
+// its repo stops being tracked or its replica is removed, so the sync
+// bounds them as it does the background sync's log.
+func pruneHookLogs(cfg *config.Config, st *state.State, now time.Time, log *slog.Logger) {
+	runner := hookRunner(cfg, st, nil)
+	names := hookLogNames(st)
+	before := now.Add(-hook.OrphanRetention)
+	removed, err := runner.Prune(names, before)
+	if err != nil {
+		log.Warn("pruning hook logs", "dir", runner.LogDir, "error", err)
+	}
+	if removed > 0 {
+		log.Info("pruned hook logs", "dir", runner.LogDir, "count", removed)
+	}
+}
+
+// hookLogNames are the names hooks log under for every checkout st records:
+// a repo's key for its clone (reconcile.PostCloneHook), workspace.HookName
+// for a copy.
+func hookLogNames(st *state.State) []string {
+	names := slices.Collect(maps.Keys(st.Repos))
+	for _, ws := range st.Workspaces {
+		for _, r := range ws.Replicas {
+			for _, c := range r.Copies {
+				name := workspace.HookName(ws.Name, r.Agent, c.Repo)
+				names = append(names, name)
+			}
+		}
+	}
+	return names
 }
 
 // jobs lists the copies this run backs up, fetches and, under
@@ -416,11 +515,18 @@ func splitJobs(jobs []copyJob) (repos, copies []copyJob) {
 }
 
 // notifySync sends the notifications notify asks for of a sync: its
-// failures, the repos it found gone upstream, and its summary.
-func notifySync(ctx *Context, n config.NotifyConfig, failed, fetched, backedUp int, stale *staleJSON) {
+// failures, naming what failed and what has failed longest (see
+// failureNote), the repos it found gone upstream, and its summary.
+func notifySync(ctx *Context, n config.NotifyConfig, st *state.State, failures []syncError, fetched, backedUp int, stale *staleJSON) {
 	send := func(title, msg string) { notify.Send(ctx.GoCtx(), n.Timeout, title, msg) }
+	failed := len(failures)
 	if n.OnError && failed > 0 {
-		send("gitstead sync errors", fmt.Sprintf("%d repos failed to sync", failed))
+		labels := make([]string, 0, failed)
+		for _, f := range failures {
+			labels = append(labels, f.repo)
+		}
+		note := failureNote(labels, failingCopies(st))
+		send("gitstead sync errors", note)
 	}
 	if n.OnStale && stale != nil && stale.NewlyStale > 0 {
 		send("gitstead: repos gone upstream", fmt.Sprintf("%d repos are no longer found upstream and are marked stale; gitstead status --stale lists them", stale.NewlyStale))

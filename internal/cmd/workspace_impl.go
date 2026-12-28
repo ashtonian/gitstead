@@ -1,6 +1,7 @@
 package cmd
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"maps"
@@ -35,7 +36,7 @@ type WorkspaceCmd struct {
 	Exec     WSExecCmd     `cmd:"" help:"Run a command in each copy (after --)."`
 	Open     WSOpenCmd     `cmd:"" help:"Open the workspace's agents with a launcher: tmux, iTerm, Muxy or a plugin."`
 	Run      WSRunCmd      `cmd:"" help:"Run an agent in its replica, in this terminal: what each pane of 'ws open' runs. Without an agent, claim a free replica."`
-	Claim    WSClaimCmd    `cmd:"" help:"Claim a replica for a running agent's subagent, for as long as the agent runs: a free one, else a new one up to max_agents."`
+	Claim    WSClaimCmd    `cmd:"" help:"Claim a replica for a running agent's subagent, for as long as the agent runs: a free one, else a new one up to max_agents, else one idle past reclaim_after, its work archived and the replica made afresh."`
 	Release  WSReleaseCmd  `cmd:"" help:"Release a subagent's claim, removing a replica made past the workspace's agents once it holds nothing."`
 	Where    WSWhereCmd    `cmd:"" help:"Print where a run started in a folder would run: its workspace, and the agent whose replica it is in (non-zero exit where ws run needs names)."`
 	Env      WSEnvCmd      `cmd:"" help:"Print an agent's environment -- its ports, cache and workspace env -- as shell exports."`
@@ -44,7 +45,7 @@ type WorkspaceCmd struct {
 	Publish  WSPublishCmd  `cmd:"" help:"Push agents' branches, and with --pr open a pull request per repo."`
 	Retire   WSRetireCmd   `cmd:"" help:"Retire agents: archive their copies' unique work, remove the copies, keep tombstones."`
 	Backup   WSBackupCmd   `cmd:"" help:"Back up every copy's uncommitted work."`
-	Recover  WSRecoverCmd  `cmd:"" help:"Recover a copy's backed-up work (print, --into or --apply)."`
+	Restore  WSRestoreCmd  `cmd:"" help:"Restore a copy's backed-up work (print, --into or --apply)."`
 	Prune    WSPruneCmd    `cmd:"" help:"Remove copies with no unique work (clean, nothing unpushed); never touches work in progress."`
 	Remove   WSRemoveCmd   `cmd:"" name:"rm" help:"Forget a workspace, or with --delete remove its copies."`
 }
@@ -233,7 +234,7 @@ func (c *WSAdoptCmd) Run(ctx *Context) error {
 	if err != nil {
 		return err
 	}
-	err = st.Update(cfg.LockTimeout, func(st *state.State) error {
+	err = st.Update(ctx.GoCtx(), cfg.LockTimeout, func(st *state.State) error {
 		if st.Workspaces[c.Name] != nil {
 			workspaceAlreadyExistsErr := fmt.Errorf("workspace %q already exists", c.Name)
 			return workspaceAlreadyExistsErr
@@ -332,7 +333,13 @@ func (c *WSListCmd) Run(ctx *Context) error {
 		Name      string `json:"name"`
 		Isolation string `json:"isolation"`
 		Agents    int    `json:"agents"`
-		Copies    int    `json:"copies"`
+		// MaxAgents is how many replicas claims may bring the workspace to;
+		// Running and Claimed count the replicas a run and a subagent's
+		// claim hold now.
+		MaxAgents int `json:"max_agents"`
+		Running   int `json:"running"`
+		Claimed   int `json:"claimed"`
+		Copies    int `json:"copies"`
 		// Status is created, declared (not created yet) or removed from config.
 		Status string `json:"status"`
 		Dir    string `json:"dir"`
@@ -350,11 +357,22 @@ func (c *WSListCmd) Run(ctx *Context) error {
 			if undeclared {
 				status = "removed from config"
 			}
-			rows = append(rows, listed{n, ws.Isolation, len(ws.Replicas), copies, status, ws.Dir})
+			spec := workspace.FromState(cfg, st, ws)
+			row := listed{Name: n, Isolation: ws.Isolation, Agents: len(ws.Replicas), MaxAgents: len(spec.Claimable), Copies: copies, Status: status, Dir: ws.Dir}
+			for _, ar := range agentRuns(st, n) {
+				switch ar.state {
+				case workspace.AgentRunning, workspace.AgentStopping:
+					row.Running++
+				case workspace.AgentClaimed:
+					row.Claimed++
+				}
+			}
+			rows = append(rows, row)
 			continue
 		}
 		w := cfg.WithDefaults(*cfg.FindWorkspace(n))
-		rows = append(rows, listed{n, w.Isolation, w.Agents, 0, "declared", w.Dir()})
+		claimable, _ := w.ClaimNames()
+		rows = append(rows, listed{Name: n, Isolation: w.Isolation, Agents: w.Agents, MaxAgents: len(claimable), Status: "declared", Dir: w.Dir()})
 	}
 	if ctx.JSON {
 		err = ctx.Emit(rows)
@@ -365,13 +383,18 @@ func (c *WSListCmd) Run(ctx *Context) error {
 		return nil
 	}
 	tw := tabwriter.NewWriter(os.Stdout, 0, 0, 2, ' ', 0)
-	fmt.Fprintln(tw, "WORKSPACE\tISOLATION\tAGENTS\tCOPIES\tSTATUS\tDIR")
+	fmt.Fprintln(tw, "WORKSPACE\tISOLATION\tAGENTS\tIN USE\tCOPIES\tSTATUS\tDIR")
 	for _, r := range rows {
 		copies := strconv.Itoa(r.Copies)
 		if r.Status == "declared" {
 			copies = "-"
 		}
-		fmt.Fprintf(tw, "%s\t%s\t%d\t%s\t%s\t%s\n", r.Name, r.Isolation, r.Agents, copies, r.Status, tildify(r.Dir))
+		agentsOfMax := fmt.Sprintf("%d of %d", r.Agents, r.MaxAgents)
+		inUse := "-"
+		if r.Running+r.Claimed > 0 {
+			inUse = fmt.Sprintf("%d running, %d claimed", r.Running, r.Claimed)
+		}
+		fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\t%s\t%s\n", r.Name, r.Isolation, agentsOfMax, inUse, copies, r.Status, tildify(r.Dir))
 	}
 	err = tw.Flush()
 	return err
@@ -385,7 +408,7 @@ type WSRemoveCmd struct {
 	Force   bool          `help:"Discard copies' unique work instead of archiving it."`
 	Offsite bool          `help:"Push each copy's WIP and unpushed commits offsite (remote_sync) before deleting it; a copy that can't be pushed is kept."`
 	Stop    bool          `help:"Stop running agents first, instead of keeping their copies."`
-	Timeout time.Duration `help:"With --stop, how long to wait for each run to end." default:"30s"`
+	Timeout time.Duration `help:"With --stop, how long to wait for each run to end, and then for what it started to leave the replica." default:"30s"`
 }
 
 func (c *WSRemoveCmd) Run(ctx *Context) error {
@@ -431,7 +454,7 @@ func (c *WSRemoveCmd) Run(ctx *Context) error {
 	}
 
 	if !c.Delete {
-		err = st.Update(cfg.LockTimeout, func(st *state.State) error {
+		err = st.Update(ctx.GoCtx(), cfg.LockTimeout, func(st *state.State) error {
 			delete(st.Workspaces, c.Name)
 			return nil
 		})
@@ -447,12 +470,13 @@ func (c *WSRemoveCmd) Run(ctx *Context) error {
 
 	machine := ""
 	if c.Offsite && !c.Force {
-		machine, err = ensureMachine(cfg, st)
+		machine, err = ensureMachine(ctx.GoCtx(), cfg, st)
 		if err != nil {
 			return err
 		}
 	}
-	opts := workspace.RetireOptions{StateDir: st.Dir(), ArchiveDir: cfg.Backup.ArchiveDir, Stop: c.Stop, StopTimeout: c.Timeout, Discard: c.Force, Timeout: cfg.Sync.CloneTimeout}
+	guard := deletionGuard(cfg, st)
+	opts := workspace.RetireOptions{StateDir: st.Dir(), ArchiveDir: cfg.Backup.ArchiveDir, Stop: c.Stop, StopTimeout: c.Timeout, Discard: c.Force, Timeout: cfg.Sync.CloneTimeout, Guard: guard}
 	retired := map[string]workspace.Retired{}
 	var doc retiredJSON
 	kept := 0
@@ -484,7 +508,7 @@ func (c *WSRemoveCmd) Run(ctx *Context) error {
 		reportRetired(spec, res, ctx.Quiet)
 		doc.add(spec, res)
 	}
-	err = recordRetired(cfg, st, c.Name, retired, kept == 0)
+	err = recordRetired(ctx.GoCtx(), cfg, st, c.Name, retired, kept == 0)
 	if err != nil {
 		return err
 	}
@@ -495,7 +519,9 @@ func (c *WSRemoveCmd) Run(ctx *Context) error {
 		err = ctx.finish(doc, outcome(kept, len(copies), "copies of %q could not be removed and are still recorded", c.Name))
 		return err
 	}
-	err = workspace.RemoveCache(spec.Settings.CacheDir)
+	// Made anew: the copies just removed are no longer recorded.
+	guard = deletionGuard(cfg, st)
+	err = workspace.RemoveCache(guard, spec.Settings.CacheDir)
 	if err != nil {
 		ctx.Logger().Warn("workspace removed, but not its agents' cache", "workspace", c.Name, "error", err)
 	}
@@ -529,8 +555,8 @@ func reportRetired(spec *workspace.Spec, r workspace.Retired, quiet bool) {
 // recordRetired drops the retired copies from state with their tombstones
 // and archives, forgetting the workspace when forget is set and nothing of
 // it is left, then tidies the directories and leases they left.
-func recordRetired(cfg *config.Config, st *state.State, name string, retired map[string]workspace.Retired, forget bool) error {
-	err := st.Update(cfg.LockTimeout, func(st *state.State) error {
+func recordRetired(ctx context.Context, cfg *config.Config, st *state.State, name string, retired map[string]workspace.Retired, forget bool) error {
+	err := st.Update(ctx, cfg.LockTimeout, func(st *state.State) error {
 		ws := st.Workspaces[name]
 		if ws == nil {
 			return nil

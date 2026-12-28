@@ -114,17 +114,7 @@ func fullPlan(ctx *Context, cfg *config.Config, st *state.State) (*reconcile.Pla
 // the state lock, so other gitstead runs keep working while a plan applies.
 // The caller must not hold the state lock itself.
 func reconcileEnv(cfg *config.Config, st *state.State) *reconcile.Env {
-	keep := []string{config.ExpandHome(cfg.BaseDir), cfg.WorkspaceDefaults.Root}
-	for _, o := range cfg.Overrides {
-		if o.BaseDir != "" {
-			keep = append(keep, config.ExpandHome(o.BaseDir))
-		}
-	}
-	for _, w := range cfg.Workspaces {
-		if w.Root != "" {
-			keep = append(keep, w.Root)
-		}
-	}
+	keep := configuredRoots(cfg, st)
 	env := &reconcile.Env{
 		State:          st,
 		Update:         stateUpdater(cfg, st),

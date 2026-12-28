@@ -1,6 +1,7 @@
 package discovery
 
 import (
+	"context"
 	"maps"
 	"slices"
 	"time"
@@ -41,9 +42,17 @@ type StaleScope struct {
 // cannot judge work repos, and a rule that failed or came back incomplete
 // judges nothing.
 func StaleScopeOf(results []DiscoverResult, ruleFilter, tagFilter string) StaleScope {
-	complete := func(r DiscoverResult) bool { return r.Err == nil && len(r.Incomplete) == 0 }
-	if ruleFilter == "" && tagFilter == "" && !slices.ContainsFunc(results, func(r DiscoverResult) bool { return !complete(r) }) {
-		return StaleScope{all: true}
+	complete := func(r DiscoverResult) bool {
+		whole := r.Err == nil && len(r.Incomplete) == 0
+		return whole
+	}
+	partial := slices.ContainsFunc(results, func(r DiscoverResult) bool {
+		missing := !complete(r)
+		return missing
+	})
+	if ruleFilter == "" && tagFilter == "" && !partial {
+		everything := StaleScope{all: true}
+		return everything
 	}
 	rules := make(map[string]bool, len(results))
 	for _, r := range results {
@@ -51,12 +60,14 @@ func StaleScopeOf(results []DiscoverResult, ruleFilter, tagFilter string) StaleS
 			rules[r.Rule] = true
 		}
 	}
-	return StaleScope{rules: rules}
+	scope := StaleScope{rules: rules}
+	return scope
 }
 
 // Covers reports whether the pass may mark repo stale.
 func (s StaleScope) Covers(repo *state.RepoState) bool {
-	return s.all || s.rules[repo.DiscoveredBy]
+	covered := s.all || s.rules[repo.DiscoveredBy]
+	return covered
 }
 
 // Cleanup judges tracked repos against what a discovery pass found: repos in
@@ -69,7 +80,7 @@ type Cleanup struct {
 	// Remove deletes or archives a repo's clone, as the policy says.
 	Remove RemoveFunc
 	// Update runs a change to the state under the state lock and saves it.
-	Update func(change func(*state.State) error) error
+	Update func(ctx context.Context, change func(*state.State) error) error
 	Now    func() time.Time
 }
 
@@ -87,15 +98,16 @@ func (c Cleanup) Preview(st *state.State, discovered map[string]bool, scope Stal
 // Run marks stale and cleans up. Files are deleted outside the state lock,
 // so a slow archive holds up no other command; a repo that changed meanwhile
 // (moved, found again) is left tracked.
-func (c Cleanup) Run(st *state.State, discovered map[string]bool, scope StaleScope) (CleanupResult, error) {
+func (c Cleanup) Run(ctx context.Context, st *state.State, discovered map[string]bool, scope StaleScope) (CleanupResult, error) {
 	var res CleanupResult
 	var due []staleRepo
-	err := c.Update(func(st *state.State) error {
+	err := c.Update(ctx, func(st *state.State) error {
 		res.NewlyStale, due = c.mark(st, discovered, scope)
 		res.Reapable = len(due)
 		// A repo workspace copies are made from stays until they are gone.
 		due = slices.DeleteFunc(due, func(d staleRepo) bool {
-			if err := st.CheckRemovable(d.key); err != nil {
+			err := st.CheckRemovable(d.key)
+			if err != nil {
 				res.keep(d.key, err)
 				return true
 			}
@@ -129,7 +141,7 @@ func (c Cleanup) Run(st *state.State, discovered map[string]bool, scope StaleSco
 	if len(removed) == 0 {
 		return res, nil
 	}
-	err = c.Update(func(st *state.State) error {
+	err = c.Update(ctx, func(st *state.State) error {
 		st.Archives = append(st.Archives, archives...)
 		for _, d := range due {
 			repo := st.Repos[d.key]

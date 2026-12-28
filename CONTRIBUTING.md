@@ -50,6 +50,11 @@ Otherwise a change to that file alone runs every package or, when the file is
 in `go-ignore`, skips the test that reads it. Label a pull request `full-ci`
 to run everything.
 
+The unit tests also run on a hosted macOS runner when the repository variable
+`MACOS_CI` is `on`: launchd, the process table, the exclusive rename and
+case-insensitive paths are code only macOS compiles. Without the variable,
+run `go test ./...` on a Mac before changing any of them.
+
 ## Container image
 
 The image packages a binary built on the host. Build the binaries into the

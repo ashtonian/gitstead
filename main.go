@@ -12,6 +12,7 @@ import (
 
 	"github.com/alecthomas/kong"
 	"github.com/ashtonian/gitstead/internal/cmd"
+	"github.com/ashtonian/gitstead/internal/gitenv"
 	"github.com/ashtonian/pkg/config/kongprovider"
 	"github.com/willabides/kongplete"
 )
@@ -23,6 +24,15 @@ var (
 )
 
 func main() {
+	// Before anything starts a child: under a git hook or `rebase --exec`
+	// the environment names the caller's repository, and every git command
+	// would follow it there.
+	err := gitenv.Unset()
+	if err != nil {
+		fmt.Fprintln(os.Stderr, "gitstead:", err)
+		os.Exit(1)
+	}
+
 	info, _ := debug.ReadBuildInfo()
 	ver := cmd.Version(version, commit, date, info)
 	cli := &cmd.CLI{}
@@ -62,10 +72,11 @@ func main() {
 	}
 	parser.FatalIfErrorf(err)
 
-	// Cancel in-flight git/API operations on Ctrl-C / SIGTERM. A second signal
-	// restores default behavior so a stuck run can always be force-killed.
+	// Cancel in-flight git/API operations on Ctrl-C / SIGTERM. The first signal
+	// restores the default behavior, so a second one ends a stuck run.
 	rootCtx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
+	context.AfterFunc(rootCtx, stop)
 
 	run := &cmd.Context{
 		Config:     cli.Config,

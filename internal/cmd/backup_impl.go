@@ -15,13 +15,14 @@ import (
 // backupConfigFor is the backup configuration a repo resolves to.
 func backupConfigFor(repoCfg *config.Config) gitops.BackupConfig {
 	b := repoCfg.Backup
-	return gitops.NewBackupConfig(
+	backup := gitops.NewBackupConfig(
 		gitops.WithStrategy(b.Strategy),
 		gitops.WithIncludeUntracked(b.IncludeUntracked),
 		gitops.WithUntrackedLimits(int64(b.MaxUntrackedFileMB)<<20, int64(b.MaxUntrackedTotalMB)<<20),
 		gitops.WithRetention(gitops.Retention{KeepAll: b.KeepAll, KeepDaily: b.KeepDaily, Max: b.MaxPerCopy}),
 		gitops.WithPatchDir(b.PatchDir),
 	)
+	return backup
 }
 
 // describeBackup summarises a backup run for one line of output.
@@ -38,13 +39,16 @@ func describeBackup(br *gitops.BackupResult) string {
 	if br.IndexUnmerged {
 		parts = append(parts, "index had conflicts, kept as unstaged")
 	}
-	if n := len(br.Submodules); n > 0 {
+	n := len(br.Submodules)
+	if n > 0 {
 		parts = append(parts, fmt.Sprintf("with %d submodule(s): %s", n, strings.Join(slices.Sorted(maps.Keys(br.Submodules)), ", ")))
 	}
-	if n := len(br.Skipped); n > 0 {
+	n = len(br.Skipped)
+	if n > 0 {
 		parts = append(parts, fmt.Sprintf("%d untracked path(s) left out: %s", n, skippedSummary(br.Skipped)))
 	}
-	return strings.Join(parts, "; ")
+	joined := strings.Join(parts, "; ")
+	return joined
 }
 
 func skippedSummary(skipped []gitops.SkippedFile) string {
@@ -57,7 +61,8 @@ func skippedSummary(skipped []gitops.SkippedFile) string {
 		}
 		names = append(names, s.Path+" ("+s.Reason+")")
 	}
-	return strings.Join(names, ", ")
+	joined := strings.Join(names, ", ")
+	return joined
 }
 
 func (c *BackupCmd) Run(ctx *Context) error {
@@ -74,9 +79,11 @@ func (c *BackupCmd) Run(ctx *Context) error {
 			return err
 		}
 		if c.List {
-			return c.runList(ctx, cfg, st)
+			err = c.runList(ctx, cfg, st)
+			return err
 		}
-		return c.runRestore(ctx, cfg, st)
+		err = c.runRestore(ctx, cfg, st)
+		return err
 	}
 
 	st, err := ctx.LoadState()
@@ -99,11 +106,13 @@ func (c *BackupCmd) Run(ctx *Context) error {
 		jobs = append(jobs, repoJob(cfg, key, repo, &b))
 	}
 	outcomes := runCopies(ctx.GoCtx(), ctx.Logger(), jobs, cfg.Concurrency)
-	if err := st.Update(cfg.LockTimeout, func(st *state.State) error {
+	err = st.Update(ctx.GoCtx(), cfg.LockTimeout, func(st *state.State) error {
 		recordCopies(st, outcomes)
 		return nil
-	}); err != nil {
-		return fmt.Errorf("recording backups: %w", err)
+	})
+	if err != nil {
+		err = fmt.Errorf("recording backups: %w", err)
+		return err
 	}
 
 	saved, failed := 0, 0
@@ -127,7 +136,8 @@ func (c *BackupCmd) Run(ctx *Context) error {
 	if !ctx.Quiet {
 		fmt.Printf("Saved %d new backup(s)\n", saved)
 	}
-	return ctx.finish(copiesJSON(outcomes), outcome(failed, len(jobs), "repos failed to back up"))
+	err = ctx.finish(copiesJSON(outcomes), outcome(failed, len(jobs), "repos failed to back up"))
+	return err
 }
 
 func (c *BackupCmd) runList(ctx *Context, cfg *config.Config, st *state.State) error {
@@ -157,7 +167,8 @@ func (c *BackupCmd) runList(ctx *Context, cfg *config.Config, st *state.State) e
 			doc[key] = append(doc[key], backupInfoJSON(b))
 		}
 	}
-	return ctx.finish(doc, outcome(failed, failed+len(doc), "repos' backups could not be read"))
+	err = ctx.finish(doc, outcome(failed, failed+len(doc), "repos' backups could not be read"))
+	return err
 }
 
 // backupKinds says what a backup consists of.
@@ -172,7 +183,8 @@ func backupKinds(b gitops.BackupInfo) string {
 	if b.Meta != nil && len(b.Meta.Skipped) > 0 {
 		kinds = append(kinds, fmt.Sprintf("%d untracked path(s) left out", len(b.Meta.Skipped)))
 	}
-	return strings.Join(kinds, ", ")
+	joined := strings.Join(kinds, ", ")
+	return joined
 }
 
 func (c *BackupCmd) runRestore(ctx *Context, cfg *config.Config, st *state.State) error {
@@ -198,5 +210,6 @@ func (c *BackupCmd) runRestore(ctx *Context, cfg *config.Config, st *state.State
 	} else {
 		fmt.Println("Tip: `gitstead restore <repo> [id]` can apply a backup, or --into a scratch dir.")
 	}
-	return ctx.finish(docs, nil)
+	err = ctx.finish(docs, nil)
+	return err
 }

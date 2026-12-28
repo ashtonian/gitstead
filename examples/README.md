@@ -93,7 +93,7 @@ acme (GitHub org, 240 repos)
 Tags and sets then name groups for bulk work:
 
 ```bash
-gitstead run --set services -- go test ./...     # in every service, at once
+gitstead exec --set services -- go test ./...    # in every service, at once
 gitstead status --tag infra
 gitstead sync --set services
 ```

@@ -45,7 +45,7 @@ func SyncMuxyProjects(c *Context) {
 	if inStep && !c.verifyMuxyProjects {
 		return
 	}
-	release, err := c.st.WaitRunLock(muxyProjectsLock, cfg.LockTimeout)
+	release, err := c.st.WaitRunLock(c.GoCtx(), muxyProjectsLock, cfg.LockTimeout)
 	if err != nil {
 		noteMuxyProjects(c, "waiting for another gitstead syncing them", err)
 		return
@@ -79,7 +79,7 @@ func SyncMuxyProjects(c *Context) {
 	}
 
 	kept = append(kept, held...)
-	err = c.st.Update(cfg.LockTimeout, func(st *state.State) error {
+	err = c.st.Update(c.GoCtx(), cfg.LockTimeout, func(st *state.State) error {
 		st.MuxyProjects = kept
 		return nil
 	})

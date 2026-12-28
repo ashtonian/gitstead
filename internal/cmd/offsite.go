@@ -66,12 +66,13 @@ func (s offsiteSpec) resolve(id repourl.Identity, copyID string) (gitops.Offsite
 	if err != nil {
 		return gitops.Offsite{}, err
 	}
-	return gitops.Offsite{
+	off := gitops.Offsite{
 		Remote: remote, Namespace: ns, WIP: s.policy.WIP, Unpushed: s.policy.Unpushed, Keep: s.policy.Keep,
 		Branch: "refs/heads/gitstead/wip/" + s.machine + "/" + copyID,
 		Bundle: filepath.Join(config.ExpandHome(s.archiveDir), "unpushed", copyID+".bundle"),
 		SSHKey: s.sshKey,
-	}, nil
+	}
+	return off, nil
 }
 
 // offsitePush is what taking one working copy offsite did: the record it
@@ -87,10 +88,12 @@ type offsitePush struct {
 func (s offsiteSpec) run(ctx context.Context, path string, latest *gitops.Latest, off gitops.Offsite, last gitops.OffsiteRecord) offsitePush {
 	if s.dryRun {
 		plan, err := gitops.PlanOffsite(ctx, path, latest, off, last)
-		return offsitePush{plan: plan, err: err}
+		push := offsitePush{plan: plan, err: err}
+		return push
 	}
 	rec, plan, err := gitops.PushOffsite(ctx, path, latest, off, last)
-	return offsitePush{rec: &rec, plan: plan, err: err}
+	push := offsitePush{rec: &rec, plan: plan, err: err}
+	return push
 }
 
 // pushOffsite pushes the copy offsite, or plans it on a dry run, and then
@@ -107,13 +110,15 @@ func (o *copyOutcome) pushOffsite(ctx context.Context, job copyJob) {
 	case o.backup != nil && o.backupErr == nil:
 		latest, copyID = &gitops.Latest{Snapshot: o.backup.Snapshot, BackupID: o.backup.ID}, o.backup.CopyID
 	case spec.dryRun:
-		if b, err := gitops.FindBackup(ctx, job.path, spec.patchDir, "latest"); err == nil {
+		b, err := gitops.FindBackup(ctx, job.path, spec.patchDir, "latest")
+		if err == nil {
 			latest, dryBackup = &gitops.Latest{Snapshot: b.Snapshot(), BackupID: b.ID}, &b
 		}
 	}
 	if copyID == "" {
 		var err error
-		if copyID, err = gitops.CopyID(ctx, job.path); err != nil {
+		copyID, err = gitops.CopyID(ctx, job.path)
+		if err != nil {
 			o.offsiteErr = err
 			return
 		}
@@ -158,7 +163,8 @@ func (o *copyOutcome) pushSubmodulesOffsite(ctx context.Context, job copyJob, kn
 			}
 		case known:
 			latest = &gitops.Latest{}
-			if r := o.backup.Submodules[path]; r != nil {
+			r := o.backup.Submodules[path]
+			if r != nil {
 				latest, copyID = &gitops.Latest{Snapshot: r.Snapshot, BackupID: r.ID}, r.CopyID
 			}
 		}
@@ -173,21 +179,27 @@ func (o *copyOutcome) pushSubmodulesOffsite(ctx context.Context, job copyJob, kn
 func (o *copyOutcome) pushSubmoduleOffsite(ctx context.Context, spec *offsiteSpec, subPath, copyID string, latest *gitops.Latest, last gitops.OffsiteRecord) offsitePush {
 	if copyID == "" {
 		var err error
-		if copyID, err = gitops.CopyID(ctx, subPath); err != nil {
-			return offsitePush{err: err}
+		copyID, err = gitops.CopyID(ctx, subPath)
+		if err != nil {
+			push := offsitePush{err: err}
+			return push
 		}
 	}
 	var id repourl.Identity
-	if parsed, err := gitops.ParseRemoteURL(ctx, subPath); err == nil {
+	parsed, err := gitops.ParseRemoteURL(ctx, subPath)
+	if err == nil {
 		id = *parsed
 	} else if config.IsRemoteURL(spec.policy.Remote) {
-		return offsitePush{err: fmt.Errorf("remote_sync.remote is a URL template, which its origin can't fill in: %w", err)}
+		push := offsitePush{err: fmt.Errorf("remote_sync.remote is a URL template, which its origin can't fill in: %w", err)}
+		return push
 	}
 	off, err := spec.resolve(id, copyID)
 	if err != nil {
-		return offsitePush{err: err}
+		push := offsitePush{err: err}
+		return push
 	}
-	return spec.run(ctx, subPath, latest, off, last)
+	push := spec.run(ctx, subPath, latest, off, last)
+	return push
 }
 
 // recordOffsite stores what the offsite push left: the copy's record, and
@@ -226,10 +238,11 @@ func setOffsite(s *state.OffsiteStatus, r gitops.OffsiteRecord, err error, at ti
 }
 
 func offsiteRecord(s state.OffsiteStatus) gitops.OffsiteRecord {
-	return gitops.OffsiteRecord{
+	record := gitops.OffsiteRecord{
 		Remote: s.OffsiteRemote, Namespace: s.OffsiteNamespace,
 		WIP: s.OffsiteWIP, Branch: s.OffsiteBranch, Heads: s.OffsiteHeads, Bundled: s.OffsiteBundled,
 	}
+	return record
 }
 
 // offsitePlanned reports whether the copy's push, or that of one of its
@@ -273,17 +286,18 @@ func offsiteWanted(cfg *config.Config) bool {
 // ensureMachine returns this machine's name in offsite refs, choosing it the
 // first time: the host name, plus a random suffix so two machines that share
 // a host name never share refs.
-func ensureMachine(cfg *config.Config, st *state.State) (string, error) {
+func ensureMachine(ctx context.Context, cfg *config.Config, st *state.State) (string, error) {
 	if st.Machine != "" {
 		return st.Machine, nil
 	}
 	host, _ := os.Hostname()
 	suffix := make([]byte, 3)
-	if _, err := rand.Read(suffix); err != nil {
+	_, err := rand.Read(suffix)
+	if err != nil {
 		return "", err
 	}
 	name := machineSlug(host) + "-" + hex.EncodeToString(suffix)
-	err := st.Update(cfg.LockTimeout, func(st *state.State) error {
+	err = st.Update(ctx, cfg.LockTimeout, func(st *state.State) error {
 		if st.Machine == "" {
 			st.Machine = name
 		}
@@ -313,7 +327,8 @@ func identityOf(r *state.RepoState) repourl.Identity {
 	if r == nil {
 		return repourl.Identity{}
 	}
-	return repourl.Identity{Host: r.Host, Owner: r.Owner, Name: r.Name, FullName: r.FullName}
+	id := repourl.Identity{Host: r.Host, Owner: r.Owner, Name: r.Name, FullName: r.FullName}
+	return id
 }
 
 // addCopyJobs appends build's job for each workspace copy the selection
@@ -331,13 +346,15 @@ func addCopyJobs(jobs []copyJob, st *state.State, sel selection, pass func(strin
 		ws := st.Workspaces[name]
 		for _, r := range ws.Replicas {
 			for _, c := range r.Copies {
-				if repo := st.Repos[c.Repo]; !all && (repo == nil || !pass(c.Repo, repo)) {
+				repo := st.Repos[c.Repo]
+				if !all && (repo == nil || !pass(c.Repo, repo)) {
 					continue
 				}
 				if queued[c.Path] || !gitops.HasGitDir(c.Path) {
 					continue
 				}
-				if job := build(ws, r.Agent, c); job != nil {
+				job := build(ws, r.Agent, c)
+				if job != nil {
 					queued[c.Path] = true
 					jobs = append(jobs, *job)
 				}
@@ -351,17 +368,20 @@ func addCopyJobs(jobs []copyJob, st *state.State, sel selection, pass func(strin
 // workspace's.
 func copyRemoteSync(cfg *config.Config, st *state.State, workspace string, c state.CopyState) config.RemoteSyncConfig {
 	rule := ""
-	if repo := st.Repos[c.Repo]; repo != nil {
+	repo := st.Repos[c.Repo]
+	if repo != nil {
 		rule = repo.DiscoveredBy
 	}
-	return cfg.RemoteSyncInWorkspace(c.Repo, rule, workspace)
+	policy := cfg.RemoteSyncInWorkspace(c.Repo, rule, workspace)
+	return policy
 }
 
 // copyJobFor is the job for a workspace copy, under the policy of the repo
 // it is a copy of, so overrides and accounts apply to copies as to repos.
 func copyJobFor(cfg *config.Config, st *state.State, ws *state.WorkspaceState, agent string, c state.CopyState, backup bool) copyJob {
 	rule := ""
-	if repo := st.Repos[c.Repo]; repo != nil {
+	repo := st.Repos[c.Repo]
+	if repo != nil {
 		rule = repo.DiscoveredBy
 	}
 	copyCfg := cfg.ResolveForRepo(c.Repo)
@@ -379,15 +399,21 @@ func copyJobFor(cfg *config.Config, st *state.State, ws *state.WorkspaceState, a
 
 // copyOffsite is a workspace copy's offsite spec, enabled or not.
 func copyOffsite(cfg *config.Config, st *state.State, machine, workspace string, c state.CopyState, sshKey string) *offsiteSpec {
-	return offsiteFor(cfg, copyRemoteSync(cfg, st, workspace, c), machine, copyIdentity(st, c), sshKey, c.OffsiteStatus)
+	policy := copyRemoteSync(cfg, st, workspace, c)
+	id := copyIdentity(st, c)
+	spec := offsiteFor(cfg, policy, machine, id, sshKey, c.OffsiteStatus)
+	return spec
 }
 
 // copyIdentity is the identity of the repo a copy is of.
 func copyIdentity(st *state.State, c state.CopyState) repourl.Identity {
-	if repo := st.Repos[c.Repo]; repo != nil {
-		return identityOf(repo)
+	repo := st.Repos[c.Repo]
+	if repo != nil {
+		id := identityOf(repo)
+		return id
 	}
-	if id, err := repourl.Parse(c.URL); err == nil {
+	id, err := repourl.Parse(c.URL)
+	if err == nil {
 		return *id
 	}
 	return repourl.Identity{}
@@ -408,9 +434,10 @@ func (c *RemoteSyncCmd) Run(ctx *Context) error {
 		return err
 	}
 	if c.List {
-		return listOffsite(ctx, cfg, st, pass)
+		err = listOffsite(ctx, cfg, st, pass)
+		return err
 	}
-	machine, err := ensureMachine(cfg, st)
+	machine, err := ensureMachine(ctx.GoCtx(), cfg, st)
 	if err != nil {
 		return err
 	}
@@ -436,9 +463,13 @@ func (c *RemoteSyncCmd) Run(ctx *Context) error {
 	jobs = addCopyJobs(jobs, st, sel, pass, func(ws *state.WorkspaceState, agent string, c state.CopyState) *copyJob {
 		job := copyJobFor(cfg, st, ws, agent, c, true)
 		job.offsite = copyOffsite(cfg, st, machine, ws.Name, c, job.sshKey)
-		return &job
+		selected := &job
+		return selected
 	})
-	jobs = slices.DeleteFunc(jobs, func(j copyJob) bool { return j.offsite == nil })
+	jobs = slices.DeleteFunc(jobs, func(j copyJob) bool {
+		none := j.offsite == nil
+		return none
+	})
 	if c.DryRun {
 		// A dry run writes no backup; it plans from the latest one.
 		for i := range jobs {
@@ -452,17 +483,20 @@ func (c *RemoteSyncCmd) Run(ctx *Context) error {
 
 	outcomes := runCopies(ctx.GoCtx(), ctx.Logger(), jobs, cfg.Concurrency)
 	if !c.DryRun {
-		if err := st.Update(cfg.LockTimeout, func(st *state.State) error {
+		err = st.Update(ctx.GoCtx(), cfg.LockTimeout, func(st *state.State) error {
 			recordCopies(st, outcomes)
 			return nil
-		}); err != nil {
-			return fmt.Errorf("recording what went offsite: %w", err)
+		})
+		if err != nil {
+			err = fmt.Errorf("recording what went offsite: %w", err)
+			return err
 		}
 	}
 
 	pushed, failed := 0, 0
 	for _, o := range outcomes {
-		if errs := o.failed(); len(errs) > 0 {
+		errs := o.failed()
+		if len(errs) > 0 {
 			failed++
 			fmt.Fprintf(os.Stderr, "  %s: %v\n", o.job.label, errors.Join(errs...))
 			continue
@@ -476,7 +510,8 @@ func (c *RemoteSyncCmd) Run(ctx *Context) error {
 				fmt.Printf("  %s: %s\n", o.job.label, describeOffsite(o.offsitePlan, c.DryRun))
 			}
 			for _, path := range slices.Sorted(maps.Keys(o.offsiteSubs)) {
-				if plan := o.offsiteSubs[path].plan; !plan.Empty() {
+				plan := o.offsiteSubs[path].plan
+				if !plan.Empty() {
 					fmt.Printf("  %s, submodule %s: %s\n", o.job.label, path, describeOffsite(plan, c.DryRun))
 				}
 			}
@@ -489,7 +524,8 @@ func (c *RemoteSyncCmd) Run(ctx *Context) error {
 		}
 		fmt.Printf("%s offsite copies of %d of %d working copies\n", verb, pushed, len(outcomes))
 	}
-	return ctx.finish(copiesJSON(outcomes), outcome(failed, len(outcomes), "working copies failed to go offsite"))
+	err = ctx.finish(copiesJSON(outcomes), outcome(failed, len(outcomes), "working copies failed to go offsite"))
+	return err
 }
 
 func describeOffsite(p gitops.OffsitePlan, dryRun bool) string {
@@ -556,7 +592,8 @@ Restore from inside a clone of the repo (a submodule's, from inside it):
   a visible WIP ref:  git fetch <remote> <refs/heads/gitstead/wip/...> && git cherry-pick --no-commit FETCH_HEAD
   unpushed commits:   git fetch <remote> <.../heads/<branch>>:refs/heads/<branch>-recovered`)
 	}
-	return ctx.finish(doc, outcome(failed, failed+listed, "repos' remotes could not be listed"))
+	err := ctx.finish(doc, outcome(failed, failed+listed, "repos' remotes could not be listed"))
+	return err
 }
 
 // remoteRefs are the offsite refs on a working copy's backup remote, and on
@@ -577,19 +614,23 @@ func offsiteRefsOf(ctx context.Context, path, remoteTmpl string, id repourl.Iden
 	}
 	subs, err := gitops.Submodules(ctx, path)
 	if err != nil {
-		return refs, fmt.Errorf("listing submodules: %w", err)
+		err = fmt.Errorf("listing submodules: %w", err)
+		return refs, err
 	}
 	for _, sub := range subs {
 		subPath := filepath.Join(path, sub)
 		var subID repourl.Identity
-		if parsed, err := gitops.ParseRemoteURL(ctx, subPath); err == nil {
+		parsed, err := gitops.ParseRemoteURL(ctx, subPath)
+		if err == nil {
 			subID = *parsed
 		} else if config.IsRemoteURL(remoteTmpl) {
-			return refs, fmt.Errorf("submodule %s: remote_sync.remote is a URL template, which its origin can't fill in: %w", sub, err)
+			err = fmt.Errorf("submodule %s: remote_sync.remote is a URL template, which its origin can't fill in: %w", sub, err)
+			return refs, err
 		}
 		subRefs, err := offsiteRefsAt(ctx, subPath, remoteTmpl, subID, sshKey)
 		if err != nil {
-			return refs, fmt.Errorf("submodule %s: %w", sub, err)
+			err = fmt.Errorf("submodule %s: %w", sub, err)
+			return refs, err
 		}
 		if len(subRefs.Refs) > 0 {
 			if refs.Submodules == nil {
@@ -614,7 +655,8 @@ func offsiteRefsAt(ctx context.Context, path, remoteTmpl string, id repourl.Iden
 	}
 	refs := remoteRefs{Remote: remote}
 	for _, line := range strings.Split(out, "\n") {
-		if _, ref, ok := strings.Cut(line, "\t"); ok {
+		_, ref, ok := strings.Cut(line, "\t")
+		if ok {
 			refs.Refs = append(refs.Refs, ref)
 		}
 	}

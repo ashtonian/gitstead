@@ -137,3 +137,44 @@ func TestGit_ErrorsRedactURLCredentials(t *testing.T) {
 		t.Fatalf("error leaks or loses the URL: %v", err)
 	}
 }
+
+func TestCommandErrorReason(t *testing.T) {
+	tests := []struct {
+		name   string
+		stderr string
+		want   string
+	}{
+		{"what git marks fatal, past its progress", "Fetching origin\nfatal: '/srv/app.git' does not appear to be a git repository\nfatal: Could not read from remote repository.", "fatal: '/srv/app.git' does not appear to be a git repository"},
+		{"what git marks an error", "error: cannot lock ref 'refs/heads/main'\nhint: try again", "error: cannot lock ref 'refs/heads/main'"},
+		{"no marked line", "ssh: connect to host example.com port 22: Operation timed out", "ssh: connect to host example.com port 22: Operation timed out"},
+		{"nothing written", "", ""},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			err := &gitops.CommandError{Command: "git fetch", Err: errors.New("exit status 128"), Stderr: tt.stderr}
+			got := err.Reason()
+			if got != tt.want {
+				t.Errorf("Reason() = %q, want %q", got, tt.want)
+			}
+		})
+	}
+}
+
+// A git command that fails says what ran, how it ended and what git wrote,
+// and callers reach git's own words through the error.
+func TestGitFailureIsACommandError(t *testing.T) {
+	dir := setupTestRepo(t)
+
+	_, err := gitops.Git(context.Background(), dir, "rev-parse", "--verify", "no-such-ref")
+
+	var gitErr *gitops.CommandError
+	if !errors.As(err, &gitErr) {
+		t.Fatalf("err = %v (%T), want a *CommandError", err, err)
+	}
+	if !strings.HasPrefix(err.Error(), "git rev-parse --verify no-such-ref: exit status 128\n") {
+		t.Errorf("err = %q", err.Error())
+	}
+	if !strings.HasPrefix(gitErr.Reason(), "fatal:") {
+		t.Errorf("Reason() = %q, want git's fatal line", gitErr.Reason())
+	}
+}

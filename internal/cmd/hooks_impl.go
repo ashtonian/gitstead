@@ -127,7 +127,7 @@ func (c *HooksPostCreateCmd) Run(ctx *Context) error {
 		}
 		ran++
 		fmt.Printf("== %s\n", label)
-		vars, err := agentEnv(cfg, st, spec.Name, l.Agent)
+		vars, err := agentEnv(ctx.GoCtx(), cfg, st, spec.Name, l.Agent)
 		if err == nil {
 			err = runner.Run(ctx.GoCtx(), workspace.PostCreateHook(spec.Name, l.Agent, l.Copy, vars))
 		}

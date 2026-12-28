@@ -15,6 +15,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/ashtonian/gitstead/internal/activity"
 	"github.com/ashtonian/gitstead/internal/config"
 	"github.com/ashtonian/gitstead/internal/gitops"
 	"github.com/ashtonian/gitstead/internal/launch"
@@ -67,6 +68,32 @@ func (d *doctorReport) info(msg string) { d.add("info", "--  ", msg) }
 func (d *doctorReport) warn(msg string) { d.warns++; d.add("warn", "WARN", msg) }
 func (d *doctorReport) fail(msg string) { d.fails++; d.add("fail", "FAIL", msg) }
 
+// checkGit reports the git on PATH, and warns of one older than gitstead
+// needs.
+func checkGit(ctx *Context, d *doctorReport) {
+	path, err := exec.LookPath("git")
+	if err != nil {
+		d.fail("git not found in PATH")
+		return
+	}
+	said, err := exec.CommandContext(ctx.GoCtx(), path, "--version").Output()
+	if err != nil {
+		d.ok("git found: " + path)
+		return
+	}
+	text := strings.TrimSpace(string(said))
+	version, err := gitops.ParseVersion(text)
+	if err != nil {
+		d.ok(text)
+		return
+	}
+	if version.Before(gitops.MinVersion) {
+		d.warn(fmt.Sprintf("%s is older than git %s, which gitstead needs to tell which work has landed (merge-tree --stdin): a replica holding landed work is kept until git is upgraded", text, gitops.MinVersion))
+		return
+	}
+	d.ok(text)
+}
+
 func (c *DoctorCmd) Run(ctx *Context) error {
 	d := &doctorReport{}
 	cfg, err := ctx.LoadConfig()
@@ -82,17 +109,7 @@ func (c *DoctorCmd) Run(ctx *Context) error {
 	}
 
 	// --- Tooling ---
-	path, lerr := exec.LookPath("git")
-	if lerr != nil {
-		d.fail("git not found in PATH")
-	} else {
-		ver, verr := exec.Command(path, "--version").Output()
-		if verr == nil {
-			d.ok(strings.TrimSpace(string(ver)))
-		} else {
-			d.ok("git found: " + path)
-		}
-	}
+	checkGit(ctx, d)
 
 	files := cfg.Files()
 	if len(files) > 0 {
@@ -150,7 +167,7 @@ func (c *DoctorCmd) Run(ctx *Context) error {
 	}
 
 	// --- Locks ---
-	release, lerr := st.RunLock("sync")
+	release, lerr := st.RunLock(ctx.GoCtx(), "sync")
 	if lerr != nil {
 		d.info("a sync is running")
 	} else {
@@ -158,7 +175,7 @@ func (c *DoctorCmd) Run(ctx *Context) error {
 	}
 	// A write holds the state lock for milliseconds; held longer, a run is
 	// stuck and every command will wait lock_timeout and fail.
-	lerr = st.Lock(stuckLockAfter)
+	lerr = st.Lock(ctx.GoCtx(), stuckLockAfter)
 	if lerr != nil {
 		d.warn(fmt.Sprintf("state lock: %v -- a gitstead process may be stuck; find it with lsof", lerr))
 	} else {
@@ -167,12 +184,16 @@ func (c *DoctorCmd) Run(ctx *Context) error {
 	}
 
 	if !c.Scheduled {
+		// With no way to read the machine's schedules, gitstead's own
+		// still say whether a sync is due.
+		scheduled := len(st.Schedules) > 0
 		host, newHostErr := newHost(ctx)
 		if newHostErr != nil {
 			d.warn(fmt.Sprintf("schedules: %v", newHostErr))
 		} else {
-			checkSchedules(ctx, st, host, d)
+			scheduled = checkSchedules(ctx, st, host, d)
 		}
+		checkLastSync(cfg, st, scheduled, time.Now(), d)
 	}
 
 	// --- Tracked repos: present on disk, origin still maps to the key ---
@@ -198,6 +219,7 @@ func (c *DoctorCmd) Run(ctx *Context) error {
 	if cloned > 0 && missing == 0 {
 		d.ok(fmt.Sprintf("%d tracked repos present on disk", cloned))
 	}
+	checkFailing(cfg, st, time.Now(), d)
 	checkWorkspaces(ctx, st, d)
 	checkLaunchers(cfg, d)
 	checkManifest(cfg, st, d)
@@ -349,8 +371,9 @@ func orInherited(v string) string {
 // environment -- PATH and agent captured at install, nothing else -- can do
 // what a sync needs, by running doctor there. A schedule another tool
 // installed under gitstead's naming is reported, not checked: what it runs,
-// and in what environment, is that tool's.
-func checkSchedules(ctx *Context, st *state.State, host scheduler.Host, d *doctorReport) {
+// and in what environment, is that tool's. It returns whether any schedule
+// is installed, gitstead's or another tool's.
+func checkSchedules(ctx *Context, st *state.State, host scheduler.Host, d *doctorReport) bool {
 	others, err := unmanagedSchedules(host, st, "")
 	if err != nil {
 		d.warn(fmt.Sprintf("looking for schedules other tools installed: %v", err))
@@ -363,7 +386,8 @@ func checkSchedules(ctx *Context, st *state.State, host scheduler.Host, d *docto
 		if len(others) == 0 {
 			d.info("no background schedule installed (`gitstead install-agent`)")
 		}
-		return
+		scheduled := len(others) > 0
+		return scheduled
 	}
 	for _, name := range slices.Sorted(maps.Keys(st.Schedules)) {
 		s := scheduleOf(st.Schedules[name])
@@ -403,6 +427,62 @@ func checkSchedules(ctx *Context, st *state.State, host scheduler.Host, d *docto
 		default:
 			d.ok(where + ": its environment passes doctor")
 		}
+	}
+	return true
+}
+
+// checkLastSync reports when the last sync ran, and that the background
+// sync has stopped when a schedule is installed and none has run for longer
+// than a schedule leaves between runs (see syncStoppedAfter). Whatever
+// stops a schedule before it reaches gitstead -- a wrapper that fails, a
+// volume not mounted -- leaves no other trace here.
+func checkLastSync(cfg *config.Config, st *state.State, scheduled bool, now time.Time, d *doctorReport) {
+	if st.LastSync.IsZero() {
+		if scheduled {
+			d.warn("a background sync is installed, but no sync has run yet; `gitstead sync` runs one now")
+		}
+		return
+	}
+	last := fmt.Sprintf("last sync %s (%s)", activity.Ago(now.Sub(st.LastSync)), st.LastSync.Local().Format("2006-01-02 15:04"))
+	limit := syncStoppedAfter(cfg, st)
+	if !syncStopped(st, scheduled, limit, now) {
+		d.ok(last)
+		return
+	}
+	logs := scheduleLogs(st)
+	for i, path := range logs {
+		logs[i] = tildify(path)
+	}
+	d.fail(fmt.Sprintf("%s, though a background sync is installed: it has stopped, or fails before it reaches gitstead, so nothing is fetched or backed up. `gitstead sync` shows whether a sync works from here; its schedule's output is in %s",
+		last, strings.Join(logs, ", ")))
+}
+
+// checkFailing names the repos and copies sync, backup or the offsite push
+// keeps failing for: a problem once one has failed for sync.stale_after, a
+// warning until then.
+func checkFailing(cfg *config.Config, st *state.State, now time.Time, d *doctorReport) {
+	failing := failingCopies(st)
+	if len(failing) == 0 {
+		if !st.LastSync.IsZero() {
+			d.ok("no repo or copy is failing to sync or back up")
+		}
+		return
+	}
+	shown := failing
+	if len(shown) > maxFailingShown {
+		shown = shown[:maxFailingShown]
+	}
+	for _, f := range shown {
+		msg := f.describe(now) + "; " + f.remedy()
+		if f.persistent(cfg.Sync.StaleAfter, now) {
+			d.fail(msg)
+		} else {
+			d.warn(msg)
+		}
+	}
+	rest := len(failing) - len(shown)
+	if rest > 0 {
+		d.warn(fmt.Sprintf("%d more repos and copies are failing; `gitstead status --errors` lists the repos", rest))
 	}
 }
 

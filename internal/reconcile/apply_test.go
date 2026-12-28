@@ -91,8 +91,10 @@ func (w *world) plan() *reconcile.Plan {
 func (w *world) apply(p *reconcile.Plan, include func(reconcile.Action) bool) []reconcile.Result {
 	w.t.Helper()
 	env := &reconcile.Env{
-		State:       w.st,
-		Update:      func(change func(*state.State) error) error { return w.st.Update(time.Second, change) },
+		State: w.st,
+		Update: func(ctx context.Context, change func(*state.State) error) error {
+			return w.st.Update(ctx, time.Second, change)
+		},
 		Concurrency: w.cfg.Concurrency,
 		ArchiveDir:  w.cfg.Backup.ArchiveDir,
 		KeepDirs:    []string{w.cfg.BaseDir},
@@ -110,7 +112,7 @@ func (w *world) apply(p *reconcile.Plan, include func(reconcile.Action) bool) []
 // edit changes the state as another command would: under the lock, saved.
 func (w *world) edit(change func(*state.State)) {
 	w.t.Helper()
-	err := w.st.Update(time.Second, func(st *state.State) error {
+	err := w.st.Update(w.t.Context(), time.Second, func(st *state.State) error {
 		change(st)
 		return nil
 	})
@@ -396,7 +398,7 @@ func TestApply_KeepsConcurrentWrites(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	err = other.Update(time.Second, func(st *state.State) error {
+	err = other.Update(w.t.Context(), time.Second, func(st *state.State) error {
 		st.Repos["example.com/someone/else"] = &state.RepoState{Name: "else"}
 		return nil
 	})
@@ -458,8 +460,10 @@ func TestApply_CloneWithAnUnreachableSubmoduleIsRecorded(t *testing.T) {
 	w.cfg.Clone.Submodules = true
 	w.cfg.Repos = []config.ManualRepo{{URL: remote}}
 	env := &reconcile.Env{
-		State:       w.st,
-		Update:      func(change func(*state.State) error) error { return w.st.Update(time.Second, change) },
+		State: w.st,
+		Update: func(ctx context.Context, change func(*state.State) error) error {
+			return w.st.Update(ctx, time.Second, change)
+		},
 		Concurrency: w.cfg.Concurrency,
 	}
 	results := w.plan().Apply(context.Background(), env, reconcile.All)
@@ -510,8 +514,10 @@ func TestApply_FailingPostCloneIsRecorded(t *testing.T) {
 	w.cfg.Hooks.PostClone = []string{"echo nope >&2; exit 4"}
 	w.cfg.Repos = []config.ManualRepo{{URL: remote}}
 	env := &reconcile.Env{
-		State:       w.st,
-		Update:      func(change func(*state.State) error) error { return w.st.Update(time.Second, change) },
+		State: w.st,
+		Update: func(ctx context.Context, change func(*state.State) error) error {
+			return w.st.Update(ctx, time.Second, change)
+		},
 		Concurrency: 1,
 		Hooks:       hook.Runner{LogDir: filepath.Join(root, "hooks")},
 	}

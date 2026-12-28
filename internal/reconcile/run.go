@@ -39,7 +39,7 @@ func (p *Plan) Apply(ctx context.Context, env *Env, include func(Action) bool) [
 			})
 		}
 		_ = g.Wait()
-		err := r.commit.Update(func(st *state.State) error {
+		err := r.commit.Update(ctx, func(st *state.State) error {
 			for _, change := range changes {
 				if change != nil {
 					change(st)
@@ -48,7 +48,8 @@ func (p *Plan) Apply(ctx context.Context, env *Env, include func(Action) bool) [
 			return nil
 		})
 		if err != nil {
-			return []Result{{Err: err}}
+			failed := []Result{{Err: err}}
+			return failed
 		}
 	}
 	for _, a := range p.Actions {
@@ -102,7 +103,8 @@ func (r *runner) start(ctx context.Context, wg *sync.WaitGroup, chain []int) {
 		return
 	}
 	s := &slot{r: r}
-	if err := s.take(ctx); err != nil {
+	err := s.take(ctx)
+	if err != nil {
 		for _, i := range chain {
 			r.results[i] = Result{Action: r.actions[i], Err: err}
 		}
@@ -128,10 +130,12 @@ func (r *runner) start(ctx context.Context, wg *sync.WaitGroup, chain []int) {
 
 // run does a's disk work holding s, records it without, and finishes it.
 func (r *runner) run(ctx context.Context, s *slot, a Action) (string, error) {
-	if err := ctx.Err(); err != nil {
+	err := ctx.Err()
+	if err != nil {
 		return "", err
 	}
-	if err := s.take(ctx); err != nil {
+	err = s.take(ctx)
+	if err != nil {
 		return "", err
 	}
 	out, err := a.Run(ctx, r.env)
@@ -140,18 +144,24 @@ func (r *runner) run(ctx context.Context, s *slot, a Action) (string, error) {
 	}
 	if out.Record != nil {
 		s.give()
-		if rerr := r.commit.Update(out.Record); rerr != nil {
-			return out.Info, errors.Join(err, rerr)
+		rerr := r.commit.Update(ctx, out.Record)
+		if rerr != nil {
+			err = errors.Join(err, rerr)
+			return out.Info, err
 		}
 	}
 	if out.After == nil {
 		return out.Info, err
 	}
-	if terr := s.take(ctx); terr != nil {
-		return out.Info, errors.Join(err, terr)
+	terr := s.take(ctx)
+	if terr != nil {
+		err = errors.Join(err, terr)
+		return out.Info, err
 	}
 	info, aerr := out.After(ctx)
-	return joinInfo(out.Info, info), errors.Join(err, aerr)
+	joined := joinInfo(out.Info, info)
+	err = errors.Join(err, aerr)
+	return joined, err
 }
 
 // slot is one chain's claim on a runner slot.
@@ -164,7 +174,8 @@ func (s *slot) take(ctx context.Context) error {
 	if s.held {
 		return nil
 	}
-	if err := ctx.Err(); err != nil {
+	err := ctx.Err()
+	if err != nil {
 		return err
 	}
 	select {
@@ -172,7 +183,8 @@ func (s *slot) take(ctx context.Context) error {
 		s.held = true
 		return nil
 	case <-ctx.Done():
-		return ctx.Err()
+		err = ctx.Err()
+		return err
 	}
 }
 
@@ -190,5 +202,6 @@ func joinInfo(parts ...string) string {
 			out = append(out, p)
 		}
 	}
-	return strings.Join(out, "; ")
+	joined := strings.Join(out, "; ")
+	return joined
 }

@@ -67,7 +67,8 @@ func (c *FleetOpenCmd) Run(ctx *Context) error {
 	}
 	f := cfg.FindFleet(c.Name)
 	if f == nil {
-		return fmt.Errorf("no fleet %q in config", c.Name)
+		err = fmt.Errorf("no fleet %q in config", c.Name)
+		return err
 	}
 	parts, err := fleetParts(f, c.Group)
 	if err != nil {
@@ -78,7 +79,8 @@ func (c *FleetOpenCmd) Run(ctx *Context) error {
 		for _, part := range parts {
 			names = append(names, part.Workspaces...)
 		}
-		if err := ensureFleet(ctx, cfg, st, names); err != nil {
+		err = ensureFleet(ctx, cfg, st, names)
+		if err != nil {
 			return err
 		}
 	}
@@ -95,9 +97,11 @@ func (c *FleetOpenCmd) Run(ctx *Context) error {
 		openings = append(openings, opening{group: part.Name, plan: plan, launcher: l})
 	}
 	if c.Print {
-		return printOpenings(ctx, openings)
+		err = printOpenings(ctx, openings)
+		return err
 	}
-	return c.open(ctx, cfg, st, f, openings)
+	err = c.open(ctx, cfg, st, f, openings)
+	return err
 }
 
 // plan is the launch plan of part of fleet f: made here, or by gitstead on
@@ -135,7 +139,10 @@ func (c *FleetOpenCmd) open(ctx *Context, cfg *config.Config, st *state.State, f
 	}
 	ordered := slices.Concat(
 		slices.DeleteFunc(slices.Clone(openings), isTmux),
-		slices.DeleteFunc(slices.Clone(openings), func(o opening) bool { return !isTmux(o) }),
+		slices.DeleteFunc(slices.Clone(openings), func(o opening) bool {
+			elsewhere := !isTmux(o)
+			return elsewhere
+		}),
 	)
 	lastTmux := -1
 	for i, o := range ordered {
@@ -167,7 +174,8 @@ func (c *FleetOpenCmd) open(ctx *Context, cfg *config.Config, st *state.State, f
 	if len(f.Groups) == 0 && len(doc.Groups) == 1 {
 		doc.Launcher, doc.Groups = doc.Groups[0].Launcher, nil
 	}
-	return ctx.finish(doc, errors.Join(errs...))
+	err := ctx.finish(doc, errors.Join(errs...))
+	return err
 }
 
 // fleetParts are the parts of f to open or plan: every one, or the group
@@ -177,7 +185,10 @@ func fleetParts(f *config.Fleet, group string) ([]config.FleetGroup, error) {
 	if group == "" {
 		return parts, nil
 	}
-	i := slices.IndexFunc(parts, func(p config.FleetGroup) bool { return p.Name == group })
+	i := slices.IndexFunc(parts, func(p config.FleetGroup) bool {
+		named := p.Name == group
+		return named
+	})
 	if i < 0 {
 		var names []string
 		for _, p := range parts {
@@ -186,11 +197,14 @@ func fleetParts(f *config.Fleet, group string) ([]config.FleetGroup, error) {
 			}
 		}
 		if len(names) == 0 {
-			return nil, fmt.Errorf("fleet %q has no groups", f.Name)
+			err := fmt.Errorf("fleet %q has no groups", f.Name)
+			return nil, err
 		}
-		return nil, fmt.Errorf("fleet %q has no group %q; its groups are %s", f.Name, group, strings.Join(names, ", "))
+		err := fmt.Errorf("fleet %q has no group %q; its groups are %s", f.Name, group, strings.Join(names, ", "))
+		return nil, err
 	}
-	return parts[i : i+1], nil
+	only := parts[i : i+1]
+	return only, nil
 }
 
 // printOpenings prints what each part's launcher would do, or under --json
@@ -198,13 +212,15 @@ func fleetParts(f *config.Fleet, group string) ([]config.FleetGroup, error) {
 func printOpenings(ctx *Context, openings []opening) error {
 	if ctx.JSON {
 		if len(openings) == 1 {
-			return ctx.Emit(openings[0].plan)
+			err := ctx.Emit(openings[0].plan)
+			return err
 		}
 		plans := make([]launch.Plan, len(openings))
 		for i, o := range openings {
 			plans[i] = o.plan
 		}
-		return ctx.Emit(plans)
+		err := ctx.Emit(plans)
+		return err
 	}
 	for i, o := range openings {
 		if len(openings) > 1 {
@@ -213,7 +229,8 @@ func printOpenings(ctx *Context, openings []opening) error {
 			}
 			fmt.Printf("# %s, with %s\n", o.plan.Fleet, o.launcher.Name())
 		}
-		if err := printLaunch(o.launcher, o.plan); err != nil {
+		err := printLaunch(o.launcher, o.plan)
+		if err != nil {
 			return err
 		}
 	}
@@ -223,14 +240,18 @@ func printOpenings(ctx *Context, openings []opening) error {
 // ensureFleet makes what is missing of the fleet's workspaces declared in
 // config, as `ws ensure` does; moves and removals wait for `gitstead apply`.
 func ensureFleet(ctx *Context, cfg *config.Config, st *state.State, names []string) error {
-	scope := workspace.Scope{Only: func(n string) bool { return slices.Contains(names, n) }}
+	scope := workspace.Scope{Only: func(n string) bool {
+		named := slices.Contains(names, n)
+		return named
+	}}
 	plan := workspace.Compute(ctx.GoCtx(), cfg, st, scope)
 	if plan.Empty() {
 		return nil
 	}
 	results := workspace.Apply(ctx.GoCtx(), cfg, reconcileEnv(cfg, st), plan, scope, reconcile.Safe)
 	reportApplied(ctx, plan, results, reconcile.Safe)
-	return changesOutcome(results, plan)
+	err := changesOutcome(results, plan)
+	return err
 }
 
 // fleetPlan plans opening workspaces, after checking every account they
@@ -239,22 +260,25 @@ func ensureFleet(ctx *Context, cfg *config.Config, st *state.State, names []stri
 func fleetPlan(ctx *Context, cfg *config.Config, st *state.State, fleet string, names []string, agent, command string, fresh bool) (launch.Plan, error) {
 	var copies []state.CopyState
 	for _, name := range names {
-		if ws := st.Workspaces[name]; ws != nil {
+		ws := st.Workspaces[name]
+		if ws != nil {
 			for _, r := range ws.Replicas {
 				copies = append(copies, r.Copies...)
 			}
 		}
 	}
-	if err := checkSigning(ctx, cfg, st, copies); err != nil {
+	err := checkSigning(ctx, cfg, st, copies)
+	if err != nil {
 		return launch.Plan{}, err
 	}
 	self, err := selfInvocation(ctx)
 	if err != nil {
 		return launch.Plan{}, err
 	}
-	return launch.Build(cfg, st, launch.Request{
+	plan, err := launch.Build(cfg, st, launch.Request{
 		Fleet: fleet, Workspaces: names, Agent: agent, Command: command, Fresh: fresh, Self: self,
 	})
+	return plan, err
 }
 
 // checkSigning makes a test signature for each account with signing.mode
@@ -274,11 +298,13 @@ func checkSigning(ctx *Context, cfg *config.Config, st *state.State, copies []st
 			continue
 		}
 		tested[a.Name] = true
-		if err := gitops.TestSign(ctx.GoCtx(), reconcile.AccountConfig(a)); err != nil {
+		err := gitops.TestSign(ctx.GoCtx(), reconcile.AccountConfig(a))
+		if err != nil {
 			errs = append(errs, fmt.Errorf("account %q requires signing, but a test signature failed, so agents would stall on their first commit: %w", a.Name, err))
 		}
 	}
-	return errors.Join(errs...)
+	err := errors.Join(errs...)
+	return err
 }
 
 // selfInvocation is how a terminal runs this gitstead, with this run's
@@ -288,7 +314,8 @@ func selfInvocation(ctx *Context) (launch.Invocation, error) {
 	if err != nil {
 		return launch.Invocation{}, err
 	}
-	if resolved, err := filepath.EvalSymlinks(bin); err == nil {
+	resolved, err := filepath.EvalSymlinks(bin)
+	if err == nil {
 		bin = resolved
 	}
 	abs := func(p string) string {
@@ -296,12 +323,14 @@ func selfInvocation(ctx *Context) (launch.Invocation, error) {
 			return ""
 		}
 		p = config.ExpandHome(p)
-		if a, err := filepath.Abs(p); err == nil {
+		a, err := filepath.Abs(p)
+		if err == nil {
 			return a
 		}
 		return p
 	}
-	return launch.Invocation{Bin: bin, Config: abs(ctx.Config), State: abs(ctx.State)}, nil
+	self := launch.Invocation{Bin: bin, Config: abs(ctx.Config), State: abs(ctx.State)}
+	return self, nil
 }
 
 // openedJSON is what opening a fleet, or a part of one, did.
@@ -334,7 +363,8 @@ func projectsInUse(st *state.State, fleet string) map[string]bool {
 func openPlan(ctx *Context, cfg *config.Config, st *state.State, plan launch.Plan, l launch.Launcher, flags launchFlags) (openedJSON, error) {
 	opened := openedJSON{Fleet: plan.Fleet, Launcher: l.Name(), Agents: plan.Agents()}
 	if plan.Agents() == 0 {
-		return opened, errors.New("nothing to open: the workspaces have no agents")
+		err := errors.New("nothing to open: the workspaces have no agents")
+		return opened, err
 	}
 	var muxy *launch.Muxy
 	switch l := l.(type) {
@@ -342,7 +372,8 @@ func openPlan(ctx *Context, cfg *config.Config, st *state.State, plan launch.Pla
 		// Under --json stdout isn't a terminal to attach.
 		l.NoAttach = flags.NoAttach || ctx.JSON
 	case *launch.Muxy:
-		if fs := st.Fleets[plan.Fleet]; fs != nil {
+		fs := st.Fleets[plan.Fleet]
+		if fs != nil {
 			l.Recorded = fs.MuxyProjects
 		}
 		l.InUse = projectsInUse(st, plan.Fleet)
@@ -350,40 +381,46 @@ func openPlan(ctx *Context, cfg *config.Config, st *state.State, plan launch.Pla
 	}
 	// A tmux attach replaces this process, so record before opening.
 	record := func() error {
-		return st.Update(cfg.LockTimeout, func(st *state.State) error {
+		err := st.Update(ctx.GoCtx(), cfg.LockTimeout, func(st *state.State) error {
 			fs := &state.FleetState{Name: plan.Fleet, Launcher: l.Name(), Opened: time.Now()}
-			if muxy != nil {
+			old := st.Fleets[plan.Fleet]
+			switch {
+			case muxy != nil:
 				fs.MuxyProjects = muxy.Projects
-			} else if old := st.Fleets[plan.Fleet]; old != nil {
+			case old != nil:
 				fs.MuxyProjects = old.MuxyProjects
 			}
 			st.Fleets[plan.Fleet] = fs
 			return nil
 		})
+		return err
 	}
 	logEvent(ctx, "fleet_open", plan.Fleet, l.Name())
 	if muxy == nil {
-		if err := record(); err != nil {
+		err := record()
+		if err != nil {
 			return opened, err
 		}
-		err := l.Open(ctx.GoCtx(), plan)
+		err = l.Open(ctx.GoCtx(), plan)
 		return opened, err
 	}
-	if err := l.Open(ctx.GoCtx(), plan); err != nil {
+	err := l.Open(ctx.GoCtx(), plan)
+	if err != nil {
 		if len(muxy.Projects) > 0 {
 			_ = record()
 		}
 		return opened, err
 	}
-	err := record()
+	err = record()
 	return opened, err
 }
 
 // printLaunch prints what the launcher would do.
 func printLaunch(l launch.Launcher, plan launch.Plan) error {
-	if p, ok := l.(interface {
+	p, ok := l.(interface {
 		Print(launch.Plan) (string, error)
-	}); ok {
+	})
+	if ok {
 		out, err := p.Print(plan)
 		if err != nil {
 			return err
@@ -391,7 +428,8 @@ func printLaunch(l launch.Launcher, plan launch.Plan) error {
 		fmt.Print(out)
 		return nil
 	}
-	return printIndentedJSON(plan)
+	err := printIndentedJSON(plan)
+	return err
 }
 
 // FleetPlanCmd prints a fleet's launch plans: one per group. Under --json
@@ -416,14 +454,16 @@ func (c *FleetPlanCmd) Run(ctx *Context) error {
 	}
 	f := cfg.FindFleet(c.Name)
 	if f == nil {
-		return fmt.Errorf("no fleet %q in config", c.Name)
+		err = fmt.Errorf("no fleet %q in config", c.Name)
+		return err
 	}
 	parts, err := fleetParts(f, c.Group)
 	if err != nil {
 		return err
 	}
 	if ctx.JSON && len(parts) > 1 {
-		return fmt.Errorf("fleet %q has %d groups: --json plans one, named with --group", c.Name, len(parts))
+		err = fmt.Errorf("fleet %q has %d groups: --json plans one, named with --group", c.Name, len(parts))
+		return err
 	}
 	tw := tabwriter.NewWriter(os.Stdout, 0, 0, 2, ' ', 0)
 	grouped := len(f.Groups) > 0
@@ -437,7 +477,8 @@ func (c *FleetPlanCmd) Run(ctx *Context) error {
 			return err
 		}
 		if ctx.JSON {
-			return ctx.Emit(plan)
+			err = ctx.Emit(plan)
+			return err
 		}
 		for _, ws := range plan.Workspaces {
 			for _, a := range ws.Agents {
@@ -448,7 +489,8 @@ func (c *FleetPlanCmd) Run(ctx *Context) error {
 			}
 		}
 	}
-	return tw.Flush()
+	err = tw.Flush()
+	return err
 }
 
 // FleetListCmd lists fleets.
@@ -468,7 +510,8 @@ func (c *FleetListCmd) Run(ctx *Context) error {
 		doc = append(doc, listFleet(cfg, st, &cfg.Fleets[i]))
 	}
 	if ctx.JSON {
-		return ctx.Emit(doc)
+		err = ctx.Emit(doc)
+		return err
 	}
 	if len(doc) == 0 {
 		fmt.Println("No fleets. Declare one under fleets: in config.")
@@ -495,7 +538,8 @@ func (c *FleetListCmd) Run(ctx *Context) error {
 		}
 		fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\t%s\n", l.Name, strings.Join(l.Workspaces, ","), launchers, dashIfEmpty(l.Host), running, opened)
 	}
-	return tw.Flush()
+	err = tw.Flush()
+	return err
 }
 
 // fleetListJSON is a fleet as fleet ls lists it.
@@ -569,10 +613,12 @@ func (c *FleetStatusCmd) Run(ctx *Context) error {
 	}
 	f := cfg.FindFleet(c.Name)
 	if f == nil {
-		return fmt.Errorf("no fleet %q in config", c.Name)
+		err = fmt.Errorf("no fleet %q in config", c.Name)
+		return err
 	}
 	if f.Host != "" {
-		return onHost(ctx, f, "fleet", "status", c.Name)
+		err = onHost(ctx, f, "fleet", "status", c.Name)
+		return err
 	}
 	if ctx.JSON {
 		// Each workspace's copies, by workspace.
@@ -588,14 +634,16 @@ func (c *FleetStatusCmd) Run(ctx *Context) error {
 			probeStatuses(ctx.GoCtx(), cfg, st, name, runs)
 			doc[name] = statusViews(spec, workspace.Health(ctx.GoCtx(), spec, spec.Targets()), runs)
 		}
-		return ctx.finish(doc, errors.Join(errs...))
+		err = ctx.finish(doc, errors.Join(errs...))
+		return err
 	}
 	for i, name := range f.AllWorkspaces() {
 		if i > 0 {
 			fmt.Println()
 		}
 		fmt.Printf("== %s\n", name)
-		if err := (&WSStatusCmd{Name: name}).Run(ctx); err != nil {
+		err = (&WSStatusCmd{Name: name}).Run(ctx)
+		if err != nil {
 			fmt.Fprintf(os.Stderr, "  %v\n", err)
 		}
 	}
@@ -616,14 +664,16 @@ func (c *FleetStopCmd) Run(ctx *Context) error {
 	}
 	f := cfg.FindFleet(c.Name)
 	if f == nil {
-		return fmt.Errorf("no fleet %q in config", c.Name)
+		err = fmt.Errorf("no fleet %q in config", c.Name)
+		return err
 	}
 	if f.Host != "" {
 		args := []string{"fleet", "stop", c.Name, "--timeout", c.Timeout.String()}
 		if c.Kill {
 			args = append(args, "--kill")
 		}
-		return onHost(ctx, f, args...)
+		err = onHost(ctx, f, args...)
+		return err
 	}
 	st, err := ctx.LoadState()
 	if err != nil {
@@ -638,7 +688,8 @@ func (c *FleetStopCmd) Run(ctx *Context) error {
 			errs = append(errs, fmt.Errorf("%s: %w", name, err))
 		}
 	}
-	return ctx.finish(doc, errors.Join(errs...))
+	err = ctx.finish(doc, errors.Join(errs...))
+	return err
 }
 
 // onHost runs gitstead with args on the fleet's host, on this terminal; under
@@ -659,7 +710,8 @@ func onHost(ctx *Context, f *config.Fleet, args ...string) error {
 	if !ctx.JSON {
 		cmd := exec.Command("ssh", sshArgs...)
 		cmd.Stdin, cmd.Stdout, cmd.Stderr = os.Stdin, os.Stdout, os.Stderr
-		return cmd.Run()
+		err := cmd.Run()
+		return err
 	}
 	// A terminal would mix the remote's stderr into its JSON.
 	var out bytes.Buffer
@@ -669,5 +721,6 @@ func onHost(ctx *Context, f *config.Fleet, args ...string) error {
 	if out.Len() == 0 {
 		return err // the run concludes with the error as its document
 	}
-	return errors.Join(err, ctx.relay(out.Bytes(), f.Host))
+	err = errors.Join(err, ctx.relay(out.Bytes(), f.Host))
+	return err
 }

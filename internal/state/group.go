@@ -1,13 +1,16 @@
 package state
 
-import "sync"
+import (
+	"context"
+	"sync"
+)
 
 // GroupCommit shares state writes among concurrent callers. Every write
 // rewrites the whole file, so its cost grows with the number of tracked
 // repos; the changes that arrive while one write runs are saved together by
 // the next, instead of one write each.
 type GroupCommit struct {
-	update func(change func(*State) error) error
+	update func(ctx context.Context, change func(*State) error) error
 
 	mu      sync.Mutex
 	writing bool
@@ -25,15 +28,17 @@ type groupChange struct {
 
 // NewGroupCommit returns a GroupCommit that writes through update, such as a
 // State's Update with its lock timeout.
-func NewGroupCommit(update func(change func(*State) error) error) *GroupCommit {
-	return &GroupCommit{update: update}
+func NewGroupCommit(update func(ctx context.Context, change func(*State) error) error) *GroupCommit {
+	commit := &GroupCommit{update: update}
+	return commit
 }
 
 // Update applies change to the latest state and returns once it is saved,
 // sharing the write with the changes other callers make meanwhile. A change
 // that fails gets its own error, and must leave the state as it found it:
-// the other changes in its write are saved.
-func (g *GroupCommit) Update(change func(*State) error) error {
+// the other changes in its write are saved. A write runs under the context of
+// one of the callers sharing it, so they pass the same one.
+func (g *GroupCommit) Update(ctx context.Context, change func(*State) error) error {
 	c := &groupChange{change: change, wake: make(chan struct{})}
 	g.mu.Lock()
 	g.pending = append(g.pending, c)
@@ -47,19 +52,19 @@ func (g *GroupCommit) Update(change func(*State) error) error {
 		g.writing = true
 		g.mu.Unlock()
 	}
-	g.write(c)
+	g.write(ctx, c)
 	return c.err
 }
 
 // write saves every pending change in one update, then hands the next write
 // to the first caller still waiting.
-func (g *GroupCommit) write(self *groupChange) {
+func (g *GroupCommit) write(ctx context.Context, self *groupChange) {
 	g.mu.Lock()
 	batch := g.pending
 	g.pending = nil
 	g.mu.Unlock()
 
-	err := g.update(func(st *State) error {
+	err := g.update(ctx, func(st *State) error {
 		for _, c := range batch {
 			c.err = c.change(st)
 		}

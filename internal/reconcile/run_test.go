@@ -32,7 +32,7 @@ func failing(target string, err error) Action {
 func memEnv(concurrency int) (*Env, *state.State) {
 	st := &state.State{Repos: map[string]*state.RepoState{}}
 	var mu sync.Mutex
-	return &Env{State: st, Concurrency: concurrency, Update: func(change func(*state.State) error) error {
+	return &Env{State: st, Concurrency: concurrency, Update: func(ctx context.Context, change func(*state.State) error) error {
 		mu.Lock()
 		defer mu.Unlock()
 		return change(st)
@@ -71,7 +71,7 @@ func TestApply_ActionsWorkWhileARecordIsSaved(t *testing.T) {
 		st := &state.State{Repos: map[string]*state.RepoState{}}
 		release := make(chan struct{})
 		writes := 0
-		env := &Env{State: st, Concurrency: 1, Update: func(change func(*state.State) error) error {
+		env := &Env{State: st, Concurrency: 1, Update: func(ctx context.Context, change func(*state.State) error) error {
 			writes++
 			if writes == 1 {
 				<-release
@@ -135,9 +135,9 @@ func BenchmarkApply_Records(b *testing.B) {
 		b.Fatal(err)
 	}
 	writes := 0
-	env := &Env{State: st, Concurrency: 8, Update: func(change func(*state.State) error) error {
+	env := &Env{State: st, Concurrency: 8, Update: func(ctx context.Context, change func(*state.State) error) error {
 		writes++
-		return st.Update(time.Minute, change)
+		return st.Update(ctx, time.Minute, change)
 	}}
 	for b.Loop() {
 		for _, r := range (&Plan{Actions: actions}).Apply(context.Background(), env, All) {

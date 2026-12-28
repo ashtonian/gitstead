@@ -9,6 +9,9 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"time"
+
+	"github.com/ashtonian/gitstead/internal/proclist"
 )
 
 // ErrLocked indicates an operation was skipped because a git lock file
@@ -30,23 +33,26 @@ type GitDirs struct {
 // lock and in-progress-operation checks are correct for linked worktrees (where
 // .git is a file pointing at .git/worktrees/<name>). When .git is a real
 // directory -- the common case -- it is both dirs and no git process is spawned;
-// only linked worktrees pay for the rev-parse calls. Falls back to <repo>/.git.
+// only linked worktrees pay for a rev-parse. Falls back to <repo>/.git.
 func ResolveGitDirs(ctx context.Context, repoPath string) GitDirs {
 	dotGit := filepath.Join(repoPath, ".git")
-	if info, err := os.Stat(dotGit); err == nil && info.IsDir() {
-		return GitDirs{GitDir: dotGit, CommonDir: dotGit}
+	dirs := GitDirs{GitDir: dotGit, CommonDir: dotGit}
+	info, err := os.Stat(dotGit)
+	if err == nil && info.IsDir() {
+		return dirs
 	}
 
-	dirs := GitDirs{GitDir: dotGit, CommonDir: dotGit}
-	gitDir, err := Git(ctx, repoPath, "rev-parse", "--absolute-git-dir")
-	if err != nil || gitDir == "" {
+	out, err := Git(ctx, repoPath, "rev-parse", "--absolute-git-dir", "--git-common-dir")
+	if err != nil {
+		return dirs
+	}
+	gitDir, commonDir, _ := strings.Cut(out, "\n")
+	if gitDir == "" {
 		return dirs
 	}
 	dirs.GitDir = filepath.Clean(gitDir)
 	dirs.CommonDir = dirs.GitDir
-
-	commonDir, err := Git(ctx, repoPath, "rev-parse", "--git-common-dir")
-	if err != nil || commonDir == "" {
+	if commonDir == "" {
 		return dirs
 	}
 	if !filepath.IsAbs(commonDir) {
@@ -69,16 +75,94 @@ var (
 func IsLocked(ctx context.Context, repoPath string) (bool, string) {
 	dirs := ResolveGitDirs(ctx, repoPath)
 	for _, lf := range perWorktreeLockFiles {
-		if _, err := os.Stat(filepath.Join(dirs.GitDir, lf)); err == nil {
+		path := filepath.Join(dirs.GitDir, lf)
+		if fileExists(path) {
 			return true, lf
 		}
 	}
 	for _, lf := range sharedLockFiles {
-		if _, err := os.Stat(filepath.Join(dirs.CommonDir, lf)); err == nil {
+		path := filepath.Join(dirs.CommonDir, lf)
+		if fileExists(path) {
 			return true, lf
 		}
 	}
 	return false, ""
+}
+
+// ErrLockAbandoned reports a git lock file that outlived the command that
+// made it. git refuses to work in the repository until someone deletes it.
+var ErrLockAbandoned = errors.New("a git lock was left behind")
+
+// AbandonedLock returns an error wrapping ErrLockAbandoned, naming the file,
+// when a lock file IsLocked finds in the repository at repoPath was last
+// written more than after before now and no git command is working in the
+// repository: in the worktree at repoPath for a lock of its own, in any of
+// the repository's worktrees for one they share. It returns nil otherwise,
+// when after is 0, and when the file's age, the worktrees or the processes
+// can't be read: a lock is only called abandoned on evidence.
+func AbandonedLock(ctx context.Context, repoPath string, after time.Duration, now time.Time) error {
+	if after <= 0 {
+		return nil
+	}
+	lock, shared := lockedFile(ctx, repoPath)
+	if lock == "" {
+		return nil
+	}
+	info, err := os.Stat(lock)
+	if err != nil {
+		return nil
+	}
+	written := info.ModTime()
+	if now.Sub(written) < after {
+		return nil
+	}
+	worktrees := []string{repoPath}
+	if shared {
+		list, listErr := WorktreeList(ctx, repoPath)
+		if listErr != nil {
+			return nil
+		}
+		worktrees = worktrees[:0]
+		for _, w := range list {
+			worktrees = append(worktrees, w.Path)
+		}
+	}
+	for _, worktree := range worktrees {
+		working, listErr := proclist.WorkingIn(ctx, worktree)
+		if listErr != nil {
+			return nil
+		}
+		if slices.ContainsFunc(working, isGitCommand) {
+			return nil
+		}
+	}
+	since := written.Local().Format(time.DateTime)
+	err = fmt.Errorf("%w: %s has been there since %s and no git command is running in the repository; delete it", ErrLockAbandoned, lock, since)
+	return err
+}
+
+// isGitCommand reports whether p is git or one of its helpers, such as
+// git-remote-https.
+func isGitCommand(p proclist.Process) bool {
+	is := p.Command == "git" || strings.HasPrefix(p.Command, "git-")
+	return is
+}
+
+// lockedFile returns the path of the lock file IsLocked finds in the
+// repository at repoPath, and whether the repository's worktrees share it;
+// "" when there is none.
+func lockedFile(ctx context.Context, repoPath string) (path string, shared bool) {
+	locked, name := IsLocked(ctx, repoPath)
+	if !locked {
+		return "", false
+	}
+	dirs := ResolveGitDirs(ctx, repoPath)
+	if slices.Contains(perWorktreeLockFiles, name) {
+		path = filepath.Join(dirs.GitDir, name)
+		return path, false
+	}
+	path = filepath.Join(dirs.CommonDir, name)
+	return path, true
 }
 
 // ErrBusy reports a repository a git command is working in: it holds one of
@@ -98,17 +182,23 @@ func CheckIdle(ctx context.Context, repoPath string, operations bool) error {
 		return err
 	}
 	for _, sub := range subs {
-		repos = append(repos, filepath.Join(repoPath, sub))
+		subPath := filepath.Join(repoPath, sub)
+		repos = append(repos, subPath)
 	}
 	for _, repo := range repos {
-		if lock := heldLock(ctx, repo); lock != "" {
-			return fmt.Errorf("%w: %s exists; if no git command is running there, delete it", ErrBusy, lock)
+		lock := heldLock(ctx, repo)
+		if lock != "" {
+			err = fmt.Errorf("%w: %s exists; if no git command is running there, delete it", ErrBusy, lock)
+			return err
 		}
 		if !operations {
 			continue
 		}
-		if op := operationInProgress(ResolveGitDirs(ctx, repo).GitDir); op != "" {
-			return fmt.Errorf("%w: a %s is in progress in %s; finish or abort it first", ErrBusy, op, repo)
+		dirs := ResolveGitDirs(ctx, repo)
+		op := operationInProgress(dirs.GitDir)
+		if op != "" {
+			err = fmt.Errorf("%w: a %s is in progress in %s; finish or abort it first", ErrBusy, op, repo)
+			return err
 		}
 	}
 	return nil
@@ -117,35 +207,38 @@ func CheckIdle(ctx context.Context, repoPath string, operations bool) error {
 // heldLock returns the path of a lock git holds in the repository at
 // repoPath, or "": the locks IsLocked checks, a lock on any ref, and gc's.
 func heldLock(ctx context.Context, repoPath string) string {
-	dirs := ResolveGitDirs(ctx, repoPath)
-	if locked, name := IsLocked(ctx, repoPath); locked {
-		if slices.Contains(perWorktreeLockFiles, name) {
-			return filepath.Join(dirs.GitDir, name)
-		}
-		return filepath.Join(dirs.CommonDir, name)
+	lock, _ := lockedFile(ctx, repoPath)
+	if lock != "" {
+		return lock
 	}
-	if gcPID := filepath.Join(dirs.CommonDir, "gc.pid"); fileExists(gcPID) {
+	dirs := ResolveGitDirs(ctx, repoPath)
+	gcPID := filepath.Join(dirs.CommonDir, "gc.pid")
+	if fileExists(gcPID) {
 		return gcPID
 	}
 	var found string
-	_ = filepath.WalkDir(filepath.Join(dirs.CommonDir, "refs"), func(path string, d fs.DirEntry, err error) error {
-		if err == nil && !d.IsDir() && strings.HasSuffix(path, ".lock") {
+	firstLock := func(path string, d fs.DirEntry, walkErr error) error {
+		if walkErr == nil && !d.IsDir() && strings.HasSuffix(path, ".lock") {
 			found = path
 			return filepath.SkipAll
 		}
 		return nil
-	})
+	}
+	refs := filepath.Join(dirs.CommonDir, "refs")
+	_ = filepath.WalkDir(refs, firstLock)
 	return found
 }
 
 // operationInProgress names the rebase, merge, cherry-pick or revert under
 // way in a worktree's git dir, or "".
 func operationInProgress(gitDir string) string {
-	for _, op := range []struct{ marker, name string }{
+	operations := []struct{ marker, name string }{
 		{"rebase-merge", "rebase"}, {"rebase-apply", "rebase"},
 		{"MERGE_HEAD", "merge"}, {"CHERRY_PICK_HEAD", "cherry-pick"}, {"REVERT_HEAD", "revert"},
-	} {
-		if fileExists(filepath.Join(gitDir, op.marker)) {
+	}
+	for _, op := range operations {
+		marker := filepath.Join(gitDir, op.marker)
+		if fileExists(marker) {
 			return op.name
 		}
 	}
@@ -155,11 +248,14 @@ func operationInProgress(gitDir string) string {
 // IsBareRepo checks if the repo at repoPath is a bare repository.
 func IsBareRepo(ctx context.Context, repoPath string) bool {
 	out, err := Git(ctx, repoPath, "rev-parse", "--is-bare-repository")
-	return err == nil && out == "true"
+	bare := err == nil && out == "true"
+	return bare
 }
 
 // HasGitDir checks if the path contains a .git directory or file.
 func HasGitDir(path string) bool {
-	_, err := os.Stat(filepath.Join(path, ".git"))
-	return err == nil
+	dotGit := filepath.Join(path, ".git")
+	_, err := os.Stat(dotGit)
+	found := err == nil
+	return found
 }

@@ -1,25 +1,23 @@
 package state
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
 	"slices"
 	"strings"
-	"syscall"
 	"time"
 
 	"gopkg.in/yaml.v3"
 
+	"github.com/ashtonian/gitstead/internal/filelock"
 	"github.com/ashtonian/gitstead/internal/pathutil"
 )
 
 // CurrentVersion is the state schema this build reads and writes.
 const CurrentVersion = 4
-
-// ErrLocked reports that another gitstead run holds the state lock.
-var ErrLocked = errors.New("another gitstead instance is running")
 
 // ErrNewerState reports a state file written by a newer gitstead. It is never
 // read or rewritten, so an older binary can't drop fields it doesn't know.
@@ -46,8 +44,8 @@ type State struct {
 
 	// Internal: path to the state file for Save()
 	path string `yaml:"-"`
-	// Internal: file lock
-	lockFD *os.File `yaml:"-"`
+	// Internal: releases the state lock while Lock holds it
+	release func() `yaml:"-"`
 }
 
 // RepoState is one tracked repo: what gitstead applied to it, which the
@@ -99,6 +97,7 @@ type RepoState struct {
 	BackupStatus   `yaml:",inline"`
 	OffsiteStatus  `yaml:",inline"`
 	MirrorStatus   `yaml:",inline"`
+	FailureStreak  `yaml:",inline"`
 }
 
 // MirrorStatus is the repo's mirror, when it is mirrored.
@@ -220,6 +219,12 @@ func Load(path string) (*State, error) {
 		err = fmt.Errorf("migrating state file %s: %w", path, err)
 		return nil, err
 	}
+	// Replicas are recorded as they were made; every reader wants them by
+	// name, so a file from before that, or one edited by hand, is put right
+	// as it is read.
+	for _, ws := range s.Workspaces {
+		ws.SortReplicas()
+	}
 	return s, nil
 }
 
@@ -249,7 +254,8 @@ func (s *State) migrate(data []byte) error {
 		}
 	}
 	if s.Version < 4 {
-		if err := s.runsFromV3(data); err != nil {
+		err := s.runsFromV3(data)
+		if err != nil {
 			return err
 		}
 	}
@@ -268,7 +274,8 @@ func (s *State) runsFromV3(data []byte) error {
 			} `yaml:"replicas"`
 		} `yaml:"workspaces"`
 	}
-	if err := yaml.Unmarshal(data, &old); err != nil {
+	err := yaml.Unmarshal(data, &old)
+	if err != nil {
 		return err
 	}
 	for name, ows := range old.Workspaces {
@@ -326,42 +333,37 @@ func (s *State) Reload() error {
 	if err != nil {
 		return err
 	}
-	lock := s.lockFD
+	release := s.release
 	*s = *fresh
-	s.lockFD = lock
+	s.release = release
 	return nil
 }
 
-// lockPoll is how often a waiting Lock retries.
-const lockPoll = 100 * time.Millisecond
-
 // Lock takes the exclusive state lock, waiting up to wait for another run to
-// release it (0 means don't wait). It returns ErrLocked if the lock stays
-// held. Hold it only around reading, changing and saving state; Update does
-// all three.
-func (s *State) Lock(wait time.Duration) error {
-	f, err := flock(s.path+".lock", wait)
+// release it, as filelock.Take does. Hold it only around reading, changing and
+// saving state; Update does all three.
+func (s *State) Lock(ctx context.Context, wait time.Duration) error {
+	release, err := filelock.Take(ctx, s.path+".lock", wait)
 	if err != nil {
 		return err
 	}
-	s.lockFD = f
+	s.release = release
 	return nil
 }
 
 // ReleaseLock releases the state lock.
 func (s *State) ReleaseLock() {
-	if s.lockFD != nil {
-		syscall.Flock(int(s.lockFD.Fd()), syscall.LOCK_UN)
-		s.lockFD.Close()
-		s.lockFD = nil
+	if s.release != nil {
+		s.release()
+		s.release = nil
 	}
 }
 
 // Update applies change to the latest state as one atomic step: it takes the
 // lock (waiting up to wait), re-reads the file, calls change and saves. A
 // change that returns an error saves nothing.
-func (s *State) Update(wait time.Duration, change func(*State) error) error {
-	err := s.Lock(wait)
+func (s *State) Update(ctx context.Context, wait time.Duration, change func(*State) error) error {
+	err := s.Lock(ctx, wait)
 	if err != nil {
 		return err
 	}
@@ -381,59 +383,17 @@ func (s *State) Update(wait time.Duration, change func(*State) error) error {
 // RunLock takes the exclusive lock for a long activity, such as a sync, that
 // must not run twice at once. It is separate from the state lock, so other
 // commands keep working while the activity runs, and it never waits: a second
-// run gets ErrLocked. Call the returned func to release it.
-func (s *State) RunLock(name string) (release func(), err error) {
-	release, err = s.WaitRunLock(name, 0)
+// run gets filelock.ErrLocked. Call the returned func to release it.
+func (s *State) RunLock(ctx context.Context, name string) (release func(), err error) {
+	release, err = s.WaitRunLock(ctx, name, 0)
 	return release, err
 }
 
 // WaitRunLock is RunLock for an activity short enough to queue behind:
 // it waits up to wait for the run holding the lock to finish.
-func (s *State) WaitRunLock(name string, wait time.Duration) (release func(), err error) {
-	f, err := flock(s.path+"."+name+".lock", wait)
-	if err != nil {
-		return nil, err
-	}
-	release = func() {
-		syscall.Flock(int(f.Fd()), syscall.LOCK_UN)
-		f.Close()
-	}
-	return release, nil
-}
-
-// flock takes an exclusive lock on path, retrying until wait has passed.
-func flock(path string, wait time.Duration) (*os.File, error) {
-	err := os.MkdirAll(filepath.Dir(path), 0o700)
-	if err != nil {
-		err = fmt.Errorf("creating lock dir: %w", err)
-		return nil, err
-	}
-	f, err := os.OpenFile(path, os.O_CREATE|os.O_RDWR, 0o600)
-	if err != nil {
-		err = fmt.Errorf("opening lock file: %w", err)
-		return nil, err
-	}
-	deadline := time.Now().Add(wait)
-	for {
-		err := syscall.Flock(int(f.Fd()), syscall.LOCK_EX|syscall.LOCK_NB)
-		switch {
-		case err == nil:
-			return f, nil
-		case !errors.Is(err, syscall.EWOULDBLOCK):
-			f.Close()
-			err = fmt.Errorf("locking %s: %w", path, err)
-			return nil, err
-		case time.Now().After(deadline):
-			f.Close()
-			if wait <= 0 {
-				err = fmt.Errorf("%w (%s is held)", ErrLocked, path)
-				return nil, err
-			}
-			err = fmt.Errorf("%w (%s still held after %s)", ErrLocked, path, wait)
-			return nil, err
-		}
-		time.Sleep(lockPoll)
-	}
+func (s *State) WaitRunLock(ctx context.Context, name string, wait time.Duration) (release func(), err error) {
+	release, err = filelock.Take(ctx, s.path+"."+name+".lock", wait)
+	return release, err
 }
 
 // HasTag checks if a repo has a specific tag.

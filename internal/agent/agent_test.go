@@ -20,7 +20,8 @@ import (
 
 func TestProfiles_DetectedWhenNoneDeclared(t *testing.T) {
 	bin := t.TempDir()
-	if err := os.WriteFile(filepath.Join(bin, "codex"), []byte("#!/bin/sh\n"), 0o755); err != nil {
+	err := os.WriteFile(filepath.Join(bin, "codex"), []byte("#!/bin/sh\n"), 0o755)
+	if err != nil {
 		t.Fatal(err)
 	}
 	t.Setenv("PATH", bin)
@@ -30,14 +31,17 @@ func TestProfiles_DetectedWhenNoneDeclared(t *testing.T) {
 		t.Errorf("detected = %+v; want codex, the one on PATH", got)
 	}
 	declared := &config.Config{Agents: []config.AgentProfile{{Name: "mine", Command: "claude-wrapper"}}}
-	if p, err := Profile(declared, ""); err != nil || p.Name != "mine" {
+	p, err := Profile(declared, "")
+	if err != nil || p.Name != "mine" {
 		t.Errorf("default profile = %+v, %v; declared profiles replace detected ones", p, err)
 	}
-	if _, err := Profile(declared, "codex"); err == nil {
+	_, err = Profile(declared, "codex")
+	if err == nil {
 		t.Error("an undeclared profile resolved")
 	}
 	t.Setenv("PATH", t.TempDir())
-	if _, err := Profile(&config.Config{}, ""); !errors.Is(err, ErrNoProfile) {
+	_, err = Profile(&config.Config{}, "")
+	if !errors.Is(err, ErrNoProfile) {
 		t.Errorf("err = %v, want ErrNoProfile", err)
 	}
 }
@@ -52,32 +56,38 @@ func TestCommandFor(t *testing.T) {
 		{true, false, "claude --continue"},
 		{true, true, "claude"},
 	} {
-		if got := CommandFor(p, tt.ranBefore, tt.fresh); got != tt.want {
+		got := CommandFor(p, tt.ranBefore, tt.fresh)
+		if got != tt.want {
 			t.Errorf("CommandFor(ran %v, fresh %v) = %q", tt.ranBefore, tt.fresh, got)
 		}
 	}
-	if got := CommandFor(config.AgentProfile{Command: "x"}, true, false); got != "x" {
+	got := CommandFor(config.AgentProfile{Command: "x"}, true, false)
+	if got != "x" {
 		t.Errorf("without a resume command = %q", got)
 	}
 }
 
 func TestLease(t *testing.T) {
 	path := LeasePath(t.TempDir(), "app", "agent-1")
-	if _, held := Read(path); held {
+	_, held := Read(path)
+	if held {
 		t.Fatal("a lease no one took is held")
 	}
 	l, err := Acquire(path, Holder{PID: 42, Profile: "claude", Started: time.Now()})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if h, held := Read(path); !held || h.PID != 42 || h.Profile != "claude" {
+	h, held := Read(path)
+	if !held || h.PID != 42 || h.Profile != "claude" {
 		t.Errorf("Read = %+v, %v", h, held)
 	}
-	if _, err := Acquire(path, Holder{PID: 43}); !errors.Is(err, ErrRunning) {
+	_, err = Acquire(path, Holder{PID: 43})
+	if !errors.Is(err, ErrRunning) {
 		t.Errorf("a second Acquire = %v, want ErrRunning", err)
 	}
 	l.Release()
-	if _, held := Read(path); held {
+	_, held = Read(path)
+	if held {
 		t.Error("a released lease is held")
 	}
 	l2, err := Acquire(path, Holder{PID: 44})
@@ -86,7 +96,8 @@ func TestLease(t *testing.T) {
 	}
 	l2.Release()
 	Forget(path)
-	if _, err := os.Stat(path); !os.IsNotExist(err) {
+	_, err = os.Stat(path)
+	if !os.IsNotExist(err) {
 		t.Error("Forget left the lease file")
 	}
 }
@@ -107,7 +118,7 @@ func TestHelperRun(t *testing.T) {
 		signal.Ignore(syscall.SIGTERM)
 		time.Sleep(time.Minute)
 	}
-	_, _ = Run(RunOptions{Dir: os.TempDir(), Command: "exec sleep 60", Shell: "/bin/sh"})
+	_, _ = Run(RunOptions{Dir: os.TempDir(), Command: "exec sleep 60", Shell: "/bin/sh", Lease: l})
 	os.Exit(0)
 }
 
@@ -118,13 +129,15 @@ func startHelper(t *testing.T, path string, stubborn bool) *exec.Cmd {
 	if stubborn {
 		cmd.Env = append(cmd.Env, "GITSTEAD_TEST_STUBBORN=1")
 	}
-	if err := cmd.Start(); err != nil {
+	err := cmd.Start()
+	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = cmd.Process.Kill(); _ = cmd.Wait() })
 	deadline := time.Now().Add(10 * time.Second)
 	for {
-		if _, held := Read(path); held {
+		_, held := Read(path)
+		if held {
 			return cmd
 		}
 		if time.Now().After(deadline) {
@@ -137,11 +150,12 @@ func startHelper(t *testing.T, path string, stubborn bool) *exec.Cmd {
 func TestStop(t *testing.T) {
 	path := LeasePath(t.TempDir(), "app", "agent-1")
 	startHelper(t, path, false)
-	ended, err := Stop(path, 10*time.Second, false)
+	ended, err := Stop(context.Background(), path, 10*time.Second, false)
 	if err != nil || !ended {
 		t.Fatalf("Stop = %v, %v", ended, err)
 	}
-	if ended, err := Stop(path, time.Second, false); !ended || err != nil {
+	ended, err = Stop(context.Background(), path, time.Second, false)
+	if !ended || err != nil {
 		t.Errorf("stopping what isn't running = %v, %v", ended, err)
 	}
 }
@@ -149,10 +163,12 @@ func TestStop(t *testing.T) {
 func TestStop_KillsWhatWontEnd(t *testing.T) {
 	path := LeasePath(t.TempDir(), "app", "agent-1")
 	startHelper(t, path, true)
-	if ended, err := Stop(path, 300*time.Millisecond, false); ended || err != nil {
+	ended, err := Stop(context.Background(), path, 300*time.Millisecond, false)
+	if ended || err != nil {
 		t.Fatalf("without --kill, Stop = %v, %v; want it still running", ended, err)
 	}
-	if ended, err := Stop(path, 300*time.Millisecond, true); !ended || err != nil {
+	ended, err = Stop(context.Background(), path, 300*time.Millisecond, true)
+	if !ended || err != nil {
 		t.Fatalf("with --kill, Stop = %v, %v", ended, err)
 	}
 }
@@ -161,22 +177,27 @@ func TestStop_KillsWhatWontEnd(t *testing.T) {
 // with what it started when its context does.
 func TestProbe(t *testing.T) {
 	dir := t.TempDir()
-	if got := Probe(context.Background(), dir, `echo "fixing the parser"; echo second`, []string{"X=1"}); got != "fixing the parser" {
+	got := Probe(context.Background(), dir, `echo "fixing the parser"; echo second`, []string{"X=1"})
+	if got != "fixing the parser" {
 		t.Errorf("Probe = %q", got)
 	}
-	if got := Probe(context.Background(), dir, `echo "$X in $PWD"`, []string{"X=env"}); !strings.HasPrefix(got, "env in ") {
+	got = Probe(context.Background(), dir, `echo "$X in $PWD"`, []string{"X=env"})
+	if !strings.HasPrefix(got, "env in ") {
 		t.Errorf("Probe with env = %q", got)
 	}
-	if got := Probe(context.Background(), dir, "exit 3", nil); !strings.Contains(got, "status probe failed") {
+	got = Probe(context.Background(), dir, "exit 3", nil)
+	if !strings.Contains(got, "status probe failed") {
 		t.Errorf("a failing probe = %q", got)
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 200*time.Millisecond)
 	defer cancel()
 	start := time.Now()
-	if got := Probe(ctx, dir, "sleep 30 & wait", nil); !strings.Contains(got, "status probe failed") {
+	got = Probe(ctx, dir, "sleep 30 & wait", nil)
+	if !strings.Contains(got, "status probe failed") {
 		t.Errorf("a probe past its deadline = %q", got)
 	}
-	if elapsed := time.Since(start); elapsed > 10*time.Second {
+	elapsed := time.Since(start)
+	if elapsed > 10*time.Second {
 		t.Errorf("the probe outlived its deadline by %s", elapsed)
 	}
 }
@@ -194,49 +215,61 @@ func TestClaim(t *testing.T) {
 		t.Fatal(err)
 	}
 	ref := RunRef{Agent: "agent-1", PID: 42, Started: started}
-	if err := Claim(claimPath, Holder{Started: time.Now(), Parent: &ref, Label: "review"}); err != nil {
+	err = Claim(claimPath, Holder{Started: time.Now(), Parent: &ref, Label: "review"})
+	if err != nil {
 		t.Fatal(err)
 	}
 	h, held := Read(claimPath)
 	if !held || !h.Claim() || h.Parent.Agent != "agent-1" || h.Label != "review" {
 		t.Fatalf("Read = %+v, %v; want agent-1's claim", h, held)
 	}
-	if _, err := Acquire(claimPath, Holder{PID: 43}); !errors.Is(err, ErrClaimed) {
+	_, err = Acquire(claimPath, Holder{PID: 43})
+	if !errors.Is(err, ErrClaimed) {
 		t.Errorf("a run on a claimed replica = %v, want ErrClaimed", err)
 	}
 	other := RunRef{Agent: "agent-3", PID: 44, Started: time.Now()}
-	if err := Claim(claimPath, Holder{Parent: &other}); !errors.Is(err, ErrClaimed) {
+	err = Claim(claimPath, Holder{Parent: &other})
+	if !errors.Is(err, ErrClaimed) {
 		t.Errorf("a second claim = %v, want ErrClaimed", err)
 	}
-	if ended, err := Stop(claimPath, time.Second, true); ended || !errors.Is(err, ErrClaimed) {
+	ended, err := Stop(context.Background(), claimPath, time.Second, true)
+	if ended || !errors.Is(err, ErrClaimed) {
 		t.Errorf("Stop on a claim = %v, %v; it must refuse rather than signal the parent", ended, err)
 	}
-	if err := Unclaim(claimPath, &other); !errors.Is(err, ErrNotClaimed) {
+	err = Unclaim(claimPath, &other)
+	if !errors.Is(err, ErrNotClaimed) {
 		t.Errorf("another run released the claim: %v", err)
 	}
 	earlier := RunRef{Agent: "agent-1", PID: 42, Started: started.Add(-time.Hour)}
-	if err := Unclaim(claimPath, &earlier); !errors.Is(err, ErrNotClaimed) {
+	err = Unclaim(claimPath, &earlier)
+	if !errors.Is(err, ErrNotClaimed) {
 		t.Errorf("an earlier run of agent-1 released the claim: %v", err)
 	}
-	if err := Unclaim(claimPath, &RunRef{Agent: "agent-1", PID: 42}); err != nil {
+	err = Unclaim(claimPath, &RunRef{Agent: "agent-1", PID: 42})
+	if err != nil {
 		t.Fatalf("Unclaim by the run, known by its pid: %v", err)
 	}
-	if _, held := Read(claimPath); held {
+	_, held = Read(claimPath)
+	if held {
 		t.Error("a released claim is held")
 	}
-	if err := Unclaim(claimPath, nil); !errors.Is(err, ErrNotClaimed) {
+	err = Unclaim(claimPath, nil)
+	if !errors.Is(err, ErrNotClaimed) {
 		t.Errorf("releasing again = %v, want ErrNotClaimed", err)
 	}
-	if err := Unclaim(parentPath, nil); !errors.Is(err, ErrRunning) {
+	err = Unclaim(parentPath, nil)
+	if !errors.Is(err, ErrRunning) {
 		t.Errorf("releasing a run's lease = %v, want ErrRunning", err)
 	}
 
 	// The claim ends with the run that took it.
-	if err := Claim(claimPath, Holder{Parent: &ref}); err != nil {
+	err = Claim(claimPath, Holder{Parent: &ref})
+	if err != nil {
 		t.Fatal(err)
 	}
 	parent.Release()
-	if _, held := Read(claimPath); held {
+	_, held = Read(claimPath)
+	if held {
 		t.Error("a claim outlived its run")
 	}
 	// A later run of the same agent is another run: the old claim stays ended.
@@ -245,7 +278,8 @@ func TestClaim(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer again.Release()
-	if _, held := Read(claimPath); held {
+	_, held = Read(claimPath)
+	if held {
 		t.Error("a new run of agent-1 revived its last run's claim")
 	}
 	l, err := Acquire(claimPath, Holder{PID: 45})
@@ -253,14 +287,17 @@ func TestClaim(t *testing.T) {
 		t.Fatalf("a run on a replica whose claim ended: %v", err)
 	}
 	l.Release()
-	if err := Claim(claimPath, Holder{Started: time.Now()}); err == nil {
+	err = Claim(claimPath, Holder{Started: time.Now()})
+	if err == nil {
 		t.Error("a claim with no run behind it was taken")
 	}
 	// A claim for a run that has ended is over before it is written.
-	if err := Claim(claimPath, Holder{Parent: &ref}); !errors.Is(err, ErrRunEnded) {
+	err = Claim(claimPath, Holder{Parent: &ref})
+	if !errors.Is(err, ErrRunEnded) {
 		t.Errorf("a claim for an ended run = %v, want ErrRunEnded", err)
 	}
-	if _, held := Read(claimPath); held {
+	_, held = Read(claimPath)
+	if held {
 		t.Error("a claim for an ended run is held")
 	}
 }
@@ -277,21 +314,25 @@ func TestForget(t *testing.T) {
 	}
 	defer parent.Release()
 	ref := RunRef{Agent: "agent-1", PID: 42, Started: started}
-	if err := Claim(claimPath, Holder{Parent: &ref}); err != nil {
+	err = Claim(claimPath, Holder{Parent: &ref})
+	if err != nil {
 		t.Fatal(err)
 	}
 	Forget(parentPath)
 	Forget(claimPath)
 	for _, path := range []string{parentPath, claimPath} {
-		if _, err := os.Stat(path); err != nil {
+		_, err := os.Stat(path)
+		if err != nil {
 			t.Errorf("Forget removed %s, which is held: %v", path, err)
 		}
 	}
-	if err := Unclaim(claimPath, &ref); err != nil {
+	err = Unclaim(claimPath, &ref)
+	if err != nil {
 		t.Fatal(err)
 	}
 	Forget(claimPath)
-	if _, err := os.Stat(claimPath); !errors.Is(err, fs.ErrNotExist) {
+	_, err = os.Stat(claimPath)
+	if !errors.Is(err, fs.ErrNotExist) {
 		t.Errorf("Forget left a free lease: %v", err)
 	}
 
@@ -311,7 +352,8 @@ func TestForget(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer l.Release()
-	if h, held := Read(parentPath); !held || h.PID != 46 {
+	h, held := Read(parentPath)
+	if !held || h.PID != 46 {
 		t.Errorf("Read = %+v, %v; want the run that acquired the new file", h, held)
 	}
 }
@@ -334,7 +376,8 @@ func TestAcquireShared(t *testing.T) {
 	if err != nil {
 		t.Fatalf("a command beside the profiles: %v", err)
 	}
-	if _, err := AcquireShared(path, Holder{PID: 44, Profile: "claude", Started: now}); !errors.Is(err, ErrRunning) || !strings.Contains(err.Error(), "pid 41") {
+	_, err = AcquireShared(path, Holder{PID: 44, Profile: "claude", Started: now})
+	if !errors.Is(err, ErrRunning) || !strings.Contains(err.Error(), "pid 41") {
 		t.Errorf("the same profile twice = %v, want ErrRunning naming pid 41", err)
 	}
 	_, err = Acquire(path, Holder{PID: 45, Started: now})
@@ -342,10 +385,12 @@ func TestAcquireShared(t *testing.T) {
 		t.Errorf("the whole replica while profiles share it = %v, want ErrRunning naming both", err)
 	}
 	parent := RunRef{Agent: "agent-2", PID: 46, Started: now}
-	if err := Claim(path, Holder{Parent: &parent}); !errors.Is(err, ErrRunning) {
+	err = Claim(path, Holder{Parent: &parent})
+	if !errors.Is(err, ErrRunning) {
 		t.Errorf("a claim on a shared replica = %v, want ErrRunning", err)
 	}
-	if _, held := Read(path); held {
+	_, heldWhole := Read(path)
+	if heldWhole {
 		t.Error("the replica's own lease reads as held while only profiles share it")
 	}
 	held := Holders(path)
@@ -353,37 +398,44 @@ func TestAcquireShared(t *testing.T) {
 	for _, h := range held {
 		got = append(got, fmt.Sprintf("%s/%s/%d", h.Profile, h.ProfileLease, h.PID))
 	}
-	if want := []string{"/_command/43", "claude/claude/41", "codex/codex/42"}; !slices.Equal(got, want) {
+	want := []string{"/_command/43", "claude/claude/41", "codex/codex/42"}
+	if !slices.Equal(got, want) {
 		t.Errorf("Holders = %v, want %v", got, want)
 	}
-	if lease := LeaseOf(path, held[1]); lease != ProfileLeasePath(path, "claude") {
+	lease := LeaseOf(path, held[1])
+	if lease != ProfileLeasePath(path, "claude") {
 		t.Errorf("LeaseOf claude's run = %s", lease)
 	}
 
 	// A claim taken by a run sharing a replica ends with that run.
 	other := LeasePath(dir, "app", "agent-2")
 	ref := held[1].Ref("agent-1")
-	if err := Claim(other, Holder{Parent: &ref, Label: "review"}); err != nil {
+	err = Claim(other, Holder{Parent: &ref, Label: "review"})
+	if err != nil {
 		t.Fatalf("a claim for claude's run: %v", err)
 	}
-	if h, ok := Read(other); !ok || h.Parent.ProfileLease != "claude" {
+	h, ok := Read(other)
+	if !ok || h.Parent.ProfileLease != "claude" {
 		t.Errorf("Read the claim = %+v, %v", h, ok)
 	}
 	claude.Release()
-	if _, ok := Read(other); ok {
+	_, ok = Read(other)
+	if ok {
 		t.Error("a claim outlived the shared run that took it")
 	}
 
 	codex.Release()
 	command.Release()
-	if held := Holders(path); len(held) != 0 {
+	held = Holders(path)
+	if len(held) != 0 {
 		t.Errorf("Holders after every run ended = %v", held)
 	}
 	whole, err := Acquire(path, Holder{PID: 47, Profile: "claude", Started: now})
 	if err != nil {
 		t.Fatalf("the whole replica once its profiles ended: %v", err)
 	}
-	if _, err := AcquireShared(path, Holder{PID: 48, Profile: "codex", Started: now}); !errors.Is(err, ErrRunning) || !strings.Contains(err.Error(), "pid 47") {
+	_, err = AcquireShared(path, Holder{PID: 48, Profile: "codex", Started: now})
+	if !errors.Is(err, ErrRunning) || !strings.Contains(err.Error(), "pid 47") {
 		t.Errorf("a profile beside a run holding the replica whole = %v, want ErrRunning naming pid 47", err)
 	}
 	whole.Release()
@@ -396,19 +448,23 @@ func TestAcquireShared(t *testing.T) {
 	}
 	defer run.Release()
 	claimer := RunRef{Agent: "agent-3", PID: 49, Started: now}
-	if err := Claim(path, Holder{Parent: &claimer}); err != nil {
+	err = Claim(path, Holder{Parent: &claimer})
+	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := AcquireShared(path, Holder{PID: 50, Profile: "codex", Started: now}); !errors.Is(err, ErrClaimed) {
+	_, err = AcquireShared(path, Holder{PID: 50, Profile: "codex", Started: now})
+	if !errors.Is(err, ErrClaimed) {
 		t.Errorf("a profile on a claimed replica = %v, want ErrClaimed", err)
 	}
-	if err := Unclaim(path, &claimer); err != nil {
+	err = Unclaim(path, &claimer)
+	if err != nil {
 		t.Fatal(err)
 	}
 
 	Forget(path)
 	for _, p := range []string{path, ProfileLeasePath(path, "claude"), profilesDir(path)} {
-		if _, err := os.Stat(p); !errors.Is(err, fs.ErrNotExist) {
+		_, err := os.Stat(p)
+		if !errors.Is(err, fs.ErrNotExist) {
 			t.Errorf("Forget left %s: %v", p, err)
 		}
 	}

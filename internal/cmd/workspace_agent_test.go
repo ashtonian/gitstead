@@ -71,14 +71,14 @@ func TestNoteWaiting(t *testing.T) {
 	cfg := &config.Config{LockTimeout: time.Second}
 	run := func() *state.RunState { return st.Workspaces["app"].Replica("agent-1").LastRun() }
 
-	if err := noteWaiting(cfg, st, "app", "agent-1", 0, "its pane has been quiet for 30s", true); err != nil {
+	if err := noteWaiting(t.Context(), cfg, st, "app", "agent-1", 0, "its pane has been quiet for 30s", true); err != nil {
 		t.Fatal(err)
 	}
 	first := run().Waiting
 	if first.IsZero() {
 		t.Fatal("a watched pane's wait wasn't recorded")
 	}
-	_ = noteWaiting(cfg, st, "app", "agent-1", 0, "quiet again", true)
+	_ = noteWaiting(t.Context(), cfg, st, "app", "agent-1", 0, "quiet again", true)
 	if run().WaitingFor != "its pane has been quiet for 30s" {
 		t.Errorf("a second watched report replaced the first: %q", run().WaitingFor)
 	}
@@ -86,16 +86,16 @@ func TestNoteWaiting(t *testing.T) {
 	if err := st.Save(); err != nil {
 		t.Fatal(err)
 	}
-	_ = noteWaiting(cfg, st, "app", "agent-1", 0, "Claude needs your permission to use Bash", false)
+	_ = noteWaiting(t.Context(), cfg, st, "app", "agent-1", 0, "Claude needs your permission to use Bash", false)
 	if run().WaitingFor != "Claude needs your permission to use Bash" {
 		t.Errorf("the agent's own report should replace the pane's: %q", run().WaitingFor)
 	}
-	if err := clearWaiting(cfg, st, "app", "agent-1", 0); err != nil || !run().Waiting.IsZero() {
+	if err := clearWaiting(t.Context(), cfg, st, "app", "agent-1", 0); err != nil || !run().Waiting.IsZero() {
 		t.Errorf("clear: %v, waiting %v", err, run().Waiting)
 	}
 	run().Ended = time.Now()
 	_ = st.Save()
-	_ = noteWaiting(cfg, st, "app", "agent-1", 0, "late", false)
+	_ = noteWaiting(t.Context(), cfg, st, "app", "agent-1", 0, "late", false)
 	if !run().Waiting.IsZero() {
 		t.Error("a run that ended can't be waiting")
 	}
@@ -126,7 +126,7 @@ func TestNoteWaitingByPID(t *testing.T) {
 	t.Cleanup(lease.Release)
 	cfg := &config.Config{LockTimeout: time.Second}
 
-	if err := noteWaiting(cfg, st, "app", "agent-1", 77, "Claude needs your permission to use Bash", false); err != nil {
+	if err := noteWaiting(t.Context(), cfg, st, "app", "agent-1", 77, "Claude needs your permission to use Bash", false); err != nil {
 		t.Fatal(err)
 	}
 	r := st.Workspaces["app"].Replica("agent-1")
@@ -136,7 +136,7 @@ func TestNoteWaitingByPID(t *testing.T) {
 	if codex := r.RunOf("codex"); !codex.Waiting.IsZero() {
 		t.Error("the ended codex run was marked waiting")
 	}
-	if err := noteWaiting(cfg, st, "app", "agent-1", 78, "no such run", false); err != nil {
+	if err := noteWaiting(t.Context(), cfg, st, "app", "agent-1", 78, "no such run", false); err != nil {
 		t.Fatal(err)
 	}
 	if r := st.Workspaces["app"].Replica("agent-1"); r.RunOf("claude").WaitingFor != "Claude needs your permission to use Bash" {

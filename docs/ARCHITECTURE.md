@@ -70,7 +70,7 @@ constraints:
     fetch, backup, post_create) YAML, accounts, locks, group
     archive, offsite)           overrides)    commit)
      |
-   pathutil, procutil, shellutil, repourl, pathtemplate, ctxutil   (leaf helpers)
+   pathutil, procutil, shellutil, repourl, pathtemplate, ctxutil, filelock   (leaf helpers)
 ```
 
 The **inventory** subsystem -- `config`, `discovery`, `reconcile`, `gitops`,
@@ -232,9 +232,13 @@ Every path that deletes a working copy -- `remove --delete`, stale cleanup,
 ```
 take the repo lock, exclusive  --> wait up to lock_timeout, else keep it (exit 75)
 re-read state                  --> a copy made from it meanwhile, or it moved? keep it
+check the folder               --> is, or holds, a configured folder, or holds another
+                                   repo or copy on record? keep it
 check git is idle              --> index.lock, a ref lock, gc, rebase/merge under way? keep it
-inspect unique work            --> uncommitted, untracked, stash, refs no remote has,
-                                   submodules', LFS objects
+check nothing works in it      --> a process with its working directory there? keep it
+inspect unique work            --> uncommitted, untracked, stash, unpushed refs,
+                                   submodules', LFS objects; never ignored files,
+                                   which are deleted unarchived
   nothing unique               --> delete
   something unique             --> bundle it, then verify the bundle; write its .json
                                    description; sync it all to disk; then delete
@@ -242,10 +246,19 @@ record the archive             --> catalog in state; `archives ls` also finds an
                                    that a run interrupted before recording
 ```
 
+The folder check is `pathutil.Guard`, made from the configured folders
+(`base_dir`, the workspace roots, the archive, backup, mirror, cache and state
+folders) and every folder state records, as state is when the deletion
+starts. It runs before anything is archived, and again as the folder is
+deleted. Deletions without one -- a staging folder, an archive's own files --
+keep the rules that need no configuration: never `/`, the home folder, or a
+path of fewer than three components.
+
 A **complete** bundle holds the repo's whole history and restores from
-itself alone. A workspace copy's bundle is **thin**: only what the repo it
-was made from lacks, checked against that repo, falling back to complete
-when the repo lacks something. A repo that thin bundles lean on -- on record
+itself alone. A workspace copy's bundle is **thin**: only what the default
+branch of the repo it was made from lacks, checked against that repo, falling
+back to complete when the repo records no default branch or shares none of it.
+A repo that thin bundles lean on -- on record
 or found on disk -- is bundled whole when it is deleted, so they stay
 restorable. `remove --archive` and `cleanup.policy: archive` move the whole
 clone into the archive instead.
@@ -274,7 +287,12 @@ deleted or moved meanwhile
 ```
 
 An agent's **lease** (`runs/<workspace>/<agent>.lease`, an flock) is held
-while it runs; nothing removes its copies while it is held. Where profiles
+while it runs; nothing removes its copies while it is held. `ws run` takes
+it and the agent inherits it, so it outlives a `ws run` that is killed for
+as long as the agent, or anything the agent started, does; a run that ends
+in order unlocks it outright. Separately from the lease, no folder is
+deleted while a process has its working directory there
+(`gitops.CheckUnoccupied`). Where profiles
 share replicas (`runs_per_replica: one_per_profile`), each profile's run holds
 its own lease (`runs/<workspace>/<agent>/<profile>.lease`) and a *shared*
 flock on the replica's, so runs of different profiles go side by side, the
@@ -290,10 +308,23 @@ one never chains. A lease file is unlinked only under its lock, and a locker
 checks it locked the file still at the path, so no lease is ever held on a
 file no one else can see. A run started without an agent, or a claim, takes the
 first free replica that is vacant -- no unique work, and no commit only its
-agent branch has, which starting it afresh would orphan -- else the next name
+agent branch has, which starting it afresh would orphan, other than commits
+whose work its base already has (`gitops.Landed`), which are archived before
+they are dropped -- else the next name
 up to `max_agents` (`workspace.Pick`); it takes each lease before checking the
 replica again, so concurrent claims never share one, and a new replica's
-copies are made by the ordinary plan, scoped to that agent (`Scope.Grow`). **Retiring** an
+copies are made by the ordinary plan, scoped to that agent (`Scope.Grow`).
+A pass looks at each replica once, all their copies at once, `concurrency`
+at a time (`look.go`), and its refusal carries what it found, so the refetch
+of replicas only commits hold, the pass after it and the refusal's message
+ask git nothing again.
+With neither, a claim **reclaims** the replica holding work that has been
+idle longest past `reclaim_after` (`Spec.InspectHeld` dates it from state and
+its copies' reflogs, commits and changed files; `workspace.Reclaimable`
+chooses): it retires it under the claim's lease and makes it again, started
+afresh (`workspace_reclaim_impl.go`). On a terminal, `ws run` refused so asks
+whether to reclaim a held replica now or raise `max_agents` where config sets
+it (`workspace_full_impl.go`, `config.RaiseMaxAgents`). **Retiring** an
 agent marks it retiring, archives each copy's unique work, removes the copies
 and records tombstones; an interrupted retire is left for `ws retire` to
 finish. `fleet` opens several workspaces' agents side by side through a
@@ -332,12 +363,17 @@ its holder dies.
 | Sync run | `state.yaml.sync.lock` | a whole `sync` | one sync at a time; another just skips |
 | Muxy projects | `state.yaml.muxy-projects.lock` | while a command's Muxy projects are synced; up to `lock_timeout` to get it | one sync of Muxy projects at a time, each from the state the last left |
 | Repo | `.git/gitstead.lock` | shared while a copy is made from the repo, until recorded; exclusive while it is deleted, archived or moved | a repo is never deleted or moved from under a copy being made of it |
-| Agent lease | `runs/<ws>/<agent>.lease` | while the agent runs; shared while profiles' runs share the replica; for a subagent's claim, no lock, only the claiming run's identity, held while that run's own lease is | its copies aren't removed, and no other run or claim takes the replica, while it works |
+| Agent lease | `runs/<ws>/<agent>.lease` | while the agent runs, the agent inheriting it from `ws run`; shared while profiles' runs share the replica; for a subagent's claim, no lock, only the claiming run's identity, held while that run's own lease is | its copies aren't removed, and no other run or claim takes the replica, while it works |
 | Profile lease | `runs/<ws>/<agent>/<profile>.lease` | while that profile runs in a replica profiles share | the same profile never runs twice in one replica |
-| Manifest | `locks/manifest-<digest>.lock` | one manifest write | the shared manifest, written by several machines' runs |
-| Operation log | `events.jsonl.lock` | one append or trim | no line lost to a concurrent trim |
+| Manifest | `locks/manifest-<digest>.lock` | one manifest write; up to 30s to get it | the shared manifest, written by several machines' runs |
+| Operation log | `events.jsonl.lock` | one append or trim; up to 10s to get it, then the event is dropped | no line lost to a concurrent trim |
 | Plain-text log | `<log>.lock` (`gitstead.log`, `log.file`) | one rotation | a rotation that sized the log before another rotated it can't move the new, small log over the older generation |
 | git's own | `index.lock`, ref locks | never taken by gitstead | checked before deleting (CheckIdle); backups don't need them |
+
+Waiting: the state, Muxy projects, manifest and operation-log locks are taken
+through `internal/filelock`. An interrupt ends its waits a second later at
+most, rather than at once: a command that has cloned, archived or deleted
+something still records it unless another run keeps the lock.
 
 Ordering: the repo lock is always taken before the state lock, never while
 holding it, so the two can't deadlock. Slow work -- clones, fetches,
@@ -421,7 +457,8 @@ The ones that shape the code most:
 | `internal/discovery` | Provider clients (GitHub, GitLab, Gitea/Forgejo), rule filtering, stale detection. |
 | `internal/reconcile` | Desired vs recorded vs on-disk for tracked repos, and the plan engine: applies changes, several repos at once, then serial ones. |
 | `internal/state` | The state file: schema, migrations, locking, atomic writes, and `GroupCommit`, which saves concurrent changes in one write. |
-| `internal/gitops` | Everything that runs git: clone, fetch, status, snapshots, backups, restore, archives, upkeep (`maintain.go`), copy IDs, worktrees. |
+| `internal/filelock` | Waiting for the locks on gitstead's own files (on [`github.com/ashtonian/pkg/state`](https://github.com/ashtonian/pkg/tree/main/state)): how long, what an interrupt does, and the error for a lock another run holds. |
+| `internal/gitops` | Everything that runs git: clone, fetch, status, snapshots, backups, restore, archives, upkeep (`maintain.go`), copy IDs, worktrees, and telling work merged by squash or rebase from work that isn't (`landed.go`). |
 | `internal/workspace` | Workspaces: resolving config into replicas and copies, planning their changes on the reconcile engine, making, moving and removing copies, health and what a copy is compared with (which `ws pull` brings it up to). Depends on the inventory, never the reverse. |
 | `internal/hook` | Running `post_clone` and `post_create` hooks: environment, timeouts, logs. |
 | `internal/agent` | Running agents: profile commands, the lease that marks an agent running, subagents' claims, and `ws run` itself. |
@@ -432,9 +469,11 @@ The ones that shape the code most:
 | `internal/setup` | `gitstead setup`'s logic: detecting what the machine has, proposing answers, rendering them into config, checking it, and the shell's startup-file line. |
 | `internal/repourl` | Parsing remote URLs into host/owner/name keys. |
 | `internal/pathtemplate`, `internal/pathutil`, `internal/shellutil`, `internal/ctxutil`, `internal/procutil` | Path templates; deletion guards, renames that never replace, moves across filesystems and durable writes; shell quoting; optional deadlines; commands that never prompt and die with their context. |
+| `internal/proclist` | Which processes work in a folder or hold a file open, from `/proc` on Linux and `lsof` on macOS: what keeps a folder from being deleted under them, and what still holds a lease whose run is gone. |
+| `internal/gitenv` | Dropping the variables that tie git to the caller's repository (`GIT_DIR` and the rest), before anything is started. |
 | `internal/scheduler` | launchd, systemd and cron installation. |
 | `internal/oplog`, `internal/logfile`, `internal/notify` | The operation log; rotating the plain-text logs, `log.file` and the scheduled sync's output, past their bound; desktop notifications. |
-| `internal/testenv` | Isolating each package's tests from the machine: home, XDG directories, git config, temporary directories. |
+| `internal/testenv` | Isolating each package's tests from the machine: home, XDG directories, git config, the repository a git hook names, temporary directories. |
 | `e2e/` | End-to-end tests, a module of their own: the built binary against local remotes and a Forgejo container. |
 | `examples/` | Complete configs for common setups, and a config directory with fragments (`examples/fragments`), each loaded by the tests, and [what each one produces](../examples/README.md). |
 | `docs/` | [User guides](README.md); [ARCHITECTURE.md](ARCHITECTURE.md), how the parts fit and why; [RELEASING.md](RELEASING.md), cutting a release. |

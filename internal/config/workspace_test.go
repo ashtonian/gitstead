@@ -35,7 +35,8 @@ func TestValidateWorkspaces(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			tt.cfg.WorkspaceDefaults = WorkspaceDefaults{Root: "/ws", Isolation: "worktree", Agents: 1, AgentName: "agent-{{.N}}", Branch: "agents/{{.Workspace}}/{{.Agent}}"}
 			err := validateWorkspaces(&tt.cfg)
-			if tt.err == "" && err != nil || tt.err != "" && (err == nil || !strings.Contains(err.Error(), tt.err)) {
+			unexpected := tt.err == "" && err != nil || tt.err != "" && (err == nil || !strings.Contains(err.Error(), tt.err))
+			if unexpected {
 				t.Errorf("validateWorkspaces = %v, want %q", err, tt.err)
 			}
 		})
@@ -47,13 +48,16 @@ func TestWithDefaults(t *testing.T) {
 
 	w := cfg.WithDefaults(Workspace{Name: "app", Repos: []string{"x"}})
 	names, err := w.AgentNames()
-	if err != nil || w.Dir() != "/ws/app" || w.Isolation != "worktree" || len(names) != 3 || names[2] != "agent-3" {
+	unexpected := err != nil || w.Dir() != "/ws/app" || w.Isolation != "worktree" || len(names) != 3 || names[2] != "agent-3"
+	if unexpected {
 		t.Errorf("w = %+v, names %v, err %v", w, names, err)
 	}
-	if b, err := w.BranchFor("agent-2", 2, "app"); err != nil || b != "agents/app/agent-2" {
+	b, err := w.BranchFor("agent-2", 2, "app")
+	if err != nil || b != "agents/app/agent-2" {
 		t.Errorf("branch = %q, %v", b, err)
 	}
-	if w := cfg.WithDefaults(Workspace{Name: "notes", Path: "/n"}); w.Isolation != "shared" {
+	w = cfg.WithDefaults(Workspace{Name: "notes", Path: "/n"})
+	if w.Isolation != "shared" {
 		t.Errorf("a workspace over a path has isolation %q", w.Isolation)
 	}
 }
@@ -88,7 +92,8 @@ func TestMaxAgents(t *testing.T) {
 		})
 	}
 	unset := &Config{WorkspaceDefaults: WorkspaceDefaults{Agents: 2, AgentName: "agent-{{.N}}"}}
-	if names, _ := unset.WithDefaults(Workspace{Name: "app"}).ClaimNames(); len(names) != 2 {
+	names, _ := unset.WithDefaults(Workspace{Name: "app"}).ClaimNames()
+	if len(names) != 2 {
 		t.Errorf("without max_agents a workspace can have %v; want only its agents", names)
 	}
 }
@@ -99,7 +104,8 @@ func TestValidBranch(t *testing.T) {
 		"": false, "-x": false, "a..b": false, "a//b": false, "a/": false, "a.": false,
 		"a b": false, "a:b": false, "a/.b": false, "a.lock": false, "a@{b": false, "@": false,
 	} {
-		if got := ValidBranch(name); got != want {
+		got := ValidBranch(name)
+		if got != want {
 			t.Errorf("ValidBranch(%q) = %v, want %v", name, got, want)
 		}
 	}
@@ -114,12 +120,14 @@ func TestValidateClone(t *testing.T) {
 		{Overrides: []Override{{Repos: []string{"*"}, Clone: &CloneOverride{Filter: &bad}}}},
 		{Overrides: []Override{{Repos: []string{"*"}, Clone: &CloneOverride{Sparse: &badSparse}}}},
 	} {
-		if err := validateClone(&cfg); err == nil {
+		err := validateClone(&cfg)
+		if err == nil {
 			t.Errorf("validateClone(%+v) accepted a bad filter or sparse directory", cfg)
 		}
 	}
 	for _, f := range []string{"", "blob:none", "blob:limit=1m", "tree:0"} {
-		if err := validateClone(&Config{Clone: CloneConfig{Filter: f}}); err != nil {
+		err := validateClone(&Config{Clone: CloneConfig{Filter: f}})
+		if err != nil {
 			t.Errorf("filter %q: %v", f, err)
 		}
 	}
@@ -144,22 +152,25 @@ func TestCloneFor_AccountThenOverride(t *testing.T) {
 		Overrides: []Override{{Repos: []string{"github.com/acme/big"}, Clone: &CloneOverride{Depth: &one, Sparse: &full}}},
 	}
 	want := CloneConfig{Filter: "blob:none", Depth: 1, Submodules: true, LFS: "skip", Sparse: []string{}}
-	if got := cfg.CloneFor("github.com/acme/big", ""); !reflect.DeepEqual(got, want) {
+	got := cfg.CloneFor("github.com/acme/big", "")
+	if !reflect.DeepEqual(got, want) {
 		t.Errorf("acme/big = %+v, want %+v", got, want)
 	}
 	want = CloneConfig{Depth: 50, LFS: "auto", Sparse: []string{"src"}}
-	if got := cfg.CloneFor("github.com/me/x", ""); !reflect.DeepEqual(got, want) {
+	got = cfg.CloneFor("github.com/me/x", "")
+	if !reflect.DeepEqual(got, want) {
 		t.Errorf("me/x = %+v, want %+v", got, want)
 	}
 }
 
 func TestValidateFleets(t *testing.T) {
 	base := func() Config {
-		return Config{
+		base := Config{
 			Workspaces: []Workspace{{Name: "app", Repos: []string{"x"}}},
 			Launchers: LaunchersConfig{Default: "auto", Title: "{{.Agent}}", Tmux: TmuxConfig{Session: "s"},
 				ITerm: ITermConfig{Badge: ""}, Muxy: MuxyConfig{ProjectName: "{{.Workspace}}", Color: "auto"}},
 		}
+		return base
 	}
 	tests := []struct {
 		name   string
@@ -233,7 +244,8 @@ func TestValidateFleets(t *testing.T) {
 			cfg := base()
 			tt.change(&cfg)
 			err := validateFleets(&cfg)
-			if tt.err == "" && err != nil || tt.err != "" && (err == nil || !strings.Contains(err.Error(), tt.err)) {
+			unexpected := tt.err == "" && err != nil || tt.err != "" && (err == nil || !strings.Contains(err.Error(), tt.err))
+			if unexpected {
 				t.Errorf("validateFleets = %v, want %q", err, tt.err)
 			}
 		})
@@ -255,7 +267,8 @@ func TestHooksFor(t *testing.T) {
 		{"github.com/acme/api", RepoHooks{PostClone: []string{"direnv allow"}, PostCreate: []string{"direnv allow"}}},
 		{"github.com/acme/web", RepoHooks{PostClone: []string{"npm ci"}, PostCreate: []string{}}},
 	} {
-		if got := cfg.HooksFor(tt.key, ""); !reflect.DeepEqual(got, tt.want) {
+		got := cfg.HooksFor(tt.key, "")
+		if !reflect.DeepEqual(got, tt.want) {
 			t.Errorf("%s: %+v, want %+v", tt.key, got, tt.want)
 		}
 	}
@@ -264,15 +277,18 @@ func TestHooksFor(t *testing.T) {
 func TestWorkspacePostCreate(t *testing.T) {
 	envCopy, none := []string{`cp "$GITSTEAD_SOURCE/.env" .env`}, []string{}
 	cfg := &Config{WorkspaceDefaults: WorkspaceDefaults{Hooks: WorkspaceHooks{PostCreate: &envCopy}}}
-	if got := cfg.WithDefaults(Workspace{Name: "a"}).PostCreate(); !reflect.DeepEqual(got, envCopy) {
+	got := cfg.WithDefaults(Workspace{Name: "a"}).PostCreate()
+	if !reflect.DeepEqual(got, envCopy) {
 		t.Errorf("a workspace without hooks takes the defaults', got %v", got)
 	}
-	if got := cfg.WithDefaults(Workspace{Name: "b", Hooks: WorkspaceHooks{PostCreate: &none}}).PostCreate(); len(got) != 0 {
+	got = cfg.WithDefaults(Workspace{Name: "b", Hooks: WorkspaceHooks{PostCreate: &none}}).PostCreate()
+	if len(got) != 0 {
 		t.Errorf("an empty list runs nothing, got %v", got)
 	}
 	blank := []string{"  "}
 	cfg.Workspaces = []Workspace{{Name: "c", Hooks: WorkspaceHooks{PostCreate: &blank}}}
-	if err := validateHooks(cfg); err == nil {
+	err := validateHooks(cfg)
+	if err == nil {
 		t.Error("an empty command must be rejected")
 	}
 }
@@ -289,11 +305,14 @@ func TestMirrorFor(t *testing.T) {
 		"github.com/acme/api":  {Enabled: true, LFS: true},
 		"github.com/acme/huge": {LFS: true},
 	} {
-		if got := cfg.MirrorFor(key, ""); got != want {
+		got := cfg.MirrorFor(key, "")
+		if got != want {
 			t.Errorf("%s: %+v, want %+v", key, got, want)
 		}
 	}
-	if got := cfg.MirrorPath("github.com/me/x"); got != filepath.Join("/m", "github.com", "me", "x.git") {
+	got := cfg.MirrorPath("github.com/me/x")
+	want := filepath.Join("/m", "github.com", "me", "x.git")
+	if got != want {
 		t.Errorf("MirrorPath = %s", got)
 	}
 }

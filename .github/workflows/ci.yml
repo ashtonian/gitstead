@@ -56,14 +56,14 @@ jobs:
         with:
           persist-credentials: false
       # Go loads the package graph.
-      - uses: ashtonian/go-ci-actions@08c90cf92313762d7c2a1d85f665403ee3f53c0f # v1.8.0
+      - uses: ashtonian/go-ci-actions@0811736d358decb5154f7223573037b93338a520 # v1.17.0
         with:
           go-version-file: go.mod
       # internal/config's tests load examples/*.yaml, examples/fragments and
       # config.example.yaml.
       # The e2e module builds the binary (the root package) and drives it.
       - id: scope
-        uses: ashtonian/go-ci-actions/scope@08c90cf92313762d7c2a1d85f665403ee3f53c0f # v1.8.0
+        uses: ashtonian/go-ci-actions/scope@0811736d358decb5154f7223573037b93338a520 # v1.17.0
         with:
           jobs: |
             {
@@ -122,27 +122,36 @@ jobs:
         run: echo "jobs=$(jq -c 'map(select(. != "docker"))' <<<"$JOBS")" >>"$GITHUB_OUTPUT"
       - id: accepted
         if: github.event_name == 'push'
-        uses: ashtonian/go-ci-actions/acceptance@08c90cf92313762d7c2a1d85f665403ee3f53c0f # v1.8.0
+        uses: ashtonian/go-ci-actions/acceptance@0811736d358decb5154f7223573037b93338a520 # v1.17.0
         with:
           mode: verify
           required: ${{ steps.required.outputs.jobs }}
           variables: ${{ toJSON(vars) }}
+  # launchd, the process table, the exclusive rename and case-insensitive
+  # paths are macOS's own code, which the Linux leg never compiles. The
+  # hosted macOS leg runs when the repository variable MACOS_CI is "on".
   test:
     needs: scope
     if: contains(needs.scope.outputs.jobs, '"test"')
     permissions:
       contents: read
       id-token: write
-    runs-on: arc-gitstead
+    strategy:
+      fail-fast: false
+      matrix:
+        os: ${{ fromJSON(vars.MACOS_CI == 'on' && '["arc-gitstead","macos-latest"]' || '["arc-gitstead"]') }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
     env:
       PACKAGES: ${{ needs.scope.outputs.test-packages }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: ashtonian/go-ci-actions@08c90cf92313762d7c2a1d85f665403ee3f53c0f # v1.8.0
+      - uses: ashtonian/go-ci-actions@0811736d358decb5154f7223573037b93338a520 # v1.17.0
         with:
           go-version-file: go.mod
+          workload: ${{ toJSON(matrix) }}
       # PACKAGES is a space-separated list of package directories.
       - name: Build
         run: |
@@ -152,7 +161,9 @@ jobs:
         run: |
           read -r -a packages <<<"$PACKAGES"
           go vet "${packages[@]}"
+      # Formatting doesn't vary by platform, and macOS's bash has no mapfile.
       - name: gofmt
+        if: runner.os == 'Linux'
         run: |
           read -r -a packages <<<"$PACKAGES"
           mapfile -t dirs < <(go list -f '{{.Dir}}' "${packages[@]}")
@@ -176,7 +187,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: ashtonian/go-ci-actions@08c90cf92313762d7c2a1d85f665403ee3f53c0f # v1.8.0
+      - uses: ashtonian/go-ci-actions@0811736d358decb5154f7223573037b93338a520 # v1.17.0
         with:
           go-version-file: go.mod
       # The e2e suite spins up a real Forgejo instance via testcontainers; the
@@ -196,7 +207,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: ashtonian/go-ci-actions@08c90cf92313762d7c2a1d85f665403ee3f53c0f # v1.8.0
+      - uses: ashtonian/go-ci-actions@0811736d358decb5154f7223573037b93338a520 # v1.17.0
         with:
           go-version-file: go.mod
       - name: govulncheck
@@ -217,7 +228,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: ashtonian/go-ci-actions@08c90cf92313762d7c2a1d85f665403ee3f53c0f # v1.8.0
+      - uses: ashtonian/go-ci-actions@0811736d358decb5154f7223573037b93338a520 # v1.17.0
         with:
           go-version-file: go.mod
       # Build golangci-lint with this module's Go toolchain so its analysis
@@ -249,7 +260,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: ashtonian/go-ci-actions@08c90cf92313762d7c2a1d85f665403ee3f53c0f # v1.8.0
+      - uses: ashtonian/go-ci-actions@0811736d358decb5154f7223573037b93338a520 # v1.17.0
         with:
           go-version-file: go.mod
       - name: Cross-compile the binaries
@@ -281,7 +292,7 @@ jobs:
       - name: Preserve Docker build record
         if: always() && (steps.artifact-build-1.outcome == 'success' || steps.artifact-build-1.outcome == 'failure')
         timeout-minutes: 5
-        uses: ashtonian/go-ci-actions/build-record@08c90cf92313762d7c2a1d85f665403ee3f53c0f # v1.8.0
+        uses: ashtonian/go-ci-actions/build-record@0811736d358decb5154f7223573037b93338a520 # v1.17.0
         with:
           metadata: ${{ steps.artifact-build-1.outputs.metadata }}
   accepted:
@@ -299,7 +310,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: ashtonian/go-ci-actions/acceptance@08c90cf92313762d7c2a1d85f665403ee3f53c0f # v1.8.0
+      - uses: ashtonian/go-ci-actions/acceptance@0811736d358decb5154f7223573037b93338a520 # v1.17.0
         with:
           mode: record
           results: ${{ toJSON(needs) }}

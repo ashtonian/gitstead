@@ -127,7 +127,7 @@ workspace_defaults:
 (`overrides[].hooks`); the most specific list wins and an empty list runs
 nothing. A copy runs its repo's `post_create`, then its workspace's. Each
 command runs with `/bin/sh -c` in the checkout, in order, with no input and
-no terminal, in a process group of its own that the timeout kills whole. Each
+no terminal, in a process group of its own that the timeout stops whole. Each
 is told where it is:
 
 | Variable | Value |
@@ -141,7 +141,8 @@ is told where it is:
 The first command that fails stops the rest. The checkout is kept and
 recorded either way -- a failed `npm ci` doesn't cost the clone -- and the
 failure is reported with the end of its output; the whole run is in
-`<state dir>/hooks/<checkout>.<event>.log` (the last run of each). Fix it and
+`<state dir>/hooks/<checkout>.<event>.log` (the last run of each; `sync`
+removes the logs of checkouts that are gone, a week after their last run). Fix it and
 run the hooks again with `gitstead hooks post-clone <repos>` or `gitstead hooks
 post-create <workspace> [agents]`. Moving a copy or a repo runs nothing.
 Hooks come only from your config, never from a repository, so cloning
@@ -239,7 +240,7 @@ sets:
 ```bash
 gitstead status --tag work
 gitstead sync   --set core
-gitstead run    --set active-backend -- go test ./...
+gitstead exec   --set active-backend -- go test ./...
 ```
 
 ## Several machines
@@ -512,13 +513,16 @@ Environment variables and flags still override the merged files, as they
 override one file. Every machine checks every section, whichever files they
 came from.
 
-**What gitstead writes.** `setup`, `clone --save`, `manifest import` and
-`ws create --save` edit `config.yaml` alone, never a fragment, which belongs to
-whoever links it. A change to something a fragment sets -- a setting, or a
-named entry such as an account or a workspace -- is refused, naming the
-fragment, unless the fragment already has it so; a new entry, such as another
-repo or rule, goes into `config.yaml` as ever. The edited config is merged
-with the fragments and checked before anything is written. So `setup` stops
+**What gitstead writes.** `setup`, `clone --save`, `manifest import`,
+`ws create --save` and `ws run`, raising `max_agents` when you choose to
+([Reclaiming idle replicas](WORKSPACES.md#reclaiming-idle-replicas)), edit
+`config.yaml` alone, never a fragment, which belongs to whoever links it, and
+keep its comments, order and indentation. A change to
+something a fragment sets -- a setting, or a named entry such as an account or
+a workspace -- is refused, naming the fragment, unless the fragment already
+has it so; a new entry, such as another repo or rule, goes into `config.yaml`
+as ever. The edited config is merged with the fragments and checked before
+anything is written. So `setup` stops
 with `account "work": accounts entry "work" is set in
 /Users/you/.config/gitstead/config.d/work.yaml, and gitstead writes only
 /Users/you/.config/gitstead/config.yaml: change it there` when its answers

@@ -14,6 +14,7 @@ import (
 	"github.com/ashtonian/gitstead/internal/config"
 	"github.com/ashtonian/gitstead/internal/gitops"
 	"github.com/ashtonian/gitstead/internal/state"
+	"github.com/ashtonian/gitstead/internal/workspace"
 )
 
 func TestRecordCopies(t *testing.T) {
@@ -232,7 +233,40 @@ func TestFetchWithRetry_RunsOnce(t *testing.T) {
 			t.Fatalf("git %v: %v\n%s", args, err, out)
 		}
 	}
-	if err := fetchWithRetry(context.Background(), repo, "", config.SyncConfig{Retries: -1}); err == nil {
+	if err := fetchWithRetry(context.Background(), gitops.Fetch, repo, "", config.SyncConfig{Retries: -1}); err == nil {
 		t.Error("a fetch from a missing remote reported success")
+	}
+}
+
+// With no base_ref and no default branch of origin's, copies start from the
+// upstream of the repo's own branch, whichever remote that is on.
+func TestFetchPushed_DefaultBaseOnAnotherRemote(t *testing.T) {
+	root := t.TempDir()
+	upstream, clone, other := filepath.Join(root, "upstream.git"), filepath.Join(root, "clone"), filepath.Join(root, "other")
+	git := func(args ...string) string {
+		t.Helper()
+		identity := []string{"-C", root, "-c", "user.name=Test", "-c", "user.email=test@test.com"}
+		out, err := exec.Command("git", append(identity, args...)...).CombinedOutput()
+		if err != nil {
+			t.Fatalf("git %v: %v\n%s", args, err, out)
+		}
+		result := strings.TrimSpace(string(out))
+		return result
+	}
+	git("init", "-q", "--bare", "-b", "main", upstream)
+	git("clone", "-q", upstream, other)
+	git("-C", other, "commit", "-q", "--allow-empty", "-m", "one")
+	git("-C", other, "push", "-q", "origin", "HEAD:main")
+	git("clone", "-q", "--origin", "upstream", upstream, clone)
+	git("-C", other, "commit", "-q", "--allow-empty", "-m", "two")
+	git("-C", other, "push", "-q", "origin", "HEAD:main")
+
+	err := fetchPushed(&workspace.Spec{})(context.Background(), clone, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	base, want := git("-C", clone, "rev-parse", "upstream/main"), git("-C", other, "rev-parse", "HEAD")
+	if base != want {
+		t.Errorf("upstream/main = %s, want its latest commit %s", base, want)
 	}
 }
