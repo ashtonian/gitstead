@@ -2,6 +2,7 @@ package config
 
 import (
 	"fmt"
+	"net/url"
 	"os"
 	"path/filepath"
 	"slices"
@@ -251,8 +252,9 @@ func (c *Config) ResolveSSHKey(repoKey, ruleName string) string {
 	return key
 }
 
-// Host is the host a provider's repos are on: its URL's, without an "api."
-// prefix, else github.com or gitlab.com for those types; "" when unknown.
+// Host is the host a provider's repos are on, as their keys have it: its
+// URL's, without a port or an "api." prefix, else github.com or gitlab.com for
+// those types; "" when unknown.
 func (p Provider) Host() string {
 	if p.URL == "" {
 		switch NormalizeProviderType(p.Type) {
@@ -263,10 +265,15 @@ func (p Provider) Host() string {
 		}
 		return ""
 	}
-	rest := strings.TrimPrefix(p.URL, "https://")
-	rest = strings.TrimPrefix(rest, "http://")
-	host, _, _ := strings.Cut(rest, "/")
-	host = strings.TrimPrefix(host, "api.")
+	address := p.URL
+	if !strings.Contains(address, "://") {
+		address = "https://" + address
+	}
+	parsed, err := url.Parse(address)
+	if err != nil {
+		return ""
+	}
+	host := strings.TrimPrefix(parsed.Hostname(), "api.")
 	return host
 }
 
