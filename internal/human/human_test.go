@@ -14,6 +14,41 @@ func TestAgo(t *testing.T) {
 	}
 }
 
+// An interval is written short, and reads back as the same one: setup stores
+// it and parses it again.
+func TestInterval(t *testing.T) {
+	tests := []struct {
+		interval time.Duration
+		want     string
+	}{
+		{0, "0s"},
+		{30 * time.Second, "30s"},
+		{90 * time.Second, "1m30s"},
+		{5 * time.Minute, "5m"},
+		{10 * time.Minute, "10m"},
+		{15 * time.Minute, "15m"},
+		{20 * time.Minute, "20m"},
+		{30 * time.Minute, "30m"},
+		{time.Hour, "1h"},
+		{time.Hour + 30*time.Minute, "1h30m"},
+		{2 * time.Hour, "2h"},
+		{2*time.Hour + 5*time.Second, "2h0m5s"},
+		{24 * time.Hour, "24h"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.want, func(t *testing.T) {
+			got := Interval(tt.interval)
+			if got != tt.want {
+				t.Errorf("Interval(%s) = %q, want %q", tt.interval, got, tt.want)
+			}
+			back, err := time.ParseDuration(got)
+			if err != nil || back != tt.interval {
+				t.Errorf("%q reads back as %s, %v; want %s", got, back, err, tt.interval)
+			}
+		})
+	}
+}
+
 // Text shown has its credentials hidden and the home directory shortened,
 // but not a folder that only starts like it.
 func TestTildify(t *testing.T) {

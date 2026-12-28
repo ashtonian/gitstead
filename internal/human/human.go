@@ -47,9 +47,17 @@ func Bytes(n int64) string {
 	return size
 }
 
-// Interval writes an interval as people do: 15m, 2h.
+// Interval writes an interval as people do: 15m, 2h, 1h30m.
+// time.ParseDuration reads it back as the same one.
 func Interval(d time.Duration) string {
-	text := strings.TrimSuffix(strings.TrimSuffix(d.String(), "0s"), "0m")
+	text := d.String()
+	// Only a unit that is zero goes: the 0s of 5m0s, not of 30s.
+	if strings.HasSuffix(text, "m0s") {
+		text = strings.TrimSuffix(text, "0s")
+	}
+	if strings.HasSuffix(text, "h0m") {
+		text = strings.TrimSuffix(text, "0m")
+	}
 	return text
 }
 
