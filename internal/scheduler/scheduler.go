@@ -77,39 +77,52 @@ var validName = regexp.MustCompile(`^[a-z0-9][a-z0-9-]{0,31}$`)
 // Validate checks the schedule can be installed as given.
 func (s Schedule) Validate() error {
 	if !validName.MatchString(s.Name) {
-		return fmt.Errorf("schedule name %q: use up to 32 lowercase letters, digits and dashes", s.Name)
+		err := fmt.Errorf("schedule name %q: use up to 32 lowercase letters, digits and dashes", s.Name)
+		return err
 	}
 	switch s.Kind {
 	case Launchd, Systemd, Cron:
 	default:
-		return fmt.Errorf("unknown scheduler kind %q", s.Kind)
+		err := fmt.Errorf("unknown scheduler kind %q", s.Kind)
+		return err
 	}
 	if s.Daemon && s.Kind != Launchd {
-		return fmt.Errorf("a daemon schedule is a launchd LaunchDaemon; %s runs without a login already (systemd: --linger)", s.Kind)
+		err := fmt.Errorf("a daemon schedule is a launchd LaunchDaemon; %s runs without a login already (systemd: --linger)", s.Kind)
+		return err
 	}
 	if s.Daemon && (s.User == "" || s.Home == "") {
-		return fmt.Errorf("a daemon schedule needs the user and home directory to run as")
+		err := fmt.Errorf("a daemon schedule needs the user and home directory to run as")
+		return err
 	}
 	if !filepath.IsAbs(s.Bin) {
-		return fmt.Errorf("binary path %q is not absolute", s.Bin)
+		err := fmt.Errorf("binary path %q is not absolute", s.Bin)
+		return err
 	}
 	_, err := calendar(s.Interval)
 	return err
 }
 
 // Label is the schedule's launchd label and crontab marker.
-func (s Schedule) Label() string { return namedID(labelPrefix, ".", s.Name) }
+func (s Schedule) Label() string {
+	label := namedID(labelPrefix, ".", s.Name)
+	return label
+}
 
 // unit is the schedule's systemd unit name, without the suffix.
-func (s Schedule) unit() string { return namedID(unitPrefix, "-", s.Name) }
+func (s Schedule) unit() string {
+	unit := namedID(unitPrefix, "-", s.Name)
+	return unit
+}
 
 // Job is what the scheduler calls the schedule: its launchd label or crontab
 // marker, or its systemd timer.
 func (s Schedule) Job() string {
 	if s.Kind == Systemd {
-		return s.unit() + ".timer"
+		timer := s.unit() + ".timer"
+		return timer
 	}
-	return s.Label()
+	label := s.Label()
+	return label
 }
 
 // namedID is the default schedule's prefix, and any other's prefix, sep and
@@ -118,7 +131,8 @@ func namedID(prefix, sep, name string) string {
 	if name == DefaultName {
 		return prefix
 	}
-	return prefix + sep + name
+	id := prefix + sep + name
+	return id
 }
 
 // nameOfID is the schedule name whose namedID is id, if id is one.
@@ -134,18 +148,23 @@ func nameOfID(prefix, sep, id string) (string, bool) {
 }
 
 // Every is the interval as people write it: 15m, 2h.
-func (s Schedule) Every() string { return FormatInterval(s.Interval) }
+func (s Schedule) Every() string {
+	every := FormatInterval(s.Interval)
+	return every
+}
 
 // FormatInterval writes an interval as people do: 15m, 2h.
 func FormatInterval(d time.Duration) string {
-	return strings.TrimSuffix(strings.TrimSuffix(d.String(), "0s"), "0m")
+	text := strings.TrimSuffix(strings.TrimSuffix(d.String(), "0s"), "0m")
+	return text
 }
 
 // Argv is the command the schedule runs.
 func (s Schedule) Argv() []string {
 	args := append([]string{s.Bin}, s.Global...)
 	args = append(args, "sync", "--quiet")
-	return append(args, s.Sync...)
+	argv := append(args, s.Sync...)
+	return argv
 }
 
 // ValidInterval reports whether a sync can be scheduled every d: d must
@@ -162,12 +181,15 @@ type cal struct{ minutes, hours int }
 func calendar(d time.Duration) (cal, error) {
 	switch {
 	case d >= time.Minute && d < time.Hour && d%time.Minute == 0 && 60%int(d/time.Minute) == 0:
-		return cal{minutes: int(d / time.Minute)}, nil
+		times := cal{minutes: int(d / time.Minute)}
+		return times, nil
 	case d >= time.Hour && d <= 24*time.Hour && d%time.Hour == 0 && 24%int(d/time.Hour) == 0:
-		return cal{hours: int(d / time.Hour)}, nil
+		times := cal{hours: int(d / time.Hour)}
+		return times, nil
 	}
-	return cal{}, fmt.Errorf("interval %s can't be scheduled exactly; use one that divides an hour or a day "+
+	err := fmt.Errorf("interval %s can't be scheduled exactly; use one that divides an hour or a day "+
 		"(5m, 10m, 15m, 20m, 30m, 1h, 2h, 3h, 4h, 6h, 8h, 12h, 24h)", d)
+	return cal{}, err
 }
 
 // Plist renders the launchd job.
@@ -225,7 +247,8 @@ func (s Schedule) Plist() string {
 		fmt.Fprintf(&b, "  <key>StandardErrorPath</key><string>%s</string>\n", xmlEscape(s.LogPath))
 	}
 	b.WriteString("</dict>\n</plist>\n")
-	return b.String()
+	plist := b.String()
+	return plist
 }
 
 // Service renders the systemd service unit.
@@ -237,7 +260,8 @@ func (s Schedule) Service() string {
 		fmt.Fprintf(&b, "Environment=%s\n", systemdQuote(k+"="+s.Env[k]))
 	}
 	fmt.Fprintf(&b, "Nice=%d\nIOSchedulingClass=idle\n", niceness)
-	return b.String()
+	unit := b.String()
+	return unit
 }
 
 // Timer renders the systemd timer unit. OnCalendar with Persistent=true runs
@@ -251,7 +275,7 @@ func (s Schedule) Timer() string {
 	case c.hours < 24:
 		spec = fmt.Sprintf("*-*-* 00/%d:00:00", c.hours)
 	}
-	return fmt.Sprintf(`[Unit]
+	unit := fmt.Sprintf(`[Unit]
 Description=Run gitstead sync (%s) every %s
 
 [Timer]
@@ -261,6 +285,7 @@ Persistent=true
 [Install]
 WantedBy=timers.target
 `, s.Name, s.Every(), spec)
+	return unit
 }
 
 // CronLine renders the crontab entry, marked with the schedule's label.
@@ -292,15 +317,20 @@ func (s Schedule) CronLine() string {
 		words = append(words, ">>", shellutil.Quote(s.LogPath), "2>&1")
 	}
 	command := strings.ReplaceAll(strings.Join(words, " "), "%", `\%`)
-	return when + " " + command + "  " + s.marker()
+	line := when + " " + command + "  " + s.marker()
+	return line
 }
 
-func (s Schedule) marker() string { return "# " + s.Label() }
+func (s Schedule) marker() string {
+	marker := "# " + s.Label()
+	return marker
+}
 
 func xmlEscape(s string) string {
 	var b strings.Builder
 	_ = xml.EscapeText(&b, []byte(s))
-	return b.String()
+	escaped := b.String()
+	return escaped
 }
 
 // systemdArgv renders argv for ExecStart: each word quoted, so paths with
@@ -310,7 +340,8 @@ func systemdArgv(args []string) string {
 	for i, a := range args {
 		quoted[i] = systemdQuote(strings.ReplaceAll(a, "$", "$$"))
 	}
-	return strings.Join(quoted, " ")
+	joined := strings.Join(quoted, " ")
+	return joined
 }
 
 // systemdQuote double-quotes a unit-file value, escaping what systemd would
@@ -319,7 +350,8 @@ func systemdQuote(s string) string {
 	s = strings.ReplaceAll(s, `\`, `\\`)
 	s = strings.ReplaceAll(s, `"`, `\"`)
 	s = strings.ReplaceAll(s, "%", "%%")
-	return `"` + s + `"`
+	quoted := `"` + s + `"`
+	return quoted
 }
 
 // CaptureEnv picks what a scheduled run needs from the installing shell's
@@ -328,7 +360,8 @@ func systemdQuote(s string) string {
 // temporary directory belongs to one login; it is left out, with a note.
 func CaptureEnv(getenv func(string) string) (env map[string]string, notes []string) {
 	env = map[string]string{}
-	if p := getenv("PATH"); p != "" {
+	p := getenv("PATH")
+	if p != "" {
 		env["PATH"] = p
 	}
 	sock := getenv("SSH_AUTH_SOCK")
@@ -346,8 +379,9 @@ func CaptureEnv(getenv func(string) string) (env map[string]string, notes []stri
 // perLogin reports whether an agent socket belongs to one login or boot:
 // one in a temporary directory, or the one launchd makes per session.
 func perLogin(sock string) bool {
-	return inTempDir(sock) || strings.HasPrefix(sock, "/var/run/com.apple.launchd.") ||
+	perLogin2 := inTempDir(sock) || strings.HasPrefix(sock, "/var/run/com.apple.launchd.") ||
 		strings.HasPrefix(sock, "/private/var/run/com.apple.launchd.")
+	return perLogin2
 }
 
 func inTempDir(path string) bool {
@@ -365,21 +399,25 @@ func inTempDir(path string) bool {
 // Cellar, a temporary build -- is refused. sameFile reports whether two paths
 // are one file; SameFile does for real files.
 func StableBinary(exe string, lookPath func(string) (string, error), sameFile func(a, b string) bool) (string, error) {
-	if onPath, err := lookPath("gitstead"); err == nil && !ephemeral(onPath) && sameFile(onPath, exe) {
-		if abs, err := filepath.Abs(onPath); err == nil {
+	onPath, err := lookPath("gitstead")
+	if err == nil && !ephemeral(onPath) && sameFile(onPath, exe) {
+		abs, absErr := filepath.Abs(onPath)
+		if absErr == nil {
 			return abs, nil
 		}
 	}
 	if ephemeral(exe) {
-		return "", fmt.Errorf("gitstead is running from %s, which an upgrade or cleanup removes; "+
+		err = fmt.Errorf("gitstead is running from %s, which an upgrade or cleanup removes; "+
 			"put gitstead on PATH (or pass --bin) and install again", exe)
+		return "", err
 	}
 	return exe, nil
 }
 
 func ephemeral(path string) bool {
-	return strings.HasPrefix(path, "/nix/store/") || strings.Contains(path, "/Cellar/") ||
+	ephemeral2 := strings.HasPrefix(path, "/nix/store/") || strings.Contains(path, "/Cellar/") ||
 		strings.Contains(path, "/go-build") || inTempDir(path)
+	return ephemeral2
 }
 
 // SameFile reports whether a and b name the same file.
@@ -389,5 +427,6 @@ func SameFile(a, b string) bool {
 		return false
 	}
 	bi, err := os.Stat(b)
-	return err == nil && os.SameFile(ai, bi)
+	same := err == nil && os.SameFile(ai, bi)
+	return same
 }

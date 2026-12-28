@@ -25,7 +25,8 @@ type Activity struct {
 
 // Key identifies a run's terminal across launchers.
 func Key(h agents.Holder) string {
-	return h.Launcher + "\x00" + h.Socket + "\x00" + h.Session
+	key := h.Launcher + "\x00" + h.Socket + "\x00" + h.Session
+	return key
 }
 
 // activityTimeout bounds each tmux or Muxy query.
@@ -54,7 +55,8 @@ type paneSeen struct {
 
 // NewTracker returns a Tracker with nothing seen yet.
 func NewTracker() *Tracker {
-	return &Tracker{seen: map[string]paneSeen{}, now: time.Now}
+	tracker := &Tracker{seen: map[string]paneSeen{}, now: time.Now}
+	return tracker
 }
 
 // Read returns each holder's activity, by Key.
@@ -87,7 +89,8 @@ func (tr *Tracker) Read(ctx context.Context, holders []agents.Holder) map[string
 			}
 			key := Key(agents.Holder{Launcher: "tmux", Socket: socket, Session: f[0]})
 			if f[2] == "1" {
-				if sec, err := strconv.ParseInt(f[1], 10, 64); err == nil && sec > 0 {
+				sec, parseErr := strconv.ParseInt(f[1], 10, 64)
+				if parseErr == nil && sec > 0 {
 					idle := now.Sub(time.Unix(sec, 0)).Truncate(time.Second)
 					out[key] = Activity{Text: "printed " + Ago(idle), Idle: idle}
 				}
@@ -105,7 +108,8 @@ func (tr *Tracker) Read(ctx context.Context, holders []agents.Holder) map[string
 		if run == nil {
 			run = muxyActivityList
 		}
-		if data, err := run(ctx); err == nil {
+		data, err := run(ctx)
+		if err == nil {
 			for session, st := range ParseMuxyActivity(data) {
 				out[Key(agents.Holder{Launcher: "muxy", Session: session})] = Activity{Text: st}
 			}
@@ -125,22 +129,27 @@ func (tr *Tracker) observe(key string, hash [32]byte, now time.Time) Activity {
 		return Activity{}
 	case prev.hash != hash:
 		tr.seen[key] = paneSeen{hash: hash, since: now, changed: true}
-		return Activity{Text: "printed " + Ago(0), Idle: 0}
+		seen := Activity{Text: "printed " + Ago(0), Idle: 0}
+		return seen
 	}
 	idle := now.Sub(prev.since).Truncate(time.Second)
 	if prev.changed {
-		return Activity{Text: "printed " + Ago(idle), Idle: idle}
+		seen := Activity{Text: "printed " + Ago(idle), Idle: idle}
+		return seen
 	}
-	return Activity{Text: "quiet ≥ " + strings.TrimSuffix(Ago(idle), " ago"), Idle: idle}
+	seen := Activity{Text: "quiet ≥ " + strings.TrimSuffix(Ago(idle), " ago"), Idle: idle}
+	return seen
 }
 
 func (tr *Tracker) runTmux(ctx context.Context, args ...string) ([]byte, error) {
 	if tr.tmux != nil {
-		return tr.tmux(ctx, args...)
+		output, err := tr.tmux(ctx, args...)
+		return output, err
 	}
 	ctx, cancel := context.WithTimeout(ctx, activityTimeout)
 	defer cancel()
-	return exec.CommandContext(ctx, "tmux", args...).Output()
+	output, err := exec.CommandContext(ctx, "tmux", args...).Output()
+	return output, err
 }
 
 // muxyActivityList runs `muxy activity list`.
@@ -148,10 +157,12 @@ func muxyActivityList(ctx context.Context) ([]byte, error) {
 	ctx, cancel := context.WithTimeout(ctx, activityTimeout)
 	defer cancel()
 	bin := "muxy"
-	if _, err := exec.LookPath(bin); err != nil {
+	_, err := exec.LookPath(bin)
+	if err != nil {
 		bin = "/Applications/Muxy.app/Contents/MacOS/muxy"
 	}
-	return exec.CommandContext(ctx, bin, "activity", "list").Output()
+	output, err := exec.CommandContext(ctx, bin, "activity", "list").Output()
+	return output, err
 }
 
 // ParseMuxyActivity reads `muxy activity list`'s text form: tab-separated
@@ -178,12 +189,16 @@ func Ago(d time.Duration) string {
 	case d < 0:
 		return "now"
 	case d < time.Minute:
-		return strconv.Itoa(int(d.Seconds())) + "s ago"
+		ago := strconv.Itoa(int(d.Seconds())) + "s ago"
+		return ago
 	case d < time.Hour:
-		return strconv.Itoa(int(d.Minutes())) + "m ago"
+		ago := strconv.Itoa(int(d.Minutes())) + "m ago"
+		return ago
 	case d < 48*time.Hour:
-		return strconv.Itoa(int(d.Hours())) + "h ago"
+		ago := strconv.Itoa(int(d.Hours())) + "h ago"
+		return ago
 	default:
-		return strconv.Itoa(int(d.Hours()/24)) + "d ago"
+		ago := strconv.Itoa(int(d.Hours()/24)) + "d ago"
+		return ago
 	}
 }
