@@ -69,7 +69,9 @@ func TestMain(m *testing.M) {
 		ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
 		defer cancel()
 		var startErr error
-		server, startErr = forgejo.Run(ctx, "codeberg.org/forgejo/forgejo:11")
+		// Forgejo's mirror of codeberg.org, whose registry can be too slow to
+		// pull from in the time a CI run has.
+		server, startErr = forgejo.Run(ctx, "data.forgejo.org/forgejo/forgejo:11")
 		return server, startErr
 	})
 	code := m.Run()
