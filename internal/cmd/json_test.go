@@ -17,7 +17,7 @@ import (
 func TestCaptured(t *testing.T) {
 	var out bytes.Buffer
 	rt := testRuntime(t)
-	rt.JSON, rt.Out = true, &out
+	rt.JSON, rt.Doc = true, &out
 	boom := errors.New("boom")
 	doc, err := rt.captured(t.Context(), func(ctx context.Context, rt *Runtime) error {
 		err := rt.finish(map[string]int{"n": 1}, boom)
@@ -43,7 +43,7 @@ func TestCaptured(t *testing.T) {
 func TestFinish_Text(t *testing.T) {
 	var out bytes.Buffer
 	rt := testRuntime(t)
-	rt.Out = &out
+	rt.Out, rt.Doc = &out, &out
 	err := rt.finish(map[string]int{"n": 1}, nil)
 	if err != nil || out.Len() != 0 {
 		t.Errorf("err %v, printed %q", err, out.String())
@@ -55,7 +55,7 @@ func TestFinish_Text(t *testing.T) {
 func TestEmit_RedactsCredentials(t *testing.T) {
 	var out bytes.Buffer
 	rt := testRuntime(t)
-	rt.JSON, rt.Out = true, &out
+	rt.JSON, rt.Doc = true, &out
 	doc := map[string]string{"remote": "https://alice:not-a-real-token@example.invalid/o/r.git"}
 	err := rt.Emit(doc)
 	if err != nil {
@@ -85,7 +85,7 @@ func TestConclude(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			var out bytes.Buffer
 			rt := testRuntime(t)
-			rt.JSON, rt.Out = true, &out
+			rt.JSON, rt.Doc = true, &out
 			if tt.emit {
 				err := rt.Emit(map[string]bool{"done": true})
 				if err != nil {

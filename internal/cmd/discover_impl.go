@@ -3,6 +3,7 @@ package cmd
 import (
 	"context"
 	"fmt"
+	"io"
 	"maps"
 	"slices"
 	"strings"
@@ -42,18 +43,18 @@ func (c *DiscoverCmd) Run(ctx context.Context, rt *Runtime) error {
 	for _, r := range results {
 		doc.Rules = append(doc.Rules, ruleJSON{Rule: r.Rule, Provider: r.Provider, Found: r.Total, Error: errString(r.Err), Warnings: r.Warnings, Incomplete: r.Incomplete})
 		if r.Err != nil {
-			fmt.Printf("  [%s] %s: ERROR: %v\n", r.Provider, r.Rule, r.Err)
+			fmt.Fprintf(rt.Out, "  [%s] %s: ERROR: %v\n", r.Provider, r.Rule, r.Err)
 			continue
 		}
-		fmt.Printf("  [%s] %s: found %d repos\n", r.Provider, r.Rule, r.Total)
+		fmt.Fprintf(rt.Out, "  [%s] %s: found %d repos\n", r.Provider, r.Rule, r.Total)
 		for _, w := range r.Warnings {
-			fmt.Printf("      warning: %s\n", w)
+			fmt.Fprintf(rt.Out, "      warning: %s\n", w)
 		}
 		for _, why := range r.Incomplete {
-			fmt.Printf("      incomplete, so none of its repos are judged stale: %s\n", why)
+			fmt.Fprintf(rt.Out, "      incomplete, so none of its repos are judged stale: %s\n", why)
 		}
 	}
-	fmt.Printf("\n%d new, %d existing\n\n", len(discovered)-existing, existing)
+	fmt.Fprintf(rt.Out, "\n%d new, %d existing\n\n", len(discovered)-existing, existing)
 
 	// Bring repos in line before judging staleness, so a renamed repo is
 	// rekeyed rather than marked stale under its old name.
@@ -65,7 +66,7 @@ func (c *DiscoverCmd) Run(ctx context.Context, rt *Runtime) error {
 		applyErr = changesOutcome(applyAuto(ctx, rt, cfg, st, plan, reconcile.Safe), plan)
 		doc.Changes = &rt.changes
 	} else {
-		safe = printPlan(plan, "safe")
+		safe = printPlan(rt.Out, plan, "safe")
 		doc.Plan = plan
 	}
 
@@ -73,7 +74,7 @@ func (c *DiscoverCmd) Run(ctx context.Context, rt *Runtime) error {
 	// the discovered set is incomplete and marking the missing repos stale
 	// (or deleting them under remove_and_delete) would be destructive.
 	if discovery.AnyFailed(results) {
-		fmt.Println("\nSkipping stale detection: one or more discovery rules failed.")
+		fmt.Fprintln(rt.Out, "\nSkipping stale detection: one or more discovery rules failed.")
 		doc.Stale.Skipped = true
 	} else {
 		cleanup := staleCleanup(ctx, rt, cfg, st)
@@ -89,19 +90,19 @@ func (c *DiscoverCmd) Run(ctx context.Context, rt *Runtime) error {
 			outcome = cleanup.Preview(st, discoveredKeys(discovered), scope)
 		}
 		if outcome.NewlyStale > 0 {
-			fmt.Printf("\n%d newly stale repos\n", outcome.NewlyStale)
+			fmt.Fprintf(rt.Out, "\n%d newly stale repos\n", outcome.NewlyStale)
 		}
 		if !c.Apply && outcome.Reapable > 0 {
-			fmt.Printf("%d stale repos are past the grace period; run with --apply to apply cleanup policy %q\n",
+			fmt.Fprintf(rt.Out, "%d stale repos are past the grace period; run with --apply to apply cleanup policy %q\n",
 				outcome.Reapable, cfg.Cleanup.Policy)
 		}
 		if c.Apply && outcome.Reaped > 0 {
-			fmt.Printf("cleaned up %d stale repos (policy %q)\n", outcome.Reaped, cfg.Cleanup.Policy)
+			fmt.Fprintf(rt.Out, "cleaned up %d stale repos (policy %q)\n", outcome.Reaped, cfg.Cleanup.Policy)
 		}
 		if len(outcome.Kept) > 0 {
-			fmt.Printf("warning: %d stale repos kept their files and stay tracked:\n", len(outcome.Kept))
+			fmt.Fprintf(rt.Out, "warning: %d stale repos kept their files and stay tracked:\n", len(outcome.Kept))
 			for _, key := range slices.Sorted(maps.Keys(outcome.Kept)) {
-				fmt.Printf("  %s: %v\n", key, outcome.Kept[key])
+				fmt.Fprintf(rt.Out, "  %s: %v\n", key, outcome.Kept[key])
 				doc.Stale.Kept = append(doc.Stale.Kept, targetError{key, outcome.Kept[key].Error()})
 			}
 		}
@@ -110,14 +111,14 @@ func (c *DiscoverCmd) Run(ctx context.Context, rt *Runtime) error {
 
 	if !c.Apply {
 		others, err := unmanagedHere(rt, st, "")
-		printPreviewNext(cfg, st, others, plan, safe)
+		printPreviewNext(rt.Out, cfg, st, others, plan, safe)
 		if err != nil {
-			fmt.Printf("(Looking for a background sync another tool installed: %v)\n", err)
+			fmt.Fprintf(rt.Out, "(Looking for a background sync another tool installed: %v)\n", err)
 		}
 		err = rt.finish(doc, nil)
 		return err
 	}
-	fmt.Printf("State updated: %d repos tracked.\n", len(st.Repos))
+	fmt.Fprintf(rt.Out, "State updated: %d repos tracked.\n", len(st.Repos))
 	err = rt.finish(doc, applyErr)
 	return err
 }
@@ -125,7 +126,7 @@ func (c *DiscoverCmd) Run(ctx context.Context, rt *Runtime) error {
 // printPreviewNext says that a preview changed nothing, what would make its
 // changes, and whether anything will without being asked: a background sync
 // applies what reconcile.auto allows, gitstead's or one others installed.
-func printPreviewNext(cfg *config.Config, st *state.State, others []scheduler.Definition, p *reconcile.Plan, safe int) {
+func printPreviewNext(out io.Writer, cfg *config.Config, st *state.State, others []scheduler.Definition, p *reconcile.Plan, safe int) {
 	if len(p.Actions) == 0 {
 		return
 	}
@@ -135,17 +136,17 @@ func printPreviewNext(cfg *config.Config, st *state.State, others []scheduler.De
 			clones++
 		}
 	}
-	fmt.Println("\nThis was a preview: nothing was cloned or changed.")
+	fmt.Fprintln(out, "\nThis was a preview: nothing was cloned or changed.")
 	if clones > 0 {
-		fmt.Printf("%d %s would be cloned.\n", clones, plural(clones, "repo", "repos"))
+		fmt.Fprintf(out, "%d %s would be cloned.\n", clones, plural(clones, "repo", "repos"))
 	}
-	fmt.Printf("  gitstead discover --apply   makes %d of the %d changes: all but moving or deleting directories\n", safe, len(p.Actions))
-	fmt.Println("  gitstead apply              makes them all, asking before moves and deletions")
-	fmt.Println("  gitstead setup              changes which repos are tracked")
-	fmt.Println("  gitstead clone --org <org> --name <word> --save <rule>")
-	fmt.Println("                            tracks more, showing what it finds first")
+	fmt.Fprintf(out, "  gitstead discover --apply   makes %d of the %d changes: all but moving or deleting directories\n", safe, len(p.Actions))
+	fmt.Fprintln(out, "  gitstead apply              makes them all, asking before moves and deletions")
+	fmt.Fprintln(out, "  gitstead setup              changes which repos are tracked")
+	fmt.Fprintln(out, "  gitstead clone --org <org> --name <word> --save <rule>")
+	fmt.Fprintln(out, "                            tracks more, showing what it finds first")
 	if len(st.Schedules) == 0 && len(others) == 0 {
-		fmt.Println("No background sync is installed, so nothing changes until you run one of these.")
+		fmt.Fprintln(out, "No background sync is installed, so nothing changes until you run one of these.")
 		return
 	}
 	var every []string
@@ -162,7 +163,7 @@ func printPreviewNext(cfg *config.Config, st *state.State, others []scheduler.De
 			bySync++
 		}
 	}
-	fmt.Printf("Your background sync (%s) makes %d of them on its next run (reconcile.auto: %s).\n",
+	fmt.Fprintf(out, "Your background sync (%s) makes %d of them on its next run (reconcile.auto: %s).\n",
 		strings.Join(every, ", "), bySync, cfg.Reconcile.Auto)
 }
 

@@ -12,8 +12,6 @@ import (
 	"strings"
 	"time"
 
-	"golang.org/x/term"
-
 	agents "github.com/ashtonian/gitstead/internal/agent"
 	"github.com/ashtonian/gitstead/internal/config"
 	"github.com/ashtonian/gitstead/internal/filelock"
@@ -45,10 +43,11 @@ type claimJSON struct {
 }
 
 func (c *WSClaimCmd) Run(ctx context.Context, rt *Runtime) error {
-	out, restore := answerTo(rt, c.Hook != "")
-	defer restore()
+	answer, chatter := answerTo(rt, c.Hook != "")
+	rt.Out = chatter
+	defer func() { rt.Out = answer }()
 	if c.Hook != "" {
-		in, err := claudeHookInputFor(c.Hook)
+		in, err := claudeHookInputFor(rt.In, c.Hook)
 		if err != nil {
 			return err
 		}
@@ -70,7 +69,7 @@ func (c *WSClaimCmd) Run(ctx context.Context, rt *Runtime) error {
 	if err != nil {
 		return err
 	}
-	holder := agents.Holder{Started: time.Now(), Parent: &parent, Label: c.Label}
+	holder := agents.Holder{Started: rt.Now(), Parent: &parent, Label: c.Label}
 	picked, err := claimReplica(ctx, rt, cfg, st, name, holder)
 	if err != nil {
 		return err
@@ -86,9 +85,9 @@ func (c *WSClaimCmd) Run(ctx context.Context, rt *Runtime) error {
 		return err
 	}
 	if !rt.Quiet && c.Hook == "" {
-		fmt.Fprintf(os.Stderr, "gitstead: claimed %s/%s for a subagent of %s\n", name, picked.Agent, parent.Agent)
+		fmt.Fprintf(rt.Err, "gitstead: claimed %s/%s for a subagent of %s\n", name, picked.Agent, parent.Agent)
 	}
-	_, err = fmt.Fprintln(out, doc.Path)
+	_, err = fmt.Fprintln(answer, doc.Path)
 	return err
 }
 
@@ -225,7 +224,7 @@ func (c *WSWhereCmd) Run(ctx context.Context, rt *Runtime) error {
 		return err
 	}
 	where := strings.TrimSpace(name + " " + agent)
-	fmt.Println(where)
+	fmt.Fprintln(rt.Out, where)
 	return nil
 }
 
@@ -237,10 +236,11 @@ type WSReleaseCmd struct {
 }
 
 func (c *WSReleaseCmd) Run(ctx context.Context, rt *Runtime) error {
-	_, restore := answerTo(rt, c.Hook != "")
-	defer restore()
+	answer, chatter := answerTo(rt, c.Hook != "")
+	rt.Out = chatter
+	defer func() { rt.Out = answer }()
 	if c.Hook != "" {
-		in, err := claudeHookInputFor(c.Hook)
+		in, err := claudeHookInputFor(rt.In, c.Hook)
 		if err != nil {
 			return err
 		}
@@ -276,7 +276,7 @@ func (c *WSReleaseCmd) Run(ctx context.Context, rt *Runtime) error {
 	if !c.Keep {
 		removed, err := reapOnDemand(ctx, rt, cfg, st, name, agent)
 		if err != nil {
-			fmt.Fprintf(os.Stderr, "gitstead: %s/%s released, but %v\n", name, agent, err)
+			fmt.Fprintf(rt.Err, "gitstead: %s/%s released, but %v\n", name, agent, err)
 		}
 		doc["removed"] = removed
 	}
@@ -285,7 +285,7 @@ func (c *WSReleaseCmd) Run(ctx context.Context, rt *Runtime) error {
 		return err
 	}
 	if !rt.Quiet {
-		fmt.Fprintf(os.Stderr, "gitstead: released %s/%s\n", name, agent)
+		fmt.Fprintf(rt.Err, "gitstead: released %s/%s\n", name, agent)
 	}
 	return nil
 }
@@ -365,7 +365,7 @@ func claimReplica(ctx context.Context, rt *Runtime, cfg *config.Config, st *stat
 		// none, another pass would find what this one did.
 		if refused && len(none.Freeable) > 0 && fetched == nil {
 			fetched = none
-			refetchReplicas(ctx, cfg, st, spec, none.Freeable)
+			refetchReplicas(ctx, rt.Err, cfg, st, spec, none.Freeable)
 			continue
 		}
 		if refused {
@@ -395,7 +395,7 @@ func claimReplica(ctx context.Context, rt *Runtime, cfg *config.Config, st *stat
 				return nil, err
 			}
 			unready = append(unready, picked.Agent)
-			fmt.Fprintf(os.Stderr, "gitstead: passing over %s/%s: %v\n", name, picked.Agent, err)
+			fmt.Fprintf(rt.Err, "gitstead: passing over %s/%s: %v\n", name, picked.Agent, err)
 			continue
 		}
 		if vacant {
@@ -406,7 +406,7 @@ func claimReplica(ctx context.Context, rt *Runtime, cfg *config.Config, st *stat
 		if picked.New {
 			found = "was made on a branch holding its last agent's work"
 		}
-		fmt.Fprintf(os.Stderr, "gitstead: %s/%s %s; kept it for that work, claiming another\n", name, picked.Agent, found)
+		fmt.Fprintf(rt.Err, "gitstead: %s/%s %s; kept it for that work, claiming another\n", name, picked.Agent, found)
 	}
 }
 
@@ -468,7 +468,7 @@ func reportLanded(rt *Runtime, name, agent string, archives []state.ArchiveEntry
 		return
 	}
 	for _, a := range archives {
-		fmt.Fprintf(os.Stderr, "gitstead: %s/%s: what its last agent left, merged since or ignored by git, archived to %s (%s)\n", name, agent, tildify(a.Path), a.Work)
+		fmt.Fprintf(rt.Err, "gitstead: %s/%s: what its last agent left, merged since or ignored by git, archived to %s (%s)\n", name, agent, tildify(a.Path), a.Work)
 	}
 }
 
@@ -495,7 +495,7 @@ const refetchLimit = 30 * time.Second
 // couldn't read (NoneFreeError.Freeable) -- saying which it couldn't: those
 // go by what they knew. Fetching one it can't read prunes refs to commits
 // the replica doesn't have.
-func refetchReplicas(ctx context.Context, cfg *config.Config, st *state.State, spec *workspace.Spec, names []string) {
+func refetchReplicas(ctx context.Context, errOut io.Writer, cfg *config.Config, st *state.State, spec *workspace.Spec, names []string) {
 	var targets []workspace.Located
 	for _, agent := range names {
 		targets = append(targets, workspace.OfAgent(spec.Targets(), agent)...)
@@ -505,12 +505,12 @@ func refetchReplicas(ctx context.Context, cfg *config.Config, st *state.State, s
 	results := fetchCopies(fctx, cfg, st, spec, targets, fetchPushed(spec))
 	timedOut := errors.Is(fctx.Err(), context.DeadlineExceeded)
 	if timedOut {
-		fmt.Fprintf(os.Stderr, "gitstead: fetching the replicas of %s that hold work took over %s; going by the last fetch ('gitstead ws fetch %s' has longer)\n", spec.Name, refetchLimit, spec.Name)
+		fmt.Fprintf(errOut, "gitstead: fetching the replicas of %s that hold work took over %s; going by the last fetch ('gitstead ws fetch %s' has longer)\n", spec.Name, refetchLimit, spec.Name)
 		return
 	}
 	for _, r := range results {
 		if r.Err != nil {
-			fmt.Fprintf(os.Stderr, "gitstead: fetching %s: %v\n", r.Path, r.Err)
+			fmt.Fprintf(errOut, "gitstead: fetching %s: %v\n", r.Path, r.Err)
 		}
 	}
 }
@@ -700,18 +700,14 @@ func absDir(dir string) (string, error) {
 	return resolved, nil
 }
 
-// answerTo returns where a command's answer goes: for a hook, the real
-// stdout, the one line the hook reads, with everything else sent to stderr
-// until restore, as --json does.
-func answerTo(rt *Runtime, hook bool) (out io.Writer, restore func()) {
-	if !hook || rt.JSON {
-		restore = func() {}
-		return os.Stdout, restore
+// answerTo returns where a command's answer goes and where the rest of what
+// it prints does. A hook reads one line on stdout, so everything else goes to
+// stderr, as --json has it.
+func answerTo(rt *Runtime, hook bool) (answer, chatter io.Writer) {
+	if hook && !rt.JSON {
+		return rt.Out, rt.Err
 	}
-	stdout := os.Stdout
-	rt.Out, os.Stdout = stdout, os.Stderr
-	restore = func() { os.Stdout = stdout }
-	return stdout, restore
+	return rt.Out, rt.Out
 }
 
 // claudeHookInput is what a Claude Code hook passes on stdin.
@@ -723,14 +719,13 @@ type claudeHookInput struct {
 }
 
 // claudeHookInputFor reads hook's input from stdin.
-func claudeHookInputFor(hook string) (claudeHookInput, error) {
+func claudeHookInputFor(stdin io.Reader, hook string) (claudeHookInput, error) {
 	var in claudeHookInput
-	stdin := int(os.Stdin.Fd())
-	if term.IsTerminal(stdin) {
+	if isTerminal(stdin) {
 		err := fmt.Errorf("--hook %s reads the hook's input on stdin", hook)
 		return in, err
 	}
-	data := readStdin(os.Stdin, 1<<20, 5*time.Second)
+	data := readStdin(stdin, 1<<20, 5*time.Second)
 	err := json.Unmarshal(data, &in)
 	if err != nil {
 		err = fmt.Errorf("reading %s hook input: %w", hook, err)

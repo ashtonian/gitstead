@@ -63,10 +63,10 @@ func (c *AccountsListCmd) Run(ctx context.Context, rt *Runtime) error {
 		return err
 	}
 	if len(accounts) == 0 {
-		fmt.Println("No accounts configured; `gitstead setup` adds them.")
+		fmt.Fprintln(rt.Out, "No accounts configured; `gitstead setup` adds them.")
 		return nil
 	}
-	tw := tabwriter.NewWriter(os.Stdout, 0, 0, 2, ' ', 0)
+	tw := tabwriter.NewWriter(rt.Out, 0, 0, 2, ' ', 0)
 	fmt.Fprintln(tw, "ACCOUNT\tCOVERS\tEMAIL\tKEY\tSIGNING\tFOLDERS")
 	for _, a := range accounts {
 		covers := strings.Join(a.Hosts, ",")
@@ -158,7 +158,7 @@ func (c *AccountsGitconfigCmd) Run(ctx context.Context, rt *Runtime) error {
 	}
 	for _, f := range slices.Sorted(maps.Keys(claims)) {
 		if len(claims[f]) > 1 {
-			fmt.Fprintf(os.Stderr, "warning: %s is left out: accounts %s all put repos there\n", tildify(f), strings.Join(claims[f], ", "))
+			fmt.Fprintf(rt.Err, "warning: %s is left out: accounts %s all put repos there\n", tildify(f), strings.Join(claims[f], ", "))
 		}
 	}
 
@@ -167,18 +167,18 @@ func (c *AccountsGitconfigCmd) Run(ctx context.Context, rt *Runtime) error {
 			err = rt.Emit(doc)
 			return err
 		}
-		fmt.Printf("# %s\n%s", doc.File, doc.Text)
+		fmt.Fprintf(rt.Out, "# %s\n%s", doc.File, doc.Text)
 		for _, a := range doc.Accounts {
 			if a.Skipped != "" {
-				fmt.Printf("\n# %s: skipped, %s\n", a.Name, a.Skipped)
+				fmt.Fprintf(rt.Out, "\n# %s: skipped, %s\n", a.Name, a.Skipped)
 				continue
 			}
-			fmt.Printf("\n# %s\n", a.File)
+			fmt.Fprintf(rt.Out, "\n# %s\n", a.File)
 			for _, k := range slices.Sorted(maps.Keys(a.Config)) {
-				fmt.Printf("#   %s = %s\n", k, a.Config[k])
+				fmt.Fprintf(rt.Out, "#   %s = %s\n", k, a.Config[k])
 			}
 		}
-		fmt.Println("\n--write writes these files; --install also includes the first from your global git config.")
+		fmt.Fprintln(rt.Out, "\n--write writes these files; --install also includes the first from your global git config.")
 		return nil
 	}
 
@@ -208,7 +208,7 @@ func (c *AccountsGitconfigCmd) Run(ctx context.Context, rt *Runtime) error {
 		return err
 	}
 	doc.Written = true
-	fmt.Printf("Wrote %s and %d account file(s) in %s\n", tildify(doc.File), len(includes), tildify(dir))
+	fmt.Fprintf(rt.Out, "Wrote %s and %d account file(s) in %s\n", tildify(doc.File), len(includes), tildify(dir))
 	if c.Install {
 		home, err := os.UserHomeDir()
 		if err != nil {
@@ -221,11 +221,11 @@ func (c *AccountsGitconfigCmd) Run(ctx context.Context, rt *Runtime) error {
 				err = rt.finish(doc, fmt.Errorf("including %s from your global git config: %w", doc.File, err))
 				return err
 			}
-			fmt.Printf("Included it from your global git config (include.path).\n")
+			fmt.Fprintf(rt.Out, "Included it from your global git config (include.path).\n")
 		}
 		doc.Installed = true
 	} else {
-		fmt.Printf("Include it from your global git config to use it:\n  git config --global --add include.path %s\n", doc.File)
+		fmt.Fprintf(rt.Out, "Include it from your global git config to use it:\n  git config --global --add include.path %s\n", doc.File)
 	}
 	err = rt.finish(doc, nil)
 	return err

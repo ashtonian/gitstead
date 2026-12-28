@@ -5,9 +5,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"os"
-
-	"golang.org/x/term"
 
 	"github.com/ashtonian/gitstead/internal/config"
 	"github.com/ashtonian/gitstead/internal/scheduler"
@@ -50,7 +47,7 @@ func (c *BootstrapCmd) Run(ctx context.Context, rt *Runtime) error {
 			}
 		}
 		for _, s := range steps {
-			fmt.Println("would: " + s)
+			fmt.Fprintln(rt.Out, "would: "+s)
 		}
 		err = rt.finish(map[string][]string{"would": steps}, nil)
 		return err
@@ -59,7 +56,7 @@ func (c *BootstrapCmd) Run(ctx context.Context, rt *Runtime) error {
 	// Each step's result, under --json: one document of them all.
 	steps := map[string]json.RawMessage{}
 	step := func(name string, run func(context.Context, *Runtime) error) error {
-		fmt.Printf("\n==> %s\n", name)
+		fmt.Fprintf(rt.Out, "\n==> %s\n", name)
 		doc, err := rt.captured(ctx, run)
 		if len(doc) > 0 {
 			steps[name] = doc
@@ -74,7 +71,7 @@ func (c *BootstrapCmd) Run(ctx context.Context, rt *Runtime) error {
 	if needSetup {
 		// Repos are cloned and the agent installed below, with bootstrap's
 		// own profile and interval.
-		s := &SetupCmd{Yes: rt.JSON || !term.IsTerminal(int(os.Stdin.Fd())), noSchedule: true, noClone: true}
+		s := &SetupCmd{Yes: rt.JSON || !isTerminal(rt.In), noSchedule: true, noClone: true}
 		err = step("setup", s.Run)
 		if err != nil {
 			err = finish(fmt.Errorf("setup: %w", err))
@@ -86,7 +83,7 @@ func (c *BootstrapCmd) Run(ctx context.Context, rt *Runtime) error {
 	// progress (e.g. an unreachable provider shouldn't block local setup).
 	err = step("doctor", (&DoctorCmd{}).Run)
 	if err != nil {
-		fmt.Fprintf(os.Stderr, "doctor reported issues (continuing): %v\n", err)
+		fmt.Fprintf(rt.Err, "doctor reported issues (continuing): %v\n", err)
 	}
 	err = step("discover", (&DiscoverCmd{Apply: true, Tag: c.Profile}).Run)
 	if err != nil {
@@ -110,9 +107,9 @@ func (c *BootstrapCmd) Run(ctx context.Context, rt *Runtime) error {
 		err = step("install-agent", agent.Run)
 		switch {
 		case errors.As(err, &theirs):
-			fmt.Printf("  left alone: %v\n", err)
+			fmt.Fprintf(rt.Out, "  left alone: %v\n", err)
 		case err != nil:
-			fmt.Fprintf(os.Stderr, "install-agent failed (run it later): %v\n", err)
+			fmt.Fprintf(rt.Err, "install-agent failed (run it later): %v\n", err)
 			unfinished = &exitError{exitPartial, fmt.Errorf("bootstrapped, but installing the background sync failed: %w; run gitstead install-agent%s", err, c.scheduleFlags())}
 		}
 	}
@@ -120,14 +117,14 @@ func (c *BootstrapCmd) Run(ctx context.Context, rt *Runtime) error {
 	// Nudge when there's nothing to manage yet (e.g. a freshly init'd config).
 	cfg, cerr := rt.LoadConfig(ctx)
 	if cerr == nil && len(cfg.Providers) == 0 {
-		fmt.Printf("\nNo providers configured yet — add providers + discovery rules to %s, then re-run bootstrap.\n", rt.ConfigPath())
+		fmt.Fprintf(rt.Out, "\nNo providers configured yet — add providers + discovery rules to %s, then re-run bootstrap.\n", rt.ConfigPath())
 	}
 
 	if unfinished != nil {
 		err = finish(unfinished)
 		return err
 	}
-	fmt.Println("\nBootstrap complete.")
+	fmt.Fprintln(rt.Out, "\nBootstrap complete.")
 	err = finish(nil)
 	return err
 }

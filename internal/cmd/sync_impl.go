@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"log/slog"
 	"maps"
-	"os"
 	"slices"
 	"strings"
 	"time"
@@ -48,7 +47,7 @@ func (c *SyncCmd) Run(ctx context.Context, rt *Runtime) error {
 			return err
 		}
 		if !rt.Quiet {
-			fmt.Fprintln(os.Stderr, "Another sync is running, skipping.")
+			fmt.Fprintln(rt.Err, "Another sync is running, skipping.")
 		}
 		err = rt.finish(map[string]string{"skipped": "another sync is running"}, nil)
 		return err
@@ -61,8 +60,8 @@ func (c *SyncCmd) Run(ctx context.Context, rt *Runtime) error {
 	}
 
 	log := rt.Logger(ctx)
-	rotateScheduleLogs(st, os.Getenv(scheduler.LogEnv), log)
-	pruneHookLogs(cfg, st, time.Now(), log)
+	rotateScheduleLogs(st, rt.Getenv(scheduler.LogEnv), log)
+	pruneHookLogs(cfg, st, rt.Now(), log)
 	var failures []syncError
 	tried := 0
 	var doc syncJSON
@@ -73,7 +72,7 @@ func (c *SyncCmd) Run(ctx context.Context, rt *Runtime) error {
 	var results []discovery.DiscoverResult
 	if cfg.Sync.AutoDiscover && !c.NoDiscover {
 		if !rt.Quiet {
-			fmt.Println("Discovering repos (auto-discover enabled)...")
+			fmt.Fprintln(rt.Out, "Discovering repos (auto-discover enabled)...")
 		}
 		results, scope.Discovered, err = discovery.RunDiscovery(ctx, cfg, "", c.Tag)
 		if err != nil {
@@ -136,7 +135,7 @@ func (c *SyncCmd) Run(ctx context.Context, rt *Runtime) error {
 	err = st.Update(ctx, cfg.LockTimeout, func(st *state.State) error {
 		recordCopies(st, outcomes)
 		forgetFleets(cfg, st)
-		st.LastSync = time.Now()
+		st.LastSync = rt.Now()
 		return nil
 	})
 	if err != nil {
@@ -146,7 +145,7 @@ func (c *SyncCmd) Run(ctx context.Context, rt *Runtime) error {
 
 	// Archive retention, once this run's backups and archives are recorded.
 	if cfg.Backup.ArchiveRetention > 0 {
-		pruned, err := pruneArchives(ctx, rt, cfg, st, time.Now(), false)
+		pruned, err := pruneArchives(ctx, rt, cfg, st, rt.Now(), false)
 		doc.Archives = &pruned
 		tried += len(pruned.Deleted) + len(pruned.Failed)
 		for _, f := range pruned.Failed {
@@ -164,7 +163,7 @@ func (c *SyncCmd) Run(ctx context.Context, rt *Runtime) error {
 	// Workspaces shrink once this run has fetched: whether a replica holds
 	// work is asked of its remote.
 	if !c.NoFetch {
-		retired, kept := shrinkWorkspaces(ctx, rt, cfg, st, time.Now())
+		retired, kept := shrinkWorkspaces(ctx, rt, cfg, st, rt.Now())
 		doc.RetiredReplicas = retired
 		tried += len(retired) + len(kept)
 		for _, k := range kept {
@@ -178,7 +177,7 @@ func (c *SyncCmd) Run(ctx context.Context, rt *Runtime) error {
 	// Where the requests ws publish opened stand. One that can't be read
 	// keeps what was last read of it, and is no reason for the sync to fail.
 	if !c.NoFetch {
-		requests, requestsErr := refreshRequests(ctx, rt, cfg, st, c.requestsDue(cfg, st, pass, rt.now()))
+		requests, requestsErr := refreshRequests(ctx, rt, cfg, st, c.requestsDue(cfg, st, pass, rt.Now()))
 		if requestsErr != nil {
 			return requestsErr
 		}
@@ -262,28 +261,28 @@ func (c *SyncCmd) Run(ctx context.Context, rt *Runtime) error {
 	logEvent(ctx, rt, "sync", "", fmt.Sprintf("fetched=%d backed_up=%d mirrored=%d failed=%d skipped_recent=%d skipped_locked=%d maintained=%d temp_pack_bytes=%d archives_pruned=%d replicas_retired=%d",
 		fetched, backedUp, mirrored, len(failures), skippedRecent, skippedLocked, maintained, tempPackBytes, pruned, len(doc.RetiredReplicas)))
 	if !rt.Quiet {
-		fmt.Printf("Synced: %d fetched, %d skipped (recent), %d skipped (locked), %d failed, %d backed up",
+		fmt.Fprintf(rt.Out, "Synced: %d fetched, %d skipped (recent), %d skipped (locked), %d failed, %d backed up",
 			fetched, skippedRecent, skippedLocked, len(failures), backedUp)
 		if updated > 0 {
-			fmt.Printf(", %d fast-forwarded", updated)
+			fmt.Fprintf(rt.Out, ", %d fast-forwarded", updated)
 		}
 		if mirrored > 0 {
-			fmt.Printf(", %d mirrored", mirrored)
+			fmt.Fprintf(rt.Out, ", %d mirrored", mirrored)
 		}
 		if tempPackBytes > 0 {
-			fmt.Printf(", %s of temporary packs removed", gitops.FormatBytes(tempPackBytes))
+			fmt.Fprintf(rt.Out, ", %s of temporary packs removed", gitops.FormatBytes(tempPackBytes))
 		}
 		if pruned > 0 {
-			fmt.Printf(", %d archives pruned (%s)", pruned, gitops.FormatBytes(doc.Archives.Bytes))
+			fmt.Fprintf(rt.Out, ", %d archives pruned (%s)", pruned, gitops.FormatBytes(doc.Archives.Bytes))
 		}
 		if len(doc.RetiredReplicas) > 0 {
 			replicas := plural(len(doc.RetiredReplicas), "idle replica", "idle replicas")
-			fmt.Printf(", %d %s retired (%s)", len(doc.RetiredReplicas), replicas, strings.Join(doc.RetiredReplicas, ", "))
+			fmt.Fprintf(rt.Out, ", %d %s retired (%s)", len(doc.RetiredReplicas), replicas, strings.Join(doc.RetiredReplicas, ", "))
 		}
-		fmt.Println()
+		fmt.Fprintln(rt.Out)
 	}
 	for _, e := range failures {
-		fmt.Fprintf(os.Stderr, "  %s: %v%s\n", e.repo, e.err, streakNote(st, e.tracked))
+		fmt.Fprintf(rt.Err, "  %s: %v%s\n", e.repo, e.err, streakNote(st, e.tracked))
 	}
 	doc.Changes, doc.Copies = rt.changes, copiesJSON(outcomes)
 	doc.Fetched, doc.SkippedRecent, doc.SkippedLocked, doc.BackedUp, doc.Mirrored = fetched, skippedRecent, skippedLocked, backedUp, mirrored

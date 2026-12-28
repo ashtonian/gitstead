@@ -4,7 +4,6 @@ import (
 	"context"
 	"fmt"
 	"maps"
-	"os"
 	"slices"
 
 	"golang.org/x/sync/errgroup"
@@ -76,11 +75,11 @@ func (c *MaintainCmd) Run(ctx context.Context, rt *Runtime) error {
 		switch {
 		case o.upkeepErr != nil:
 			failed++
-			fmt.Fprintf(os.Stderr, "  %s: %v\n", o.job.label, o.upkeepErr)
+			fmt.Fprintf(rt.Err, "  %s: %v\n", o.job.label, o.upkeepErr)
 		case o.upkeepSkipped != "":
 			skipped++
 			if !rt.Quiet {
-				fmt.Printf("  %s: skipped, %s\n", o.job.label, o.upkeepSkipped)
+				fmt.Fprintf(rt.Out, "  %s: skipped, %s\n", o.job.label, o.upkeepSkipped)
 			}
 		case o.upkeep.Maintained:
 			maintained++
@@ -93,14 +92,14 @@ func (c *MaintainCmd) Run(ctx context.Context, rt *Runtime) error {
 			logEvent(ctx, rt, "maintain", o.job.repoKey, fmt.Sprintf("path=%s temp_packs=%d bytes=%d", o.job.path, len(o.upkeep.Removed), o.upkeep.Bytes))
 		}
 		if !rt.Quiet {
-			fmt.Printf("  %s: %s %d temporary packs, %s\n", o.job.label, verb, len(o.upkeep.Removed), gitops.FormatBytes(o.upkeep.Bytes))
+			fmt.Fprintf(rt.Out, "  %s: %s %d temporary packs, %s\n", o.job.label, verb, len(o.upkeep.Removed), gitops.FormatBytes(o.upkeep.Bytes))
 		}
 	}
 	if !rt.Quiet {
 		if c.DryRun {
-			fmt.Printf("Would remove %s of temporary packs from %d copies.\n", gitops.FormatBytes(bytes), len(jobs))
+			fmt.Fprintf(rt.Out, "Would remove %s of temporary packs from %d copies.\n", gitops.FormatBytes(bytes), len(jobs))
 		} else {
-			fmt.Printf("Upkeep: %d copies, %s of temporary packs removed, %d maintained, %d skipped (busy), %d failed.\n",
+			fmt.Fprintf(rt.Out, "Upkeep: %d copies, %s of temporary packs removed, %d maintained, %d skipped (busy), %d failed.\n",
 				len(jobs), gitops.FormatBytes(bytes), maintained, skipped, failed)
 		}
 	}

@@ -3,6 +3,7 @@ package cmd
 import (
 	"context"
 	"fmt"
+	"io"
 	"sort"
 	"strings"
 
@@ -15,21 +16,21 @@ import (
 
 // printRestoreSteps prints the commands that restore backup b by hand onto the
 // copy at localPath.
-func printRestoreSteps(localPath, label string, b gitops.BackupInfo) {
-	fmt.Printf("To restore backup %s of %s (onto a clean tree):\n", b.ID, label)
-	fmt.Printf("  cd %s\n", shellutil.Quote(localPath))
+func printRestoreSteps(out io.Writer, localPath, label string, b gitops.BackupInfo) {
+	fmt.Fprintf(out, "To restore backup %s of %s (onto a clean tree):\n", b.ID, label)
+	fmt.Fprintf(out, "  cd %s\n", shellutil.Quote(localPath))
 	for _, cmd := range b.RestoreCommands() {
-		fmt.Printf("  %s\n", cmd)
+		fmt.Fprintf(out, "  %s\n", cmd)
 	}
 	if b.Meta != nil && len(b.Meta.Skipped) > 0 {
-		fmt.Printf("  (not in this backup: %s)\n", skippedSummary(b.Meta.Skipped))
+		fmt.Fprintf(out, "  (not in this backup: %s)\n", skippedSummary(b.Meta.Skipped))
 	}
-	fmt.Println()
+	fmt.Fprintln(out)
 }
 
 // restoreBackup restores b for the copy at localPath into a scratch directory,
 // onto the copy itself, or prints how to, and says which.
-func restoreBackup(ctx context.Context, localPath, label string, b gitops.BackupInfo, into string, apply, force bool) (restoreJSON, error) {
+func restoreBackup(ctx context.Context, out io.Writer, localPath, label string, b gitops.BackupInfo, into string, apply, force bool) (restoreJSON, error) {
 	doc := restoreJSON{Target: label, Path: localPath, Backup: backupInfoJSON(b)}
 	err := func() error {
 		switch {
@@ -41,7 +42,7 @@ func restoreBackup(ctx context.Context, localPath, label string, b gitops.Backup
 				return err
 			}
 			doc.Into = into
-			fmt.Printf("Restored backup %s of %s into %s.\n", b.ID, label, into)
+			fmt.Fprintf(out, "Restored backup %s of %s into %s.\n", b.ID, label, into)
 		case apply:
 			if !force {
 				rs, err := gitops.GetStatus(ctx, localPath)
@@ -61,9 +62,9 @@ func restoreBackup(ctx context.Context, localPath, label string, b gitops.Backup
 				return err
 			}
 			doc.Applied = true
-			fmt.Printf("Applied backup %s onto %s.\n", b.ID, label)
+			fmt.Fprintf(out, "Applied backup %s onto %s.\n", b.ID, label)
 		default:
-			printRestoreSteps(localPath, label, b)
+			printRestoreSteps(out, localPath, label, b)
 		}
 		return nil
 	}()
@@ -90,7 +91,7 @@ func (c *RestoreCmd) Run(ctx context.Context, rt *Runtime) error {
 	if err != nil {
 		return err
 	}
-	doc, err := restoreBackup(ctx, repo.LocalPath, key, b, c.Into, c.Apply, c.Force)
+	doc, err := restoreBackup(ctx, rt.Out, repo.LocalPath, key, b, c.Into, c.Apply, c.Force)
 	err = rt.finish(doc, err)
 	return err
 }

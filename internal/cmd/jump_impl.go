@@ -4,12 +4,11 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"os/exec"
 	"runtime"
 	"strings"
-
-	"golang.org/x/term"
 
 	"github.com/ashtonian/gitstead/internal/config"
 	"github.com/ashtonian/gitstead/internal/jump"
@@ -76,7 +75,7 @@ func (c *PathCmd) Run(ctx context.Context, rt *Runtime) error {
 		err = rt.Emit(targetJSON(t))
 		return err
 	}
-	fmt.Println(t.Path)
+	fmt.Fprintln(rt.Out, t.Path)
 	return nil
 }
 
@@ -102,10 +101,9 @@ func (c *CdCmd) Run(ctx context.Context, rt *Runtime) error {
 		err = rt.Emit(targetJSON(t))
 		return err
 	}
-	fmt.Println(t.Path)
-	fd := os.Stdout.Fd()
-	if term.IsTerminal(int(fd)) {
-		fmt.Fprintf(os.Stderr, "gitstead can't change your shell's directory itself; add `eval \"$(gitstead shell-init %s)\"` to your shell's rc file and `gitstead cd` will.\n", shellName())
+	fmt.Fprintln(rt.Out, t.Path)
+	if isTerminal(rt.Out) {
+		fmt.Fprintf(rt.Err, "gitstead can't change your shell's directory itself; add `eval \"$(gitstead shell-init %s)\"` to your shell's rc file and `gitstead cd` will.\n", shellName(rt.Getenv))
 	}
 	return nil
 }
@@ -134,25 +132,25 @@ func (c *OpenCmd) Run(ctx context.Context, rt *Runtime) error {
 	if err != nil {
 		return err
 	}
-	editor := editorFor(cfg)
+	editor := editorFor(rt.Getenv, cfg)
 	if editor == "" {
 		err = errors.New("no editor: set editor in config, or $VISUAL or $EDITOR")
 		return err
 	}
-	err = runEditor(editor, t.Path, t.Path)
+	err = runEditor(rt.In, rt.Out, rt.Err, editor, t.Path, t.Path)
 	return err
 }
 
 // editorFor is the editor to open things in: config's editor, else $VISUAL,
 // else $EDITOR; "" when none is set. cfg may be nil.
-func editorFor(cfg *config.Config) string {
+func editorFor(getenv func(string) string, cfg *config.Config) string {
 	editor := ""
 	if cfg != nil {
 		editor = cfg.Editor
 	}
 	for _, v := range []string{"VISUAL", "EDITOR"} {
 		if editor == "" {
-			editor = os.Getenv(v)
+			editor = getenv(v)
 		}
 	}
 	return editor
@@ -161,10 +159,10 @@ func editorFor(cfg *config.Config) string {
 // runEditor runs editor on path, from dir, on this terminal. The editor is a
 // shell command, so "code -n" works; the path goes in as an argument of its
 // own, never read by the shell.
-func runEditor(editor, path, dir string) error {
+func runEditor(in io.Reader, out, errOut io.Writer, editor, path, dir string) error {
 	cmd := exec.Command("/bin/sh", "-c", editor+` "$1"`, "gitstead-edit", path)
 	cmd.Dir = dir
-	cmd.Stdin, cmd.Stdout, cmd.Stderr = os.Stdin, os.Stdout, os.Stderr
+	cmd.Stdin, cmd.Stdout, cmd.Stderr = in, out, errOut
 	err := cmd.Run()
 	if err != nil {
 		err = fmt.Errorf("%s: %w", editor, err)
@@ -222,7 +220,7 @@ func (c *ShellInitCmd) Run(ctx context.Context, rt *Runtime) error {
 	bin = shellutil.Quote(bin)
 	switch c.Shell {
 	case "fish":
-		fmt.Printf(`# gitstead shell integration: gitstead cd <query> changes directory.
+		fmt.Fprintf(rt.Out, `# gitstead shell integration: gitstead cd <query> changes directory.
 function gitstead
     if test (count $argv) -gt 0; and test $argv[1] = cd
         set -l dir (command gitstead path $argv[2..-1]); and cd $dir
@@ -246,7 +244,7 @@ complete -f -c gitstead -a "(__complete_gitstead)"
 			// the completion system (compinit) loaded first.
 			compinit = "(( $+functions[compdef] )) || { autoload -U +X compinit && compinit }\nautoload -U +X bashcompinit && bashcompinit\n"
 		}
-		fmt.Printf(`# gitstead shell integration: gitstead cd <query> changes directory.
+		fmt.Fprintf(rt.Out, `# gitstead shell integration: gitstead cd <query> changes directory.
 gitstead() {
   if [ "$1" = cd ]; then
     shift
@@ -264,8 +262,8 @@ gitstead() {
 }
 
 // shellName is the user's shell's name, for instructions.
-func shellName() string {
-	sh := os.Getenv("SHELL")
+func shellName(getenv func(string) string) string {
+	sh := getenv("SHELL")
 	i := strings.LastIndex(sh, "/")
 	if i >= 0 {
 		sh = sh[i+1:]

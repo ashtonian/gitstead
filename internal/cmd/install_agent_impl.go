@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"maps"
 	"os"
 	"os/exec"
@@ -58,10 +59,10 @@ func (c *InstallAgentCmd) Run(ctx context.Context, rt *Runtime) error {
 
 	switch {
 	case c.List:
-		err = rt.finish(scheduleList(st), listSchedules(st))
+		err = rt.finish(scheduleList(st), listSchedules(rt.Out, st))
 		return err
 	case c.Uninstall:
-		doc, err := c.uninstall(ctx, cfg, st, host)
+		doc, err := c.uninstall(ctx, rt.Out, cfg, st, host)
 		err = rt.finish(doc, err)
 		return err
 	}
@@ -121,7 +122,7 @@ func (c *InstallAgentCmd) install(ctx context.Context, rt *Runtime, cfg *config.
 			continue
 		}
 		actions, err := host.Uninstall(scheduler.Schedule{Name: other.Name, Kind: other.Kind, Daemon: other.Daemon}, c.Print)
-		printActions("remove the "+string(other.Kind)+" schedule another tool installed", actions)
+		printActions(rt.Out, "remove the "+string(other.Kind)+" schedule another tool installed", actions)
 		doc.Actions = append(doc.Actions, actions...)
 		if err != nil {
 			err = fmt.Errorf("removing another tool's %s schedule %q: %w", other.Kind, other.Name, err)
@@ -133,7 +134,7 @@ func (c *InstallAgentCmd) install(ctx context.Context, rt *Runtime, cfg *config.
 	old := st.Schedules[s.Name]
 	if old != nil && (scheduler.Kind(old.Kind) != s.Kind || old.Daemon != s.Daemon) {
 		actions, err := host.Uninstall(scheduleOf(old), c.Print)
-		printActions("remove the "+old.Kind+" schedule", actions)
+		printActions(rt.Out, "remove the "+old.Kind+" schedule", actions)
 		doc.Actions = append(doc.Actions, actions...)
 		if err != nil {
 			err = fmt.Errorf("removing the %s schedule %q: %w", old.Kind, old.Name, err)
@@ -143,8 +144,8 @@ func (c *InstallAgentCmd) install(ctx context.Context, rt *Runtime, cfg *config.
 	actions, err := host.Install(s, c.Print)
 	doc.Actions = append(doc.Actions, actions...)
 	if c.Print {
-		printActions(fmt.Sprintf("install plan (%s)", s.Kind), actions)
-		printNotes(notes)
+		printActions(rt.Out, fmt.Sprintf("install plan (%s)", s.Kind), actions)
+		printNotes(rt.Out, notes)
 		doc.Notes = notes
 		return doc, err
 	}
@@ -152,10 +153,10 @@ func (c *InstallAgentCmd) install(ctx context.Context, rt *Runtime, cfg *config.
 		err = fmt.Errorf("installing the %s schedule %q: %w", s.Kind, s.Name, err)
 		return doc, err
 	}
-	printActions(fmt.Sprintf("Installed schedule %q (%s)", s.Name, s.Kind), actions)
+	printActions(rt.Out, fmt.Sprintf("Installed schedule %q (%s)", s.Name, s.Kind), actions)
 
 	err = st.Update(ctx, cfg.LockTimeout, func(st *state.State) error {
-		st.Schedules[s.Name] = recordOf(s, time.Now())
+		st.Schedules[s.Name] = recordOf(s, rt.Now())
 		return nil
 	})
 	if err != nil {
@@ -164,9 +165,9 @@ func (c *InstallAgentCmd) install(ctx context.Context, rt *Runtime, cfg *config.
 	}
 
 	notes = append(notes, c.afterInstall(s, host)...)
-	printNotes(notes)
+	printNotes(rt.Out, notes)
 	doc.Notes = notes
-	fmt.Printf("\ngitstead will sync %s every %s. Check it with `gitstead doctor`; remove it with `gitstead install-agent --uninstall --name %s`.\n",
+	fmt.Fprintf(rt.Out, "\ngitstead will sync %s every %s. Check it with `gitstead doctor`; remove it with `gitstead install-agent --uninstall --name %s`.\n",
 		describeSelection(s.Sync), s.Every(), s.Name)
 	return doc, nil
 }
@@ -190,7 +191,7 @@ func (c *InstallAgentCmd) schedule(rt *Runtime) (scheduler.Schedule, []string, e
 			return scheduler.Schedule{}, nil, err
 		}
 	}
-	env, notes := scheduler.CaptureEnv(os.Getenv)
+	env, notes := scheduler.CaptureEnv(rt.Getenv)
 	var global []string
 	if rt.Config != "" {
 		global = append(global, "--config", config.ExpandHome(rt.Config))
@@ -254,7 +255,7 @@ func (c *InstallAgentCmd) afterInstall(s scheduler.Schedule, host scheduler.Host
 	return nil
 }
 
-func (c *InstallAgentCmd) uninstall(ctx context.Context, cfg *config.Config, st *state.State, host scheduler.Host) (scheduleJSON, error) {
+func (c *InstallAgentCmd) uninstall(ctx context.Context, out io.Writer, cfg *config.Config, st *state.State, host scheduler.Host) (scheduleJSON, error) {
 	s := scheduler.Schedule{Name: c.Name, Kind: scheduler.Kind(c.Kind), Daemon: c.Daemon}
 	rec := st.Schedules[c.Name]
 	if rec != nil {
@@ -282,14 +283,14 @@ func (c *InstallAgentCmd) uninstall(ctx context.Context, cfg *config.Config, st 
 	actions, err := host.Uninstall(s, c.Print)
 	doc := scheduleJSON{Name: s.Name, Kind: string(s.Kind), Planned: c.Print, Actions: append([]string{}, actions...)}
 	if c.Print {
-		printActions(fmt.Sprintf("uninstall plan (%s)", s.Kind), actions)
+		printActions(out, fmt.Sprintf("uninstall plan (%s)", s.Kind), actions)
 		return doc, err
 	}
 	if err != nil {
 		err = fmt.Errorf("removing the %s schedule %q: %w", s.Kind, s.Name, err)
 		return doc, err
 	}
-	printActions(fmt.Sprintf("Removed schedule %q (%s)", s.Name, s.Kind), actions)
+	printActions(out, fmt.Sprintf("Removed schedule %q (%s)", s.Name, s.Kind), actions)
 	err = st.Update(ctx, cfg.LockTimeout, func(st *state.State) error {
 		delete(st.Schedules, c.Name)
 		return nil
@@ -347,12 +348,12 @@ func (e *unmanagedError) Error() string {
 	return note
 }
 
-func listSchedules(st *state.State) error {
+func listSchedules(out io.Writer, st *state.State) error {
 	if len(st.Schedules) == 0 {
-		fmt.Println("No schedules installed. Add one with `gitstead install-agent`.")
+		fmt.Fprintln(out, "No schedules installed. Add one with `gitstead install-agent`.")
 		return nil
 	}
-	tw := tabwriter.NewWriter(os.Stdout, 0, 4, 2, ' ', 0)
+	tw := tabwriter.NewWriter(out, 0, 4, 2, ' ', 0)
 	fmt.Fprintln(tw, "NAME\tKIND\tEVERY\tSYNCS\tBINARY")
 	for _, name := range slices.Sorted(maps.Keys(st.Schedules)) {
 		s := st.Schedules[name]
@@ -432,16 +433,16 @@ func describeSelection(sync []string) string {
 	return joined
 }
 
-func printActions(title string, actions []string) {
-	fmt.Printf("%s:\n", title)
+func printActions(out io.Writer, title string, actions []string) {
+	fmt.Fprintf(out, "%s:\n", title)
 	for _, a := range actions {
-		fmt.Printf("  - %s\n", a)
+		fmt.Fprintf(out, "  - %s\n", a)
 	}
 }
 
-func printNotes(notes []string) {
+func printNotes(out io.Writer, notes []string) {
 	for _, n := range notes {
-		fmt.Printf("Note: %s\n", n)
+		fmt.Fprintf(out, "Note: %s\n", n)
 	}
 }
 

@@ -48,7 +48,7 @@ func (c *ManifestExportCmd) Run(ctx context.Context, rt *Runtime) error {
 			err = rt.Emit(m)
 			return err
 		}
-		_, err = os.Stdout.Write(out)
+		_, err = rt.Out.Write(out)
 		return err
 	}
 	err = os.WriteFile(config.ExpandHome(c.Out), out, 0o600)
@@ -56,7 +56,7 @@ func (c *ManifestExportCmd) Run(ctx context.Context, rt *Runtime) error {
 		return err
 	}
 	if !rt.Quiet {
-		fmt.Printf("Exported %d repos to %s\n", len(m.Repos), c.Out)
+		fmt.Fprintf(rt.Out, "Exported %d repos to %s\n", len(m.Repos), c.Out)
 	}
 	if rt.JSON {
 		err = rt.Emit(map[string]any{"path": config.ExpandHome(c.Out), "repos": len(m.Repos)})
@@ -144,10 +144,10 @@ func (c *ManifestImportCmd) Run(ctx context.Context, rt *Runtime) error {
 		added++
 	}
 	if !c.DryRun {
-		fmt.Printf("Imported %d repos (%d already tracked)\n", added, skipped)
+		fmt.Fprintf(rt.Out, "Imported %d repos (%d already tracked)\n", added, skipped)
 	}
 	for _, err := range errs {
-		fmt.Fprintf(os.Stderr, "  %v\n", err)
+		fmt.Fprintf(rt.Err, "  %v\n", err)
 		rt.noteError(c.File, err)
 	}
 	err = rt.finishChanges(outcome(len(errs), added+len(errs), "manifest entries could not be imported"))
@@ -199,7 +199,7 @@ func keepBinding(ctx context.Context, rt *Runtime, cfg *config.Config, key strin
 		err = fmt.Errorf("its account or key must be kept in config, but adding it to %s's repos: failed (%w); add the entry there yourself, or point manifest: at a file to keep it in", rt.ConfigPath(), err)
 		return err
 	}
-	fmt.Printf("  Added %s to %s's repos:, for its account or key\n", key, rt.ConfigPath())
+	fmt.Fprintf(rt.Out, "  Added %s to %s's repos:, for its account or key\n", key, rt.ConfigPath())
 	return nil
 }
 
@@ -286,7 +286,7 @@ func (c *ManifestSaveCmd) Run(ctx context.Context, rt *Runtime) error {
 		Repos    []config.ManualRepo `json:"repos"`
 	}{cfg.Manifest, false, entries}
 	if len(entries) == 0 {
-		fmt.Println("Every repo tracked by hand is already in config or the manifest.")
+		fmt.Fprintln(rt.Out, "Every repo tracked by hand is already in config or the manifest.")
 		doc.Repos = []config.ManualRepo{}
 		err = rt.finish(doc, nil)
 		return err
@@ -297,20 +297,20 @@ func (c *ManifestSaveCmd) Run(ctx context.Context, rt *Runtime) error {
 			return err
 		}
 		if cfg.Manifest == "" {
-			fmt.Fprintln(os.Stderr, "No manifest: in config; these repos: entries make other machines track them too:")
+			fmt.Fprintln(rt.Err, "No manifest: in config; these repos: entries make other machines track them too:")
 		}
 		out, err := yaml.Marshal(config.Manifest{Repos: entries})
 		if err != nil {
 			return err
 		}
-		_, err = os.Stdout.Write(out)
+		_, err = rt.Out.Write(out)
 		return err
 	}
 	err = recordInManifest(ctx, cfg, st, keys...)
 	if err != nil {
 		return err
 	}
-	fmt.Printf("Saved %d repos in %s\n", len(entries), tildify(cfg.Manifest))
+	fmt.Fprintf(rt.Out, "Saved %d repos in %s\n", len(entries), tildify(cfg.Manifest))
 	doc.Saved = true
 	err = rt.finish(doc, nil)
 	return err

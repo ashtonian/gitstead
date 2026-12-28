@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"io"
 	"maps"
 	"os"
 	"path/filepath"
@@ -498,7 +499,7 @@ func (c *RemoteSyncCmd) Run(ctx context.Context, rt *Runtime) error {
 		errs := o.failed()
 		if len(errs) > 0 {
 			failed++
-			fmt.Fprintf(os.Stderr, "  %s: %v\n", o.job.label, errors.Join(errs...))
+			fmt.Fprintf(rt.Err, "  %s: %v\n", o.job.label, errors.Join(errs...))
 			continue
 		}
 		if !o.offsitePlanned() {
@@ -507,12 +508,12 @@ func (c *RemoteSyncCmd) Run(ctx context.Context, rt *Runtime) error {
 		pushed++
 		if !rt.Quiet || c.DryRun {
 			if !o.offsitePlan.Empty() {
-				fmt.Printf("  %s: %s\n", o.job.label, describeOffsite(o.offsitePlan, c.DryRun))
+				fmt.Fprintf(rt.Out, "  %s: %s\n", o.job.label, describeOffsite(o.offsitePlan, c.DryRun))
 			}
 			for _, path := range slices.Sorted(maps.Keys(o.offsiteSubs)) {
 				plan := o.offsiteSubs[path].plan
 				if !plan.Empty() {
-					fmt.Printf("  %s, submodule %s: %s\n", o.job.label, path, describeOffsite(plan, c.DryRun))
+					fmt.Fprintf(rt.Out, "  %s, submodule %s: %s\n", o.job.label, path, describeOffsite(plan, c.DryRun))
 				}
 			}
 		}
@@ -522,7 +523,7 @@ func (c *RemoteSyncCmd) Run(ctx context.Context, rt *Runtime) error {
 		if c.DryRun {
 			verb = "Would update"
 		}
-		fmt.Printf("%s offsite copies of %d of %d working copies\n", verb, pushed, len(outcomes))
+		fmt.Fprintf(rt.Out, "%s offsite copies of %d of %d working copies\n", verb, pushed, len(outcomes))
 	}
 	err = rt.finish(copiesJSON(outcomes), outcome(failed, len(outcomes), "working copies failed to go offsite"))
 	return err
@@ -575,7 +576,7 @@ func listOffsite(ctx context.Context, rt *Runtime, cfg *config.Config, st *state
 		cancel()
 		if err != nil {
 			failed++
-			fmt.Fprintf(os.Stderr, "  %s: %v\n", key, err)
+			fmt.Fprintf(rt.Err, "  %s: %v\n", key, err)
 			continue
 		}
 		listed++
@@ -583,10 +584,10 @@ func listOffsite(ctx context.Context, rt *Runtime, cfg *config.Config, st *state
 			continue
 		}
 		doc[key] = refs
-		printOffsiteRefs(key, refs)
+		printOffsiteRefs(rt.Out, key, refs)
 	}
 	if listed > 0 {
-		fmt.Println(`
+		fmt.Fprintln(rt.Out, `
 Restore from inside a clone of the repo (a submodule's, from inside it):
   uncommitted work:   git fetch <remote> <.../wip/<id>> && git stash apply --index FETCH_HEAD
   a visible WIP ref:  git fetch <remote> <refs/heads/gitstead/wip/...> && git cherry-pick --no-commit FETCH_HEAD
@@ -663,17 +664,17 @@ func offsiteRefsAt(ctx context.Context, path, remoteTmpl string, id repourl.Iden
 	return refs, nil
 }
 
-func printOffsiteRefs(key string, refs remoteRefs) {
+func printOffsiteRefs(out io.Writer, key string, refs remoteRefs) {
 	if len(refs.Refs) > 0 {
-		fmt.Printf("%s (%s):\n", key, refs.Remote)
+		fmt.Fprintf(out, "%s (%s):\n", key, refs.Remote)
 		for _, ref := range refs.Refs {
-			fmt.Printf("  %s\n", ref)
+			fmt.Fprintf(out, "  %s\n", ref)
 		}
 	}
 	for _, sub := range slices.Sorted(maps.Keys(refs.Submodules)) {
-		fmt.Printf("%s, submodule %s (%s):\n", key, sub, refs.Submodules[sub].Remote)
+		fmt.Fprintf(out, "%s, submodule %s (%s):\n", key, sub, refs.Submodules[sub].Remote)
 		for _, ref := range refs.Submodules[sub].Refs {
-			fmt.Printf("  %s\n", ref)
+			fmt.Fprintf(out, "  %s\n", ref)
 		}
 	}
 }

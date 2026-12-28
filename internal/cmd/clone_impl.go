@@ -5,14 +5,12 @@ import (
 	"errors"
 	"fmt"
 	"maps"
-	"os"
 	"path/filepath"
 	"regexp"
 	"slices"
 	"strings"
 
 	"charm.land/huh/v2"
-	"golang.org/x/term"
 
 	"github.com/ashtonian/gitstead/internal/config"
 	"github.com/ashtonian/gitstead/internal/discovery"
@@ -91,14 +89,14 @@ func addByHand(ctx context.Context, rt *Runtime, cfg *config.Config, st *state.S
 	seen := reconcile.Observe(ctx, reconcile.RepoPaths(desired, st), 1, cfg.Sync.InspectTimeout)
 	plan := reconcile.PlanRepos(desired, st, seen, false)
 	if dryRun {
-		printPlan(plan, "all")
+		printPlan(rt.Out, plan, "all")
 		err := blockedErr(plan)
 		return err
 	}
-	printDriftAndBlocked(plan)
+	printDriftAndBlocked(rt.Out, plan)
 	results := plan.Apply(ctx, reconcileEnv(cfg, st), reconcile.All)
 	rt.noteChanges(ctx, plan, results)
-	printResults(results, resultsEach)
+	printResults(rt.Out, rt.Err, results, resultsEach)
 	err := errors.Join(changesOutcome(results, plan), recordInManifest(ctx, cfg, st, d.Key))
 	return err
 }
@@ -138,7 +136,7 @@ func (c *CloneCmd) cloneSelection(ctx context.Context, rt *Runtime) error {
 	}
 
 	if !rt.Quiet {
-		fmt.Printf("Searching %s on %s...\n", c.what(), provider.Host())
+		fmt.Fprintf(rt.Out, "Searching %s on %s...\n", c.what(), provider.Host())
 	}
 	results, discovered, err := discovery.RunDiscovery(ctx, trial, rule.Name, "")
 	if err != nil {
@@ -149,10 +147,10 @@ func (c *CloneCmd) cloneSelection(ctx context.Context, rt *Runtime) error {
 			return r.Err
 		}
 		for _, w := range r.Warnings {
-			fmt.Fprintf(os.Stderr, "warning: %s\n", w)
+			fmt.Fprintf(rt.Err, "warning: %s\n", w)
 		}
 		for _, why := range r.Incomplete {
-			fmt.Fprintf(os.Stderr, "warning: the search may be missing repos: %s\n", why)
+			fmt.Fprintf(rt.Err, "warning: the search may be missing repos: %s\n", why)
 		}
 	}
 	var found, tracked []string
@@ -163,24 +161,24 @@ func (c *CloneCmd) cloneSelection(ctx context.Context, rt *Runtime) error {
 			found = append(found, key)
 		}
 	}
-	fmt.Printf("%d %s match", len(discovered), plural(len(discovered), "repo", "repos"))
+	fmt.Fprintf(rt.Out, "%d %s match", len(discovered), plural(len(discovered), "repo", "repos"))
 	if len(tracked) > 0 {
-		fmt.Printf(", %d tracked already", len(tracked))
+		fmt.Fprintf(rt.Out, ", %d tracked already", len(tracked))
 	}
-	fmt.Println(":")
+	fmt.Fprintln(rt.Out, ":")
 	for _, key := range found {
-		fmt.Printf("  + %s\n", key)
+		fmt.Fprintf(rt.Out, "  + %s\n", key)
 	}
 	if c.DryRun {
 		err = rt.finish(map[string]any{"rule": rule.Name, "provider": provider.Name, "new": nonNil(found), "tracked": nonNil(tracked)}, nil)
 		return err
 	}
 
-	interactive := !rt.JSON && term.IsTerminal(int(os.Stdin.Fd()))
+	interactive := !rt.JSON && isTerminal(rt.In)
 	if interactive && len(found) > 0 {
-		kept, err := chooseClones(found)
+		kept, err := chooseClones(rt, found)
 		if errors.Is(err, huh.ErrUserAborted) || err == nil && len(kept) == 0 {
-			fmt.Println("Cancelled; nothing cloned.")
+			fmt.Fprintln(rt.Out, "Cancelled; nothing cloned.")
 			return nil
 		}
 		if err != nil {
@@ -199,15 +197,15 @@ func (c *CloneCmd) cloneSelection(ctx context.Context, rt *Runtime) error {
 	save := c.Save != ""
 	if !save && !c.NoSave && interactive {
 		save = true
-		err := huh.NewConfirm().
+		err := rt.runField(huh.NewConfirm().
 			Title(fmt.Sprintf("Keep this selection, as discovery rule %q?", rule.Name)).
 			Description("Every sync then clones what newly matches. Without it, these repos are tracked as cloned by hand.").
-			Value(&save).Run()
+			Value(&save))
 		if err != nil && !errors.Is(err, huh.ErrUserAborted) {
 			return err
 		}
 		if errors.Is(err, huh.ErrUserAborted) {
-			fmt.Println("Cancelled; nothing cloned.")
+			fmt.Fprintln(rt.Out, "Cancelled; nothing cloned.")
 			return nil
 		}
 	}
@@ -216,7 +214,7 @@ func (c *CloneCmd) cloneSelection(ctx context.Context, rt *Runtime) error {
 		if err != nil {
 			return err
 		}
-		fmt.Printf("Saved discovery rule %q in %s\n", rule.Name, tildify(rt.ConfigPath()))
+		fmt.Fprintf(rt.Out, "Saved discovery rule %q in %s\n", rule.Name, tildify(rt.ConfigPath()))
 		cfg, err = rt.ReloadConfig(ctx)
 		if err != nil {
 			return err
@@ -224,7 +222,7 @@ func (c *CloneCmd) cloneSelection(ctx context.Context, rt *Runtime) error {
 		trial = cfg
 	}
 	if len(found) == 0 {
-		fmt.Println("Nothing new to clone.")
+		fmt.Fprintln(rt.Out, "Nothing new to clone.")
 		err = rt.finishChanges(nil)
 		return err
 	}
@@ -245,10 +243,10 @@ func (c *CloneCmd) cloneSelection(ctx context.Context, rt *Runtime) error {
 	seen := reconcile.Observe(ctx, reconcile.RepoPaths(desired, st), cfg.Concurrency, cfg.Sync.InspectTimeout)
 	plan := reconcile.PlanRepos(desired, st, seen, false)
 	plan.Blocked = append(plan.Blocked, blocked...)
-	printDriftAndBlocked(plan)
+	printDriftAndBlocked(rt.Out, plan)
 	applied := plan.Apply(ctx, reconcileEnv(cfg, st), reconcile.Safe)
 	rt.noteChanges(ctx, plan, applied)
-	printResults(applied, resultsEach)
+	printResults(rt.Out, rt.Err, applied, resultsEach)
 	errs := []error{changesOutcome(applied, plan)}
 	if !save {
 		for _, key := range found {
@@ -281,15 +279,15 @@ func (c *CloneCmd) what() string {
 
 // chooseClones asks whether to clone all of keys, some of them, or none, and
 // returns the ones to clone.
-func chooseClones(keys []string) ([]string, error) {
+func chooseClones(rt *Runtime, keys []string) ([]string, error) {
 	choice := "all"
-	err := huh.NewSelect[string]().
+	err := rt.runField(huh.NewSelect[string]().
 		Title(fmt.Sprintf("Clone %s?", plural(len(keys), "this repo", fmt.Sprintf("these %d repos", len(keys))))).
 		Options(
 			huh.NewOption("Yes, all of them", "all"),
 			huh.NewOption("Pick from the list", "pick"),
 			huh.NewOption("No", "none"),
-		).Value(&choice).Run()
+		).Value(&choice))
 	if err != nil {
 		return nil, err
 	}
@@ -297,7 +295,7 @@ func chooseClones(keys []string) ([]string, error) {
 	case "all":
 		return keys, nil
 	case "pick":
-		picked, err := pickRepos("Which to clone", keys)
+		picked, err := pickRepos(rt, "Which to clone", keys)
 		return picked, err
 	}
 	return nil, nil
@@ -326,7 +324,7 @@ func (c *CloneCmd) provider(ctx context.Context, rt *Runtime, cfg *config.Config
 		return p, false, err
 	}
 	p = config.Provider{Name: "github.com", Type: "github"}
-	if os.Getenv("GITHUB_TOKEN") == "" {
+	if rt.Getenv("GITHUB_TOKEN") == "" {
 		login, ok := detectGitHubCLI(ctx, rt)
 		if ok {
 			p.TokenCommand = "gh auth token --hostname github.com --user " + shellutil.Quote(login)

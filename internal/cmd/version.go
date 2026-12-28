@@ -13,7 +13,7 @@ type VersionCmd struct {
 }
 
 func (v *VersionCmd) Run(ctx context.Context, rt *Runtime) error {
-	fmt.Println("gitstead " + rt.VersionStr)
+	fmt.Fprintln(rt.Out, "gitstead "+rt.VersionStr)
 	err := rt.finish(map[string]string{"version": rt.VersionStr}, nil)
 	return err
 }

@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"os/exec"
 	"os/signal"
@@ -33,6 +34,9 @@ type RunOptions struct {
 	Env []string
 	// Shell is the shell to run Command in; "" for $SHELL, else /bin/sh.
 	Shell string
+	// Stdin, Stdout and Stderr are the terminal the agent takes over.
+	Stdin          io.Reader
+	Stdout, Stderr io.Writer
 	// Lease is the run's lease on the replica. The agent inherits its open
 	// files, so the lease outlives this process for as long as the agent
 	// does; nil for a command that holds no replica.
@@ -63,7 +67,7 @@ func Run(opts RunOptions) (int, error) {
 	cmd := exec.Command(shell, "-i", "-c", opts.Command)
 	cmd.Dir = opts.Dir
 	cmd.Env = append(config.Environ(), opts.Env...)
-	cmd.Stdin, cmd.Stdout, cmd.Stderr = os.Stdin, os.Stdout, os.Stderr
+	cmd.Stdin, cmd.Stdout, cmd.Stderr = opts.Stdin, opts.Stdout, opts.Stderr
 	cmd.ExtraFiles = opts.Lease.Files()
 
 	// Caught, not ignored: an ignored signal would stay ignored in the agent.
@@ -83,7 +87,7 @@ func Run(opts RunOptions) (int, error) {
 			select {
 			case sig := <-sigs:
 				if sig == syscall.SIGTERM || sig == syscall.SIGHUP {
-					hangUp(cmd.Process)
+					hangUp(opts.Stdin, cmd.Process)
 				}
 			case <-done:
 				return
@@ -111,12 +115,16 @@ func Run(opts RunOptions) (int, error) {
 
 // hangUp does what a terminal hanging up does: SIGHUP to its foreground job
 // -- the agent, which an interactive shell runs in a process group of its
-// own and doesn't pass the signal to -- and to the shell.
-func hangUp(shell *os.Process) {
-	fg, err := unix.IoctlGetInt(int(os.Stdin.Fd()), unix.TIOCGPGRP)
-	own := syscall.Getpgrp()
-	if err == nil && fg > 0 && fg != own {
-		_ = syscall.Kill(-fg, syscall.SIGHUP)
+// own and doesn't pass the signal to -- and to the shell. stdin says which
+// job that is, when it is the terminal.
+func hangUp(stdin io.Reader, shell *os.Process) {
+	terminal, ok := stdin.(interface{ Fd() uintptr })
+	if ok {
+		fg, err := unix.IoctlGetInt(int(terminal.Fd()), unix.TIOCGPGRP)
+		own := syscall.Getpgrp()
+		if err == nil && fg > 0 && fg != own {
+			_ = syscall.Kill(-fg, syscall.SIGHUP)
+		}
 	}
 	_ = shell.Signal(syscall.SIGHUP)
 }

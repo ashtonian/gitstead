@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"maps"
 	"os"
 	"path/filepath"
@@ -145,7 +146,7 @@ func (c *WSCreateCmd) create(ctx context.Context, rt *Runtime) error {
 			return err
 		}
 		if !rt.Quiet {
-			fmt.Printf("Saved workspace %q to config.\n", c.Name)
+			fmt.Fprintf(rt.Out, "Saved workspace %q to config.\n", c.Name)
 		}
 		logEvent(ctx, rt, "ws_create", c.Name, "saved")
 		err = ensureWorkspaces(ctx, rt, cfg, st, c.Name, nil, true)
@@ -202,7 +203,7 @@ func ensureWorkspaces(ctx context.Context, rt *Runtime, cfg *config.Config, st *
 	plan := workspace.Compute(ctx, cfg, st, scope)
 	if plan.Empty() {
 		if sayIfNothing && !rt.Quiet {
-			fmt.Println("Workspaces match config.")
+			fmt.Fprintln(rt.Out, "Workspaces match config.")
 		}
 		return nil
 	}
@@ -247,13 +248,13 @@ func (c *WSAdoptCmd) Run(ctx context.Context, rt *Runtime) error {
 		return err
 	}
 	logEvent(ctx, rt, "ws_create", c.Name, "adopted "+ws.Dir)
-	fmt.Printf("Adopted %q: %d agents under %s (%s)\n", c.Name, len(ws.Replicas), ws.Dir, ws.Isolation)
+	fmt.Fprintf(rt.Out, "Adopted %q: %d agents under %s (%s)\n", c.Name, len(ws.Replicas), ws.Dir, ws.Isolation)
 	for _, r := range ws.Replicas {
 		repo := r.Copies[0].Repo
 		if repo == "" {
 			repo = "untracked repo"
 		}
-		fmt.Printf("  %s: %s\n", r.Agent, repo)
+		fmt.Fprintf(rt.Out, "  %s: %s\n", r.Agent, repo)
 	}
 	err = rt.finish(ws, nil)
 	return err
@@ -380,10 +381,10 @@ func (c *WSListCmd) Run(ctx context.Context, rt *Runtime) error {
 		return err
 	}
 	if len(rows) == 0 {
-		fmt.Println("No workspaces. Declare one in config, or create one with 'gitstead ws create <name> --repo <repo>'.")
+		fmt.Fprintln(rt.Out, "No workspaces. Declare one in config, or create one with 'gitstead ws create <name> --repo <repo>'.")
 		return nil
 	}
-	tw := tabwriter.NewWriter(os.Stdout, 0, 0, 2, ' ', 0)
+	tw := tabwriter.NewWriter(rt.Out, 0, 0, 2, ' ', 0)
 	fmt.Fprintln(tw, "WORKSPACE\tISOLATION\tAGENTS\tIN USE\tCOPIES\tSTATUS\tDIR")
 	for _, r := range rows {
 		copies := strconv.Itoa(r.Copies)
@@ -435,9 +436,9 @@ func (c *WSRemoveCmd) Run(ctx context.Context, rt *Runtime) error {
 	if c.DryRun {
 		would := []copyRefJSON{}
 		if c.Delete {
-			would = wouldRemove(ctx, spec, copies, c.Force)
+			would = wouldRemove(ctx, rt.Out, spec, copies, c.Force)
 		} else {
-			fmt.Printf("Would forget workspace %q; its %d copies would stay on disk.\n", c.Name, len(copies))
+			fmt.Fprintf(rt.Out, "Would forget workspace %q; its %d copies would stay on disk.\n", c.Name, len(copies))
 		}
 		err = rt.finish(map[string][]copyRefJSON{"would_remove": would}, nil)
 		return err
@@ -453,17 +454,17 @@ func (c *WSRemoveCmd) Run(ctx context.Context, rt *Runtime) error {
 			if c.Force {
 				action = "delete, discarding unique work in,"
 			}
-			printIgnored(ctx, spec, copies, c.Force, false)
+			printIgnored(ctx, rt.Out, spec, copies, c.Force, false)
 		}
 		question := fmt.Sprintf("Remove workspace %q: %s its %d copies?", c.Name, action, len(copies))
-		if !confirm(question) {
-			fmt.Println("Cancelled.")
+		if !rt.confirm(question) {
+			fmt.Fprintln(rt.Out, "Cancelled.")
 			return nil
 		}
 	}
 	cfgWorkspace := cfg.FindWorkspace(c.Name)
 	if cfgWorkspace != nil && !rt.Quiet {
-		fmt.Fprintf(os.Stderr, "note: %q is still declared in config, so the next apply makes it again; remove it there too.\n", c.Name)
+		fmt.Fprintf(rt.Err, "note: %q is still declared in config, so the next apply makes it again; remove it there too.\n", c.Name)
 	}
 
 	if !c.Delete {
@@ -504,7 +505,7 @@ func (c *WSRemoveCmd) Run(ctx context.Context, rt *Runtime) error {
 					errs := runCopies(ctx, rt.Logger(ctx), []copyJob{job}, 1)[0].failed()
 					if len(errs) > 0 {
 						kept++
-						fmt.Fprintf(os.Stderr, "  %s: kept, it couldn't be taken offsite: %v\n", l.Label(spec), errors.Join(errs...))
+						fmt.Fprintf(rt.Err, "  %s: kept, it couldn't be taken offsite: %v\n", l.Label(spec), errors.Join(errs...))
 						doc.Kept = append(doc.Kept, targetError{l.Label(spec), "couldn't be taken offsite: " + errors.Join(errs...).Error()})
 						continue
 					}
@@ -518,7 +519,7 @@ func (c *WSRemoveCmd) Run(ctx context.Context, rt *Runtime) error {
 		res := workspace.Retire(ctx, spec, ws, r.Agent, paths, opts)
 		retired[r.Agent] = res
 		kept += len(res.Kept)
-		reportRetired(spec, res, rt.Quiet)
+		reportRetired(rt.Out, rt.Err, spec, res, rt.Quiet)
 		doc.add(spec, res)
 	}
 	err = recordRetired(ctx, cfg, st, c.Name, retired, kept == 0)
@@ -545,7 +546,7 @@ func (c *WSRemoveCmd) Run(ctx context.Context, rt *Runtime) error {
 
 // reportRetired prints what a retirement removed, the ignored files that went
 // with it, and what it kept.
-func reportRetired(spec *workspace.Spec, r workspace.Retired, quiet bool) {
+func reportRetired(out, errOut io.Writer, spec *workspace.Spec, r workspace.Retired, quiet bool) {
 	archived := map[string]state.ArchiveEntry{}
 	for _, a := range r.Archives {
 		archived[a.Source] = a
@@ -556,17 +557,17 @@ func reportRetired(spec *workspace.Spec, r workspace.Retired, quiet bool) {
 		}
 		archive, saved := archived[l.Path]
 		if saved {
-			fmt.Printf("  %s: removed, %s archived to %s\n", l.Label(spec), orDefault(archive.Work, "unique work"), tildify(archive.Path))
+			fmt.Fprintf(out, "  %s: removed, %s archived to %s\n", l.Label(spec), orDefault(archive.Work, "unique work"), tildify(archive.Path))
 		} else {
-			fmt.Printf("  %s: removed\n", l.Label(spec))
+			fmt.Fprintf(out, "  %s: removed\n", l.Label(spec))
 		}
 		found, held := r.Ignored[l.Path]
 		if held {
-			fmt.Printf("    deleted %s%s\n", found, found.Fate())
+			fmt.Fprintf(out, "    deleted %s%s\n", found, found.Fate())
 		}
 	}
 	for _, k := range r.Kept {
-		fmt.Fprintf(os.Stderr, "  %s: kept: %v\n", k.Label(spec), k.Err)
+		fmt.Fprintf(errOut, "  %s: kept: %v\n", k.Label(spec), k.Err)
 	}
 }
 

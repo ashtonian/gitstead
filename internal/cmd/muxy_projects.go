@@ -65,12 +65,12 @@ func SyncMuxyProjects(ctx context.Context, rt *Runtime) {
 		// Another command synced them meanwhile.
 		return
 	}
-	m := &launch.Muxy{Opts: cfg.Launchers.Muxy, Env: launch.ProcessEnv(nil)}
+	m := &launch.Muxy{Opts: cfg.Launchers.Muxy, Env: launch.ProcessEnv(rt.In, rt.Out, rt.Err, nil)}
 	kept, changes, err := m.SyncProjects(ctx, want, active)
 	if errors.Is(err, launch.ErrNoMuxyServer) {
 		log.Info("muxy projects not synced", slog.String("reason", "no muxy server runs here"), slog.Any("error", err))
 		if !rt.Quiet && !inStep {
-			fmt.Fprintln(os.Stderr, "note: no Muxy server runs here, so workspace projects sync the next time one does.")
+			fmt.Fprintln(rt.Err, "note: no Muxy server runs here, so workspace projects sync the next time one does.")
 		}
 		return
 	}
@@ -137,7 +137,7 @@ func reportMuxyProjects(ctx context.Context, rt *Runtime, changes []launch.Proje
 			attrs = append(attrs, slog.Any("error", ch.Err))
 			log.Warn("syncing muxy project", attrs...)
 			if !rt.Quiet {
-				fmt.Fprintf(os.Stderr, "note: Muxy project for %s: %s: %v\n", ch.Workspace, ch.Detail, ch.Err)
+				fmt.Fprintf(rt.Err, "note: Muxy project for %s: %s: %v\n", ch.Workspace, ch.Detail, ch.Err)
 			}
 			continue
 		case ch.Action == launch.ProjectReleased, ch.Repeat:
@@ -149,7 +149,7 @@ func reportMuxyProjects(ctx context.Context, rt *Runtime, changes []launch.Proje
 			continue
 		}
 		line := muxyProjectLine(ch)
-		fmt.Println(line)
+		fmt.Fprintln(rt.Out, line)
 	}
 }
 
@@ -177,6 +177,6 @@ func muxyProjectLine(ch launch.ProjectChange) string {
 func noteMuxyProjects(ctx context.Context, rt *Runtime, step string, err error) {
 	rt.Logger(ctx).Warn("syncing muxy projects", slog.String("step", step), slog.Any("error", err))
 	if !rt.Quiet {
-		fmt.Fprintf(os.Stderr, "note: Muxy projects not synced: %s: %v\n", step, err)
+		fmt.Fprintf(rt.Err, "note: Muxy projects not synced: %s: %v\n", step, err)
 	}
 }

@@ -2,6 +2,7 @@ package cmd
 
 import (
 	"errors"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
@@ -199,7 +200,7 @@ func TestInstallAgent_UninstallLeavesAnotherToolsSchedule(t *testing.T) {
 	}
 	c := &InstallAgentCmd{Name: scheduler.DefaultName, Kind: string(scheduler.Launchd), Uninstall: true}
 	var refused *unmanagedError
-	_, err = c.uninstall(t.Context(), cfg, st, h.Host)
+	_, err = c.uninstall(t.Context(), io.Discard, cfg, st, h.Host)
 	if !errors.As(err, &refused) || !strings.Contains(err.Error(), "--force removes it") {
 		t.Fatalf("uninstall = %v, want it refused", err)
 	}
@@ -208,7 +209,7 @@ func TestInstallAgent_UninstallLeavesAnotherToolsSchedule(t *testing.T) {
 		t.Fatalf("a refused uninstall removed it: %v, %v", err, h.calls)
 	}
 	c.Force = true
-	_, err = c.uninstall(t.Context(), cfg, st, h.Host)
+	_, err = c.uninstall(t.Context(), io.Discard, cfg, st, h.Host)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -251,7 +252,7 @@ func TestUnmanagedSchedules(t *testing.T) {
 func TestDoctor_ReportsAnotherToolsSchedule(t *testing.T) {
 	h := newSchedulerHost(t)
 	_, st := scheduleContext(t)
-	d := &doctorReport{}
+	d := &doctorReport{out: io.Discard}
 	checkSchedules(t.Context(), st, h.Host, d)
 	if len(d.checks) != 1 || !strings.Contains(d.checks[0].Message, "no background schedule installed") {
 		t.Errorf("with no schedule anywhere: %+v", d.checks)
@@ -259,7 +260,7 @@ func TestDoctor_ReportsAnotherToolsSchedule(t *testing.T) {
 
 	path := filepath.Join(h.Home, "Library", "LaunchAgents", "com.ashtonian.gitstead.plist")
 	writeJob(t, path, "theirs")
-	d = &doctorReport{}
+	d = &doctorReport{out: io.Discard}
 	checkSchedules(t.Context(), st, h.Host, d)
 	want := "background sync com.ashtonian.gitstead is installed by another tool (" + path + "); doctor does not check its environment"
 	if len(d.checks) != 1 || d.checks[0].Level != "info" || d.checks[0].Message != want || d.fails+d.warns != 0 {

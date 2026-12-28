@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -91,7 +92,7 @@ func (c *FleetOpenCmd) Run(ctx context.Context, rt *Runtime) error {
 		if err != nil {
 			return err
 		}
-		l, err := launch.New(orDefault(c.Launcher, part.Launcher), cfg.Launchers, launch.ProcessEnv(confirm))
+		l, err := launch.New(orDefault(c.Launcher, part.Launcher), cfg.Launchers, launch.ProcessEnv(rt.In, rt.Out, rt.Err, rt.confirm))
 		if err != nil {
 			return err
 		}
@@ -226,11 +227,11 @@ func printOpenings(rt *Runtime, openings []opening) error {
 	for i, o := range openings {
 		if len(openings) > 1 {
 			if i > 0 {
-				fmt.Println()
+				fmt.Fprintln(rt.Out)
 			}
-			fmt.Printf("# %s, with %s\n", o.plan.Fleet, o.launcher.Name())
+			fmt.Fprintf(rt.Out, "# %s, with %s\n", o.plan.Fleet, o.launcher.Name())
 		}
-		err := printLaunch(o.launcher, o.plan)
+		err := printLaunch(rt.Out, o.launcher, o.plan)
 		if err != nil {
 			return err
 		}
@@ -383,7 +384,7 @@ func openPlan(ctx context.Context, rt *Runtime, cfg *config.Config, st *state.St
 	// A tmux attach replaces this process, so record before opening.
 	record := func() error {
 		err := st.Update(ctx, cfg.LockTimeout, func(st *state.State) error {
-			fs := &state.FleetState{Name: plan.Fleet, Launcher: l.Name(), Opened: time.Now()}
+			fs := &state.FleetState{Name: plan.Fleet, Launcher: l.Name(), Opened: rt.Now()}
 			old := st.Fleets[plan.Fleet]
 			switch {
 			case muxy != nil:
@@ -417,19 +418,19 @@ func openPlan(ctx context.Context, rt *Runtime, cfg *config.Config, st *state.St
 }
 
 // printLaunch prints what the launcher would do.
-func printLaunch(l launch.Launcher, plan launch.Plan) error {
+func printLaunch(out io.Writer, l launch.Launcher, plan launch.Plan) error {
 	p, ok := l.(interface {
 		Print(launch.Plan) (string, error)
 	})
 	if ok {
-		out, err := p.Print(plan)
+		steps, err := p.Print(plan)
 		if err != nil {
 			return err
 		}
-		fmt.Print(out)
+		fmt.Fprint(out, steps)
 		return nil
 	}
-	err := printIndentedJSON(plan)
+	err := printIndentedJSON(out, plan)
 	return err
 }
 
@@ -466,7 +467,7 @@ func (c *FleetPlanCmd) Run(ctx context.Context, rt *Runtime) error {
 		err = fmt.Errorf("fleet %q has %d groups: --json plans one, named with --group", c.Name, len(parts))
 		return err
 	}
-	tw := tabwriter.NewWriter(os.Stdout, 0, 0, 2, ' ', 0)
+	tw := tabwriter.NewWriter(rt.Out, 0, 0, 2, ' ', 0)
 	grouped := len(f.Groups) > 0
 	if grouped {
 		fmt.Fprint(tw, "GROUP\t")
@@ -515,10 +516,10 @@ func (c *FleetListCmd) Run(ctx context.Context, rt *Runtime) error {
 		return err
 	}
 	if len(doc) == 0 {
-		fmt.Println("No fleets. Declare one under fleets: in config.")
+		fmt.Fprintln(rt.Out, "No fleets. Declare one under fleets: in config.")
 		return nil
 	}
-	tw := tabwriter.NewWriter(os.Stdout, 0, 0, 2, ' ', 0)
+	tw := tabwriter.NewWriter(rt.Out, 0, 0, 2, ' ', 0)
 	fmt.Fprintln(tw, "FLEET\tWORKSPACES\tLAUNCHER\tHOST\tRUNNING\tLAST OPENED")
 	for _, l := range doc {
 		running := "-"
@@ -640,12 +641,12 @@ func (c *FleetStatusCmd) Run(ctx context.Context, rt *Runtime) error {
 	}
 	for i, name := range f.AllWorkspaces() {
 		if i > 0 {
-			fmt.Println()
+			fmt.Fprintln(rt.Out)
 		}
-		fmt.Printf("== %s\n", name)
+		fmt.Fprintf(rt.Out, "== %s\n", name)
 		err = (&WSStatusCmd{Name: name}).Run(ctx, rt)
 		if err != nil {
-			fmt.Fprintf(os.Stderr, "  %v\n", err)
+			fmt.Fprintf(rt.Err, "  %v\n", err)
 		}
 	}
 	return nil
@@ -710,14 +711,14 @@ func onHost(rt *Runtime, f *config.Fleet, args ...string) error {
 	sshArgs := []string{"-t", f.Host, remote + " " + strings.Join(quoted, " ")}
 	if !rt.JSON {
 		cmd := exec.Command("ssh", sshArgs...)
-		cmd.Stdin, cmd.Stdout, cmd.Stderr = os.Stdin, os.Stdout, os.Stderr
+		cmd.Stdin, cmd.Stdout, cmd.Stderr = rt.In, rt.Out, rt.Err
 		err := cmd.Run()
 		return err
 	}
 	// A terminal would mix the remote's stderr into its JSON.
 	var out bytes.Buffer
 	cmd := exec.Command("ssh", sshArgs[1:]...)
-	cmd.Stdin, cmd.Stdout, cmd.Stderr = os.Stdin, &out, os.Stderr
+	cmd.Stdin, cmd.Stdout, cmd.Stderr = rt.In, &out, rt.Err
 	err := cmd.Run()
 	if out.Len() == 0 {
 		return err // the run concludes with the error as its document

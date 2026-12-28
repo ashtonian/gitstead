@@ -5,8 +5,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"maps"
-	"os"
 	"os/exec"
 	"slices"
 	"strings"
@@ -54,7 +54,7 @@ func (c *WSStatusCmd) Run(ctx context.Context, rt *Runtime) error {
 		}
 		for _, r := range read {
 			if r.err != nil {
-				fmt.Fprintf(os.Stderr, "  %s: reading %s: %v\n", r.label, r.url, r.err)
+				fmt.Fprintf(rt.Err, "  %s: reading %s: %v\n", r.label, r.url, r.err)
 			}
 		}
 	}
@@ -63,8 +63,8 @@ func (c *WSStatusCmd) Run(ctx context.Context, rt *Runtime) error {
 		err = rt.Emit(views)
 		return err
 	}
-	printAgents(st, c.Name, runs, c.Idle, rt.now())
-	tw := tabwriter.NewWriter(os.Stdout, 0, 0, 2, ' ', 0)
+	printAgents(rt.Out, st, c.Name, runs, c.Idle, rt.Now())
+	tw := tabwriter.NewWriter(rt.Out, 0, 0, 2, ' ', 0)
 	fmt.Fprintln(tw, "COPY\tBRANCH\tSTATE\tUPSTREAM\tAHEAD/BEHIND\tNOTES")
 	for _, h := range hs {
 		fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%d/%d\t%s\n",
@@ -76,12 +76,12 @@ func (c *WSStatusCmd) Run(ctx context.Context, rt *Runtime) error {
 	flagged := workspace.Flagged(hs)
 	switch {
 	case flagged > 0:
-		fmt.Printf("\n%s: %d of %d copies need attention\n", c.Name, flagged, len(hs))
+		fmt.Fprintf(rt.Out, "\n%s: %d of %d copies need attention\n", c.Name, flagged, len(hs))
 	case workspace.OK(hs):
-		fmt.Printf("\n%s: %d %s, all up to date\n", c.Name, len(hs), copies)
+		fmt.Fprintf(rt.Out, "\n%s: %d %s, all up to date\n", c.Name, len(hs), copies)
 	default:
 		// Work in a copy puts it on its own branch, or behind: nothing to act on.
-		fmt.Printf("\n%s: %d %s, none needs attention\n", c.Name, len(hs), copies)
+		fmt.Fprintf(rt.Out, "\n%s: %d %s, none needs attention\n", c.Name, len(hs), copies)
 	}
 	return nil
 }
@@ -96,7 +96,7 @@ func (c *WSOverviewCmd) Run(ctx context.Context, rt *Runtime) error {
 		return err
 	}
 	if len(st.Workspaces) == 0 && !rt.JSON {
-		fmt.Println("No workspaces created. See 'gitstead ws create --help'.")
+		fmt.Fprintln(rt.Out, "No workspaces created. See 'gitstead ws create --help'.")
 		return nil
 	}
 	cfg, _ := rt.LoadConfig(ctx)
@@ -126,7 +126,7 @@ func (c *WSOverviewCmd) Run(ctx context.Context, rt *Runtime) error {
 		return err
 	}
 
-	tw := tabwriter.NewWriter(os.Stdout, 0, 0, 2, ' ', 0)
+	tw := tabwriter.NewWriter(rt.Out, 0, 0, 2, ' ', 0)
 	fmt.Fprintln(tw, "COPY\tAGENT\tBRANCH\tSTATE\tAHEAD/BEHIND\tNOTES")
 	counts := map[string]int{}
 	for _, r := range rows {
@@ -146,7 +146,7 @@ func (c *WSOverviewCmd) Run(ctx context.Context, rt *Runtime) error {
 			parts = append(parts, fmt.Sprintf("%d %s", counts[s], s))
 		}
 	}
-	fmt.Printf("\n%d copies across %d workspaces: %s\n", len(rows), len(st.Workspaces), strings.Join(parts, ", "))
+	fmt.Fprintf(rt.Out, "\n%d copies across %d workspaces: %s\n", len(rows), len(st.Workspaces), strings.Join(parts, ", "))
 	return nil
 }
 
@@ -177,17 +177,17 @@ func (c *WSCheckCmd) Run(ctx context.Context, rt *Runtime) error {
 		remarks := h.Remarks()
 		if len(remarks) == 0 {
 			if !rt.Quiet {
-				fmt.Printf("  ok    %s (%s)\n", shortLabel(spec, h.Located), dashIfEmpty(h.Branch))
+				fmt.Fprintf(rt.Out, "  ok    %s (%s)\n", shortLabel(spec, h.Located), dashIfEmpty(h.Branch))
 			}
 			continue
 		}
-		fmt.Printf("  FLAG  %s: %s\n", shortLabel(spec, h.Located), strings.Join(remarks, "; "))
+		fmt.Fprintf(rt.Out, "  FLAG  %s: %s\n", shortLabel(spec, h.Located), strings.Join(remarks, "; "))
 	}
 	if failed != nil {
 		return failed
 	}
 	if !rt.Quiet {
-		fmt.Printf("%s: all %d copies up to date\n", c.Name, len(hs))
+		fmt.Fprintf(rt.Out, "%s: all %d copies up to date\n", c.Name, len(hs))
 	}
 	return nil
 }
@@ -430,7 +430,7 @@ func backupDirtyCopies(ctx context.Context, rt *Runtime, cfg *config.Config, spe
 			continue
 		}
 		if br.Dirty() && !rt.Quiet {
-			fmt.Printf("  safety backup: %s (%s)\n", shortLabel(spec, t), describeBackup(br))
+			fmt.Fprintf(rt.Out, "  safety backup: %s (%s)\n", shortLabel(spec, t), describeBackup(br))
 		}
 	}
 	return failed
@@ -507,13 +507,13 @@ func (c *WSExecCmd) Run(ctx context.Context, rt *Runtime) error {
 	})
 	failed := 0
 	for _, r := range results {
-		fmt.Printf("=== %s ===\n", shortLabel(spec, r.Located))
+		fmt.Fprintf(rt.Out, "=== %s ===\n", shortLabel(spec, r.Located))
 		if r.Output != "" {
-			fmt.Println(r.Output)
+			fmt.Fprintln(rt.Out, r.Output)
 		}
 		if r.Err != nil {
 			failed++
-			fmt.Printf("(error: %v)\n", r.Err)
+			fmt.Fprintf(rt.Out, "(error: %v)\n", r.Err)
 		}
 	}
 	err = rt.finish(opsJSON(results), outcome(failed, len(results), "copies failed"))
@@ -582,7 +582,7 @@ func (c *WSBackupCmd) Run(ctx context.Context, rt *Runtime) error {
 		errs := o.failed()
 		if len(errs) > 0 {
 			failed++
-			fmt.Fprintf(os.Stderr, "  %s: %v\n", o.job.label, errors.Join(errs...))
+			fmt.Fprintf(rt.Err, "  %s: %v\n", o.job.label, errors.Join(errs...))
 		}
 		br := o.backup
 		if br != nil {
@@ -590,15 +590,15 @@ func (c *WSBackupCmd) Run(ctx context.Context, rt *Runtime) error {
 				saved++
 			}
 			if br.Dirty() && (!rt.Quiet || len(br.Skipped) > 0) {
-				fmt.Printf("  %s: %s\n", o.job.label, describeBackup(br))
+				fmt.Fprintf(rt.Out, "  %s: %s\n", o.job.label, describeBackup(br))
 			}
 		}
 		if !o.offsitePlan.Empty() && !rt.Quiet {
-			fmt.Printf("  %s: %s\n", o.job.label, describeOffsite(o.offsitePlan, false))
+			fmt.Fprintf(rt.Out, "  %s: %s\n", o.job.label, describeOffsite(o.offsitePlan, false))
 		}
 	}
 	if !rt.Quiet {
-		fmt.Printf("Saved %d new backup(s) for %q\n", saved, c.Name)
+		fmt.Fprintf(rt.Out, "Saved %d new backup(s) for %q\n", saved, c.Name)
 	}
 	err = rt.finish(copiesJSON(outcomes), outcome(failed, len(jobs), "copies of %q failed to back up", c.Name))
 	return err
@@ -636,31 +636,31 @@ func (c *WSRestoreCmd) Run(ctx context.Context, rt *Runtime) error {
 	for _, t := range targets {
 		label := t.Label(spec)
 		if !gitops.HasGitDir(t.Path) {
-			fmt.Printf("  %s: not present (run 'gitstead ws ensure %s' to make it again, then restore)\n", label, c.Name)
+			fmt.Fprintf(rt.Out, "  %s: not present (run 'gitstead ws ensure %s' to make it again, then restore)\n", label, c.Name)
 			continue
 		}
 		patchDir := cfg.ResolveForRepo(t.Repo).Backup.PatchDir
 		b, err := gitops.FindBackup(ctx, t.Path, patchDir, "latest")
 		if errors.Is(err, gitops.ErrNoBackup) {
-			fmt.Printf("  %s: no local backup found\n", label)
+			fmt.Fprintf(rt.Out, "  %s: no local backup found\n", label)
 			continue
 		}
 		attempted++
 		if err != nil {
 			failed++
-			fmt.Fprintf(os.Stderr, "  %s: %v\n", label, err)
+			fmt.Fprintf(rt.Err, "  %s: %v\n", label, err)
 			continue
 		}
 		found++
-		doc, err := restoreBackup(ctx, t.Path, label, b, c.Into, c.Apply, c.Force)
+		doc, err := restoreBackup(ctx, rt.Out, t.Path, label, b, c.Into, c.Apply, c.Force)
 		docs = append(docs, doc)
 		if err != nil {
 			failed++
-			fmt.Fprintf(os.Stderr, "  %s: %v\n", label, err)
+			fmt.Fprintf(rt.Err, "  %s: %v\n", label, err)
 		}
 	}
 	if found == 0 {
-		fmt.Println("No local backups found. `gitstead remote-sync --list` shows what went offsite, and how to restore it.")
+		fmt.Fprintln(rt.Out, "No local backups found. `gitstead remote-sync --list` shows what went offsite, and how to restore it.")
 	}
 	err = rt.finish(docs, outcome(failed, attempted, "copies could not be restored"))
 	return err
@@ -706,21 +706,21 @@ func reportOps(rt *Runtime, spec *workspace.Spec, verb string, results []workspa
 		switch {
 		case r.Err != nil:
 			failed++
-			fmt.Printf("  %s: ERROR %v\n", label, r.Err)
+			fmt.Fprintf(rt.Out, "  %s: ERROR %v\n", label, r.Err)
 		case r.Skipped:
 			skipped++
 			if !quiet {
-				fmt.Printf("  %s: %s\n", label, orDefault(r.Output, "skipped"))
+				fmt.Fprintf(rt.Out, "  %s: %s\n", label, orDefault(r.Output, "skipped"))
 			}
 		default:
 			ok++
 			if !quiet {
-				fmt.Printf("  %s: %s\n", label, orDefault(r.Output, verb))
+				fmt.Fprintf(rt.Out, "  %s: %s\n", label, orDefault(r.Output, verb))
 			}
 		}
 	}
 	if !quiet {
-		fmt.Printf("%s: %d %s, %d skipped, %d failed\n", spec.Name, ok, verb, skipped, failed)
+		fmt.Fprintf(rt.Out, "%s: %d %s, %d skipped, %d failed\n", spec.Name, ok, verb, skipped, failed)
 	}
 	err := rt.finish(opsJSON(results), outcome(failed, len(results), "copies failed"))
 	return err
@@ -932,12 +932,12 @@ func runText(v runView) string {
 // printAgents lists a workspace's agents and their runs. With inspected,
 // what inspectIdle found is listed too: of each agent no run or claim is
 // in, what its replica holds at now.
-func printAgents(st *state.State, name string, runs map[string]agentRun, inspected bool, now time.Time) {
+func printAgents(out io.Writer, st *state.State, name string, runs map[string]agentRun, inspected bool, now time.Time) {
 	ws := st.Workspaces[name]
 	if ws == nil || len(ws.Replicas) == 0 {
 		return
 	}
-	tw := tabwriter.NewWriter(os.Stdout, 0, 0, 2, ' ', 0)
+	tw := tabwriter.NewWriter(out, 0, 0, 2, ' ', 0)
 	header := []string{"AGENT", "STATE", "PROFILE", "LAST RUN"}
 	if inspected {
 		header = append(header, "REPLICA")
@@ -981,7 +981,7 @@ func printAgents(st *state.State, name string, runs map[string]agentRun, inspect
 	}
 	tw.Flush()
 	if idle > 0 && !inspected {
-		fmt.Printf("%d of %d %s idle; 'gitstead ws status %s --idle' says which replicas are free and when a claim may reclaim the others\n",
+		fmt.Fprintf(out, "%d of %d %s idle; 'gitstead ws status %s --idle' says which replicas are free and when a claim may reclaim the others\n",
 			idle, len(ws.Replicas), plural(idle, "agent is", "agents are"), name)
 	}
 	for _, r := range ws.Replicas {
@@ -991,7 +991,7 @@ func printAgents(st *state.State, name string, runs map[string]agentRun, inspect
 				if c.Request != nil {
 					line += ", read " + c.Request.Read.Local().Format(time.DateTime)
 				}
-				fmt.Println(line)
+				fmt.Fprintln(out, line)
 			}
 		}
 	}
@@ -1019,9 +1019,9 @@ func printAgents(st *state.State, name string, runs map[string]agentRun, inspect
 		if t.PR != "" {
 			line += ", " + t.PR
 		}
-		fmt.Println(line)
+		fmt.Fprintln(out, line)
 	}
-	fmt.Println()
+	fmt.Fprintln(out)
 }
 
 func healthViews(spec *workspace.Spec, hs []workspace.CopyHealth) []copyStatusJSON {
@@ -1041,8 +1041,8 @@ func healthView(spec *workspace.Spec, h workspace.CopyHealth) copyStatusJSON {
 	return view
 }
 
-func printIndentedJSON(v any) error {
-	enc := json.NewEncoder(os.Stdout)
+func printIndentedJSON(out io.Writer, v any) error {
+	enc := json.NewEncoder(out)
 	enc.SetIndent("", "  ")
 	err := enc.Encode(v)
 	return err

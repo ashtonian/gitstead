@@ -3,7 +3,6 @@ package cmd
 import (
 	"context"
 	"fmt"
-	"os"
 	"sort"
 	"strings"
 	"text/tabwriter"
@@ -97,7 +96,7 @@ func (c *StatusCmd) runLive(ctx context.Context, rt *Runtime, st *state.State, p
 		return err
 	}
 
-	tw := tabwriter.NewWriter(os.Stdout, 0, 0, 2, ' ', 0)
+	tw := tabwriter.NewWriter(rt.Out, 0, 0, 2, ' ', 0)
 	fmt.Fprintln(tw, "REPO\tSTATE\tBRANCH\tAHEAD/BEHIND\tUPSTREAM\tTAGS")
 	counts := map[string]int{}
 	for _, r := range filtered {
@@ -113,10 +112,10 @@ func (c *StatusCmd) runLive(ctx context.Context, rt *Runtime, st *state.State, p
 			parts = append(parts, fmt.Sprintf("%d %s", counts[s], s))
 		}
 	}
-	fmt.Printf("\n%d repos", len(filtered))
+	fmt.Fprintf(rt.Out, "\n%d repos", len(filtered))
 	if len(parts) > 0 {
-		fmt.Printf(" (%s)", strings.Join(parts, ", "))
+		fmt.Fprintf(rt.Out, " (%s)", strings.Join(parts, ", "))
 	}
-	fmt.Println()
+	fmt.Fprintln(rt.Out)
 	return nil
 }

@@ -284,7 +284,7 @@ func (rt *Runtime) captured(ctx context.Context, run func(context.Context, *Runt
 	}
 	var buf bytes.Buffer
 	step := *rt
-	step.Out, step.changes = &buf, changesJSON{}
+	step.Doc, step.changes = &buf, changesJSON{}
 	err := run(ctx, &step)
 	// A config or state loaded by the step is the outer command's too.
 	rt.cfg, rt.st = step.cfg, step.st
@@ -353,7 +353,7 @@ func WantsJSON(args []string) bool {
 // HelpDocument writes the document --json prints for --help: help, the text
 // printed for people on stderr.
 func HelpDocument(w io.Writer, help string) {
-	rt := &Runtime{JSON: true, Out: w}
+	rt := &Runtime{JSON: true, Doc: w}
 	_ = rt.Emit(struct {
 		Help string `json:"help"`
 	}{help})
@@ -362,6 +362,6 @@ func HelpDocument(w io.Writer, help string) {
 // UsageError writes the document --json prints for a command line that
 // didn't parse.
 func UsageError(w io.Writer, err error) {
-	rt := &Runtime{JSON: true, Out: w}
+	rt := &Runtime{JSON: true, Doc: w}
 	_ = rt.Emit(errorJSON{Error: err.Error(), ExitCode: ExitCode(err)})
 }

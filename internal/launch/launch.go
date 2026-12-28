@@ -32,11 +32,12 @@ type Env struct {
 	Exec func(argv []string) error
 }
 
-// ProcessEnv is the Env of this process; confirm asks on its terminal.
-func ProcessEnv(confirm func(string) bool) Env {
+// ProcessEnv is the Env of this process, whose streams the caller passes;
+// confirm asks on its terminal.
+func ProcessEnv(stdin io.Reader, stdout, stderr io.Writer, confirm func(string) bool) Env {
 	env := Env{
 		Getenv: os.Getenv, LookPath: exec.LookPath,
-		Stdin: os.Stdin, Stdout: os.Stdout, Stderr: os.Stderr,
+		Stdin: stdin, Stdout: stdout, Stderr: stderr,
 		Confirm: confirm,
 		Exec: func(argv []string) error {
 			path, err := exec.LookPath(argv[0])

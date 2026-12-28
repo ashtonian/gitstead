@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
@@ -14,7 +15,6 @@ import (
 	"github.com/ashtonian/gitstead/internal/repourl"
 	"github.com/ashtonian/gitstead/internal/state"
 	"github.com/ashtonian/gitstead/internal/workspace"
-	"golang.org/x/term"
 )
 
 // PlanCmd shows what applying config would change, without changing anything.
@@ -36,7 +36,7 @@ func (c *PlanCmd) Run(ctx context.Context, rt *Runtime) error {
 	if err != nil {
 		return err
 	}
-	plan, _, err := fullPlan(ctx, cfg, st)
+	plan, _, err := fullPlan(ctx, rt.Err, cfg, st)
 	if err != nil {
 		return err
 	}
@@ -44,9 +44,9 @@ func (c *PlanCmd) Run(ctx context.Context, rt *Runtime) error {
 		err = rt.Emit(plan)
 		return err
 	}
-	automatic := printPlan(plan, cfg.Reconcile.Auto)
+	automatic := printPlan(rt.Out, plan, cfg.Reconcile.Auto)
 	if len(plan.Actions) > 0 {
-		fmt.Printf("\nsync applies %d of %d on its own (reconcile.auto: %s); `gitstead apply` makes them all.\n", automatic, len(plan.Actions), cfg.Reconcile.Auto)
+		fmt.Fprintf(rt.Out, "\nsync applies %d of %d on its own (reconcile.auto: %s); `gitstead apply` makes them all.\n", automatic, len(plan.Actions), cfg.Reconcile.Auto)
 	}
 	return nil
 }
@@ -63,11 +63,11 @@ func (c *ApplyCmd) Run(ctx context.Context, rt *Runtime) error {
 		return err
 	}
 
-	plan, scope, err := fullPlan(ctx, cfg, st)
+	plan, scope, err := fullPlan(ctx, rt.Err, cfg, st)
 	if err != nil {
 		return err
 	}
-	printPlan(plan, "all")
+	printPlan(rt.Out, plan, "all")
 	if len(plan.Actions) == 0 {
 		rt.noteChanges(ctx, plan, nil)
 		err = rt.finishChanges(blockedErr(plan))
@@ -80,27 +80,27 @@ func (c *ApplyCmd) Run(ctx context.Context, rt *Runtime) error {
 			return err
 		}
 		question := fmt.Sprintf("Move or remove the %d %s marked > and - above?", n, plural(n, "directory", "directories"))
-		if !confirm(question) {
-			fmt.Println("Cancelled; nothing changed.")
+		if !rt.confirm(question) {
+			fmt.Fprintln(rt.Out, "Cancelled; nothing changed.")
 			return nil
 		}
 	}
 	results := workspace.Apply(ctx, cfg, reconcileEnv(cfg, st), plan, scope, reconcile.All)
 	rt.noteChanges(ctx, plan, results)
-	printResults(results, resultsSummary)
+	printResults(rt.Out, rt.Err, results, resultsSummary)
 	err = rt.finishChanges(changesOutcome(results, plan))
 	return err
 }
 
 // fullPlan discovers and plans every repo and workspace.
-func fullPlan(ctx context.Context, cfg *config.Config, st *state.State) (*reconcile.Plan, workspace.Scope, error) {
+func fullPlan(ctx context.Context, errOut io.Writer, cfg *config.Config, st *state.State) (*reconcile.Plan, workspace.Scope, error) {
 	results, discovered, err := discovery.RunDiscovery(ctx, cfg, "", "")
 	if err != nil {
 		return nil, workspace.Scope{}, err
 	}
 	for _, r := range results {
 		if r.Err != nil {
-			fmt.Fprintf(os.Stderr, "warning: rule %s failed, its repos are left as they are: %v\n", r.Rule, r.Err)
+			fmt.Fprintf(errOut, "warning: rule %s failed, its repos are left as they are: %v\n", r.Rule, r.Err)
 		}
 	}
 	scope := workspace.Scope{
@@ -145,11 +145,11 @@ func applyAuto(ctx context.Context, rt *Runtime, cfg *config.Config, st *state.S
 func reportApplied(ctx context.Context, rt *Runtime, plan *reconcile.Plan, results []reconcile.Result, include func(reconcile.Action) bool) {
 	rt.noteChanges(ctx, plan, results)
 	if rt.Quiet {
-		printResults(results, resultsQuiet)
+		printResults(rt.Out, rt.Err, results, resultsQuiet)
 		return
 	}
-	printResults(results, resultsEach)
-	printPending(plan, include)
+	printResults(rt.Out, rt.Err, results, resultsEach)
+	printPending(rt.Out, plan, include)
 }
 
 // changesOutcome is the outcome of applying a plan: each failed or blocked
@@ -184,30 +184,28 @@ func changeErrors(results []reconcile.Result, plan *reconcile.Plan) []error {
 	return errs
 }
 
-func confirm(question string) bool {
-	fd := os.Stdin.Fd()
-	if !term.IsTerminal(int(fd)) {
-		fmt.Println("Input is not a terminal; re-run with --yes to apply.")
+// confirm asks question on the terminal; false when there is none to ask on.
+func (rt *Runtime) confirm(question string) bool {
+	if !isTerminal(rt.In) {
+		fmt.Fprintln(rt.Out, "Input is not a terminal; re-run with --yes to apply.")
 		return false
 	}
-	fmt.Printf("%s (y/n): ", question)
-	var answer string
-	fmt.Scanln(&answer)
-	ok := answer == "y" || answer == "Y"
-	return ok
+	fmt.Fprintf(rt.Out, "%s (y/n): ", question)
+	yes := readYes(rt.In)
+	return yes
 }
 
 // printPlan lists the plan, marking what sync won't apply on its own under
 // reconcile.auto (pass "all" when the caller applies everything), and
 // returns how many of its actions sync applies on its own.
-func printPlan(p *reconcile.Plan, auto string) (automatic int) {
+func printPlan(out io.Writer, p *reconcile.Plan, auto string) (automatic int) {
 	if p.Empty() {
-		fmt.Println("Nothing to change: disk and state match config.")
+		fmt.Fprintln(out, "Nothing to change: disk and state match config.")
 		return 0
 	}
 	bySync := reconcile.AutoFilter(auto)
 	if len(p.Actions) > 0 {
-		fmt.Println("Changes:")
+		fmt.Fprintln(out, "Changes:")
 		for _, a := range p.Actions {
 			line := describeAction(a)
 			switch {
@@ -221,16 +219,16 @@ func printPlan(p *reconcile.Plan, auto string) (automatic int) {
 			default:
 				line += "   [needs gitstead apply]"
 			}
-			fmt.Println(line)
+			fmt.Fprintln(out, line)
 		}
 	}
-	printDriftAndBlocked(p)
+	printDriftAndBlocked(out, p)
 	return automatic
 }
 
 // printPending lists what a run left for `gitstead apply`, and any drift or
 // blocked changes.
-func printPending(p *reconcile.Plan, applied func(reconcile.Action) bool) {
+func printPending(out io.Writer, p *reconcile.Plan, applied func(reconcile.Action) bool) {
 	var pending []reconcile.Action
 	for _, a := range p.Actions {
 		if !applied(a) {
@@ -238,25 +236,25 @@ func printPending(p *reconcile.Plan, applied func(reconcile.Action) bool) {
 		}
 	}
 	if len(pending) > 0 {
-		fmt.Println("Waiting for `gitstead apply`:")
+		fmt.Fprintln(out, "Waiting for `gitstead apply`:")
 		for _, a := range pending {
-			fmt.Println(describeAction(a))
+			fmt.Fprintln(out, describeAction(a))
 		}
 	}
-	printDriftAndBlocked(p)
+	printDriftAndBlocked(out, p)
 }
 
-func printDriftAndBlocked(p *reconcile.Plan) {
+func printDriftAndBlocked(out io.Writer, p *reconcile.Plan) {
 	if len(p.Drift) > 0 {
-		fmt.Println("Changed by hand, left alone (reconcile.drift: overwrite restores them):")
+		fmt.Fprintln(out, "Changed by hand, left alone (reconcile.drift: overwrite restores them):")
 		for _, d := range p.Drift {
-			fmt.Printf("  ! %s %s: gitstead set %s, now %s; config wants %s\n", d.Target, d.What, tildify(d.Recorded), tildify(d.Found), tildify(d.Wanted))
+			fmt.Fprintf(out, "  ! %s %s: gitstead set %s, now %s; config wants %s\n", d.Target, d.What, tildify(d.Recorded), tildify(d.Found), tildify(d.Wanted))
 		}
 	}
 	if len(p.Blocked) > 0 {
-		fmt.Println("Not changed:")
+		fmt.Fprintln(out, "Not changed:")
 		for _, b := range p.Blocked {
-			fmt.Printf("  x %s: %s\n", b.Target, tildify(b.Reason))
+			fmt.Fprintf(out, "  x %s: %s\n", b.Target, tildify(b.Reason))
 		}
 	}
 }
@@ -271,31 +269,31 @@ const (
 )
 
 // printResults prints how applied actions went.
-func printResults(results []reconcile.Result, style resultStyle) {
+func printResults(out, errOut io.Writer, results []reconcile.Result, style resultStyle) {
 	done := 0
 	for _, r := range results {
 		line := describeAction(r.Action)
 		switch {
 		case errors.Is(r.Err, reconcile.ErrSkipped):
 			if style != resultsQuiet {
-				fmt.Println(line + "   skipped")
+				fmt.Fprintln(out, line+"   skipped")
 			}
 		case r.Err != nil:
-			fmt.Fprintln(os.Stderr, line+"   FAILED: "+tildify(r.Err.Error()))
+			fmt.Fprintln(errOut, line+"   FAILED: "+tildify(r.Err.Error()))
 		case r.Info != "":
 			done++
 			if style != resultsQuiet {
-				fmt.Println(line + "   " + tildify(r.Info))
+				fmt.Fprintln(out, line+"   "+tildify(r.Info))
 			}
 		default:
 			done++
 			if style == resultsEach {
-				fmt.Println(line)
+				fmt.Fprintln(out, line)
 			}
 		}
 	}
 	if style == resultsSummary && len(results) > 0 {
-		fmt.Printf("Applied %d of %d %s.\n", done, len(results), plural(len(results), "change", "changes"))
+		fmt.Fprintf(out, "Applied %d of %d %s.\n", done, len(results), plural(len(results), "change", "changes"))
 	}
 }
 

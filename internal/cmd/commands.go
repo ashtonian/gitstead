@@ -3,7 +3,6 @@ package cmd
 import (
 	"context"
 	"fmt"
-	"os"
 	"sort"
 	"strings"
 	"text/tabwriter"
@@ -73,8 +72,8 @@ func (c *StatusCmd) Run(ctx context.Context, rt *Runtime) error {
 	}
 
 	if len(st.Repos) == 0 && !rt.JSON {
-		fmt.Println("No repos tracked. Adopt clones you already have ('gitstead adopt <path>'),")
-		fmt.Println("clone one ('gitstead clone <url>'), or discover from a provider ('gitstead discover --apply').")
+		fmt.Fprintln(rt.Out, "No repos tracked. Adopt clones you already have ('gitstead adopt <path>'),")
+		fmt.Fprintln(rt.Out, "clone one ('gitstead clone <url>'), or discover from a provider ('gitstead discover --apply').")
 		return nil
 	}
 
@@ -126,7 +125,7 @@ func (c *StatusCmd) runJSON(rt *Runtime, st *state.State, pass func(string, *sta
 }
 
 func (c *StatusCmd) runTable(rt *Runtime, cfg *config.Config, st *state.State, pass func(string, *state.RepoState) bool) error {
-	tw := tabwriter.NewWriter(os.Stdout, 0, 0, 2, ' ', 0)
+	tw := tabwriter.NewWriter(rt.Out, 0, 0, 2, ' ', 0)
 	fmt.Fprintln(tw, "REPO\tSTATUS\tBRANCH\tLAST FETCH\tBACKUP\tTAGS")
 
 	var counts struct{ dirty, errors, stale, empty, clean, total, mirrorFailing int }
@@ -182,7 +181,7 @@ func (c *StatusCmd) runTable(rt *Runtime, cfg *config.Config, st *state.State, p
 	}
 	tw.Flush()
 
-	fmt.Printf("\n%d repos", counts.total)
+	fmt.Fprintf(rt.Out, "\n%d repos", counts.total)
 	parts := []string{}
 	if counts.dirty > 0 {
 		parts = append(parts, fmt.Sprintf("%d dirty", counts.dirty))
@@ -200,13 +199,13 @@ func (c *StatusCmd) runTable(rt *Runtime, cfg *config.Config, st *state.State, p
 		parts = append(parts, fmt.Sprintf("%d clean", counts.clean))
 	}
 	if len(parts) > 0 {
-		fmt.Printf(" (%s)", strings.Join(parts, ", "))
+		fmt.Fprintf(rt.Out, " (%s)", strings.Join(parts, ", "))
 	}
-	fmt.Println()
+	fmt.Fprintln(rt.Out)
 	if counts.mirrorFailing > 0 {
-		fmt.Printf("%d mirrors failing to update; `gitstead mirror` retries them and says why\n", counts.mirrorFailing)
+		fmt.Fprintf(rt.Out, "%d mirrors failing to update; `gitstead mirror` retries them and says why\n", counts.mirrorFailing)
 	}
-	printSyncHealth(rt, cfg, st, time.Now())
+	printSyncHealth(rt, cfg, st, rt.Now())
 	return nil
 }
 
@@ -220,7 +219,7 @@ func printSyncHealth(rt *Runtime, cfg *config.Config, st *state.State, now time.
 		if syncStopped(st, syncScheduled(rt, st), limit, now) {
 			line += ", though a background sync is installed: it has stopped; `gitstead doctor` says more"
 		}
-		fmt.Println(line)
+		fmt.Fprintln(rt.Out, line)
 	}
 	var repeated []failingCopy
 	for _, f := range failingCopies(st) {
@@ -232,7 +231,7 @@ func printSyncHealth(rt *Runtime, cfg *config.Config, st *state.State, now time.
 		return
 	}
 	longest := repeated[0]
-	fmt.Printf("%d failing run after run; the longest, %s, %d runs since %s; `gitstead doctor` says what to do\n",
+	fmt.Fprintf(rt.Out, "%d failing run after run; the longest, %s, %d runs since %s; `gitstead doctor` says what to do\n",
 		len(repeated), longest.Label, longest.FailedRuns, longest.FailingSince.Local().Format("2006-01-02"))
 }
 

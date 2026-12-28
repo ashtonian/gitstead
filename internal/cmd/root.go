@@ -89,14 +89,20 @@ type Runtime struct {
 	VersionStr string
 	// Flags are the config keys set on the command line (ConfigFlags).
 	Flags koanf.Provider
-	// JSON asks for the result as JSON, which Emit writes to Out: the real
-	// stdout, while os.Stdout carries everything else to stderr.
+	// JSON asks for the result as JSON, which Emit writes to Doc.
 	JSON bool
-	Out  io.Writer
 
-	// Now reads the clock for what goes by how long ago something was, such
-	// as a replica's idle time; nil for time.Now. Use now() to read it.
-	Now func() time.Time
+	// In is what the user types, Out what commands print for people and Err
+	// where notes and errors go. Doc is where the --json document goes: the
+	// process's stdout, which under --json carries nothing else, so Out is
+	// then stderr.
+	In  io.Reader
+	Out io.Writer
+	Err io.Writer
+	Doc io.Writer
+	// Getenv reads the process's environment, Now its clock.
+	Getenv func(string) string
+	Now    func() time.Time
 	// Pick puts a choice to whoever is at the terminal; nil for a huh
 	// select on stderr when stdin and stderr are terminals. Use picker() to
 	// read it.
@@ -104,7 +110,7 @@ type Runtime struct {
 
 	// changes keeps what the plans the command applied did, for --json.
 	changes changesJSON
-	// emitted records that the command's document was written to Out.
+	// emitted records that the command's document was written to Doc.
 	emitted bool
 	// verifyMuxyProjects has SyncMuxyProjects ask Muxy even when state
 	// agrees with the projects recorded; sync sets it.
@@ -114,16 +120,6 @@ type Runtime struct {
 	cfg    *config.Config
 	st     *state.State
 	logger *slog.Logger
-}
-
-// now is the time by rt's clock (Now).
-func (rt *Runtime) now() time.Time {
-	clock := time.Now
-	if rt.Now != nil {
-		clock = rt.Now
-	}
-	now := clock()
-	return now
 }
 
 // ConfigPath is the config file's path: the one given, else the default.
@@ -179,10 +175,6 @@ func (rt *Runtime) ReloadConfig(ctx context.Context) (*config.Config, error) {
 // prints. Any credential in a URL within it is redacted, whatever put it
 // there.
 func (rt *Runtime) Emit(v any) error {
-	out := rt.Out
-	if out == nil {
-		out = os.Stdout
-	}
 	var buf bytes.Buffer
 	enc := json.NewEncoder(&buf)
 	enc.SetIndent("", "  ")
@@ -191,7 +183,7 @@ func (rt *Runtime) Emit(v any) error {
 	if err != nil {
 		return err
 	}
-	_, err = io.WriteString(out, repourl.Redact(buf.String()))
+	_, err = io.WriteString(rt.Doc, repourl.Redact(buf.String()))
 	rt.emitted = err == nil
 	return err
 }
@@ -263,11 +255,11 @@ func (rt *Runtime) Logger(ctx context.Context) *slog.Logger {
 		jsonHandler := slog.NewJSONHandler(w, opts)
 		return jsonHandler
 	}
-	h := handler(os.Stderr, terminal)
+	h := handler(rt.Err, terminal)
 	if settings.File != "" {
-		f, err := openLogFile(config.ExpandHome(settings.File))
+		f, err := openLogFile(rt.Err, config.ExpandHome(settings.File))
 		if err != nil {
-			fmt.Fprintf(os.Stderr, "gitstead: logging only to stderr: %v\n", err)
+			fmt.Fprintf(rt.Err, "gitstead: logging only to stderr: %v\n", err)
 		} else {
 			h = slog.NewMultiHandler(h, handler(f, file))
 		}
@@ -282,14 +274,14 @@ func (rt *Runtime) Logger(ctx context.Context) *slog.Logger {
 // openLogFile opens path for appending, making its directory, after moving
 // it aside once it has grown past its bound. A log that can't be rotated is
 // still opened: its growth is reported, not a reason to stop logging.
-func openLogFile(path string) (*os.File, error) {
+func openLogFile(errOut io.Writer, path string) (*os.File, error) {
 	err := os.MkdirAll(filepath.Dir(path), 0o700)
 	if err != nil {
 		return nil, err
 	}
 	_, err = logfile.Rotate(path, logfile.MaxBytes)
 	if err != nil {
-		fmt.Fprintf(os.Stderr, "gitstead: %v\n", err)
+		fmt.Fprintf(errOut, "gitstead: %v\n", err)
 	}
 	logFile, err := os.OpenFile(path, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o600)
 	return logFile, err

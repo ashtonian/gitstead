@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"os"
 	"os/exec"
 
 	"github.com/ashtonian/gitstead/internal/gitops"
@@ -95,14 +94,14 @@ func (c *ExecCmd) Run(ctx context.Context, rt *Runtime) error {
 		if r.err != nil {
 			status = "FAIL: " + r.err.Error()
 		}
-		fmt.Printf("== %s (%s) ==\n", r.key, status)
-		_, _ = os.Stdout.Write(r.out)
+		fmt.Fprintf(rt.Out, "== %s (%s) ==\n", r.key, status)
+		_, _ = rt.Out.Write(r.out)
 		n := len(r.out)
 		if n > 0 && r.out[n-1] != '\n' {
-			fmt.Println()
+			fmt.Fprintln(rt.Out)
 		}
 	}
-	fmt.Printf("\nran in %d repos, %d failed\n", len(targets), failed)
+	fmt.Fprintf(rt.Out, "\nran in %d repos, %d failed\n", len(targets), failed)
 	failures := outcome(failed, len(targets), "repos failed")
 	err = rt.finish(doc, failures)
 	return err

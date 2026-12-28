@@ -4,7 +4,6 @@ import (
 	"context"
 	"fmt"
 	"maps"
-	"os"
 	"slices"
 	"strings"
 
@@ -120,7 +119,7 @@ func (c *BackupCmd) Run(ctx context.Context, rt *Runtime) error {
 	for _, o := range outcomes {
 		if o.backupErr != nil {
 			failed++
-			fmt.Fprintf(os.Stderr, "  %s: %v\n", o.job.label, o.backupErr)
+			fmt.Fprintf(rt.Err, "  %s: %v\n", o.job.label, o.backupErr)
 		}
 		br := o.backup
 		if br == nil || !br.Dirty() {
@@ -131,11 +130,11 @@ func (c *BackupCmd) Run(ctx context.Context, rt *Runtime) error {
 			logEvent(ctx, rt, "backup", o.job.label, br.ID)
 		}
 		if !rt.Quiet || len(br.Skipped) > 0 {
-			fmt.Printf("  %s: %s\n", o.job.label, describeBackup(br))
+			fmt.Fprintf(rt.Out, "  %s: %s\n", o.job.label, describeBackup(br))
 		}
 	}
 	if !rt.Quiet {
-		fmt.Printf("Saved %d new backup(s)\n", saved)
+		fmt.Fprintf(rt.Out, "Saved %d new backup(s)\n", saved)
 	}
 	err = rt.finish(copiesJSON(outcomes), outcome(failed, len(jobs), "repos failed to back up"))
 	return err
@@ -156,15 +155,15 @@ func (c *BackupCmd) runList(ctx context.Context, rt *Runtime, cfg *config.Config
 		backups, err := gitops.ListBackups(ctx, repo.LocalPath, cfg.ResolveForRepo(key).Backup.PatchDir)
 		if err != nil {
 			failed++
-			fmt.Fprintf(os.Stderr, "  %s: %v\n", key, err)
+			fmt.Fprintf(rt.Err, "  %s: %v\n", key, err)
 			continue
 		}
 		if len(backups) == 0 {
 			continue
 		}
-		fmt.Printf("%s:\n", key)
+		fmt.Fprintf(rt.Out, "%s:\n", key)
 		for _, b := range backups {
-			fmt.Printf("  %s  %s\n", b.ID, backupKinds(b))
+			fmt.Fprintf(rt.Out, "  %s  %s\n", b.ID, backupKinds(b))
 			doc[key] = append(doc[key], backupInfoJSON(b))
 		}
 	}
@@ -204,12 +203,12 @@ func (c *BackupCmd) runRestore(ctx context.Context, rt *Runtime, cfg *config.Con
 			continue
 		}
 		docs = append(docs, restoreJSON{Target: key, Path: repo.LocalPath, Backup: backupInfoJSON(b)})
-		printRestoreSteps(repo.LocalPath, key, b)
+		printRestoreSteps(rt.Out, repo.LocalPath, key, b)
 	}
 	if len(docs) == 0 {
-		fmt.Printf("No backup %q found for the selected repos.\n", c.Restore)
+		fmt.Fprintf(rt.Out, "No backup %q found for the selected repos.\n", c.Restore)
 	} else {
-		fmt.Println("Tip: `gitstead restore <repo> [id]` can apply a backup, or --into a scratch dir.")
+		fmt.Fprintln(rt.Out, "Tip: `gitstead restore <repo> [id]` can apply a backup, or --into a scratch dir.")
 	}
 	err = rt.finish(docs, nil)
 	return err

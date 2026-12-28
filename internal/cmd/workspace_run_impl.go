@@ -46,7 +46,7 @@ func (c *WSRunCmd) Run(ctx context.Context, rt *Runtime) error {
 		return err
 	}
 	if err != nil {
-		fmt.Fprintf(os.Stderr, "gitstead: %v\n", err)
+		fmt.Fprintf(rt.Err, "gitstead: %v\n", err)
 	}
 	err = execShell(c.dir(rt), c.env)
 	return err
@@ -73,7 +73,7 @@ func (c *WSRunCmd) run(ctx context.Context, rt *Runtime) error {
 	if err != nil {
 		return err
 	}
-	now := time.Now()
+	now := rt.Now()
 	launcher, session, socket := terminal()
 	holder := agents.Holder{
 		PID: os.Getpid(), Profile: profile.Name, Launcher: launcher, Session: session, Socket: socket, Started: now,
@@ -94,7 +94,7 @@ func (c *WSRunCmd) run(ctx context.Context, rt *Runtime) error {
 		lease = picked.Lease
 		defer lease.Release()
 		if !rt.Quiet {
-			fmt.Printf("gitstead: running in %s/%s\n", c.Name, c.Agent)
+			fmt.Fprintf(rt.Out, "gitstead: running in %s/%s\n", c.Name, c.Agent)
 		}
 	}
 	ws := st.Workspaces[c.Name]
@@ -108,7 +108,7 @@ func (c *WSRunCmd) run(ctx context.Context, rt *Runtime) error {
 		for _, h := range workspace.Health(ctx, spec, workspace.OfAgent(spec.Targets(), c.Agent)) {
 			remarks := h.Remarks()
 			if len(remarks) > 0 {
-				fmt.Printf("gitstead: %s: %s\n", h.Label(spec), strings.Join(remarks, "; "))
+				fmt.Fprintf(rt.Out, "gitstead: %s: %s\n", h.Label(spec), strings.Join(remarks, "; "))
 			}
 		}
 	}
@@ -157,7 +157,11 @@ func (c *WSRunCmd) run(ctx context.Context, rt *Runtime) error {
 	// Not ctx: a Ctrl-C is the agent's, and mustn't end the watch.
 	watchCtx, stopWatch := context.WithCancel(context.Background())
 	go watchPane(watchCtx, cfg, rt.StatePath(), c.Name, c.Agent, agents.Holder{PID: holder.PID, Launcher: launcher, Session: session, Socket: socket})
-	code, runErr := agents.Run(agents.RunOptions{Dir: r.Path, Command: command, Env: env, Lease: lease})
+	code, runErr := agents.Run(agents.RunOptions{
+		Dir: r.Path, Command: command, Env: env,
+		Stdin: rt.In, Stdout: rt.Out, Stderr: rt.Err,
+		Lease: lease,
+	})
 	stopWatch()
 	// Nor here: a Ctrl-C given to the agent isn't one for recording its end.
 	endCtx, stopEnd := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
@@ -165,7 +169,7 @@ func (c *WSRunCmd) run(ctx context.Context, rt *Runtime) error {
 	err = c.record(endCtx, cfg, st, func(rs *state.ReplicaState) {
 		ended := rs.RunAt(run.PID, run.Started)
 		if ended != nil {
-			ended.Ended, ended.ExitCode = time.Now(), code
+			ended.Ended, ended.ExitCode = rt.Now(), code
 		}
 	})
 	// Its subagents' claims end with it. The replica stays, even one made
@@ -370,7 +374,7 @@ func stopAgents(ctx context.Context, rt *Runtime, cfg *config.Config, st *state.
 		})
 		if len(held) == 0 {
 			if agent != "" && !rt.Quiet {
-				fmt.Printf("  %s: %s\n", a, notRunning)
+				fmt.Fprintf(rt.Out, "  %s: %s\n", a, notRunning)
 			}
 			continue
 		}
@@ -385,7 +389,7 @@ func stopAgents(ctx context.Context, rt *Runtime, cfg *config.Config, st *state.
 				if r != nil {
 					run := r.RunAt(h.PID, h.Started)
 					if run != nil {
-						run.StopRequested = time.Now()
+						run.StopRequested = rt.Now()
 					}
 				}
 				return nil
@@ -398,24 +402,24 @@ func stopAgents(ctx context.Context, rt *Runtime, cfg *config.Config, st *state.
 			switch {
 			case err != nil:
 				failed++
-				fmt.Fprintf(os.Stderr, "  %s: %v\n", label, err)
+				fmt.Fprintf(rt.Err, "  %s: %v\n", label, err)
 			case !ended:
 				failed++
 				res.Error = "still running after " + timeout.String()
-				fmt.Fprintf(os.Stderr, "  %s: still running after %s; --kill ends it and everything it started\n", label, timeout)
+				fmt.Fprintf(rt.Err, "  %s: still running after %s; --kill ends it and everything it started\n", label, timeout)
 			default:
 				if !rt.Quiet {
-					fmt.Printf("  %s: stopped\n", label)
+					fmt.Fprintf(rt.Out, "  %s: stopped\n", label)
 				}
 			}
 			doc = append(doc, res)
 		}
 	}
 	if tried == 0 && !rt.Quiet && profile == "" {
-		fmt.Printf("No agent of %q is running.\n", name)
+		fmt.Fprintf(rt.Out, "No agent of %q is running.\n", name)
 	}
 	if tried == 0 && !rt.Quiet && profile != "" {
-		fmt.Printf("No %s run in %q.\n", profile, name)
+		fmt.Fprintf(rt.Out, "No %s run in %q.\n", profile, name)
 	}
 	err := outcome(failed, tried, "agents of %q are still running", name)
 	return doc, err

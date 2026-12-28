@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"os"
 	"slices"
 	"strings"
 
@@ -66,13 +65,13 @@ func claimOrAsk(ctx context.Context, rt *Runtime, cfg *config.Config, st *state.
 			if err != nil || picked != nil {
 				return picked, cfg, err
 			}
-			fmt.Fprintf(os.Stderr, "gitstead: %s/%s changed or was taken since it was listed; asking again\n", name, chosen.reclaim.Agent)
+			fmt.Fprintf(rt.Err, "gitstead: %s/%s changed or was taken since it was listed; asking again\n", name, chosen.reclaim.Agent)
 		case chosen.raise:
 			raised, raiseErr := cfg.RaiseMaxAgents(ctx, rt.ConfigPath(), name)
 			if raiseErr != nil {
 				return nil, cfg, raiseErr
 			}
-			fmt.Fprintf(os.Stderr, "gitstead: raised %s's max_agents to %d (%s, in %s)\n", name, raised.Value, raised.Key, tildify(raised.File))
+			fmt.Fprintf(rt.Err, "gitstead: raised %s's max_agents to %d (%s, in %s)\n", name, raised.Value, raised.Key, tildify(raised.File))
 			reloaded, reloadErr := rt.ReloadConfig(ctx)
 			if reloadErr != nil {
 				return nil, cfg, reloadErr
@@ -172,7 +171,7 @@ func reclaimChosen(ctx context.Context, rt *Runtime, cfg *config.Config, st *sta
 		same := fresh.CanReclaim() && !fresh.LastActive.After(h.LastActive)
 		return same
 	}
-	r, err := retireHeld(ctx, rt, cfg, st, name, h.Agent, rt.now(), unchanged)
+	r, err := retireHeld(ctx, rt, cfg, st, name, h.Agent, rt.Now(), unchanged)
 	if err != nil {
 		picked.Release()
 		return nil, err

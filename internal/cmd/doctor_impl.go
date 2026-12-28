@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"maps"
 	"os"
 	"os/exec"
@@ -40,6 +41,7 @@ const stuckLockAfter = 5 * time.Second
 
 // doctorReport prints each check as it is made and keeps them for --json.
 type doctorReport struct {
+	out          io.Writer // where each check is printed as it is made
 	warns, fails int
 	checks       []doctorCheck
 }
@@ -60,7 +62,7 @@ type doctorJSON struct {
 
 func (d *doctorReport) add(level, tag, msg string) {
 	d.checks = append(d.checks, doctorCheck{level, msg})
-	fmt.Printf("  %s %s\n", tag, msg)
+	fmt.Fprintf(d.out, "  %s %s\n", tag, msg)
 }
 
 func (d *doctorReport) ok(msg string)   { d.add("ok", "ok  ", msg) }
@@ -95,7 +97,7 @@ func checkGit(ctx context.Context, d *doctorReport) {
 }
 
 func (c *DoctorCmd) Run(ctx context.Context, rt *Runtime) error {
-	d := &doctorReport{}
+	d := &doctorReport{out: rt.Out}
 	cfg, err := rt.LoadConfig(ctx)
 	if err != nil {
 		d.fail(fmt.Sprintf("config: %v", err))
@@ -193,7 +195,7 @@ func (c *DoctorCmd) Run(ctx context.Context, rt *Runtime) error {
 		} else {
 			scheduled = checkSchedules(ctx, st, host, d)
 		}
-		checkLastSync(cfg, st, scheduled, time.Now(), d)
+		checkLastSync(cfg, st, scheduled, rt.Now(), d)
 	}
 
 	// --- Tracked repos: present on disk, origin still maps to the key ---
@@ -219,14 +221,14 @@ func (c *DoctorCmd) Run(ctx context.Context, rt *Runtime) error {
 	if cloned > 0 && missing == 0 {
 		d.ok(fmt.Sprintf("%d tracked repos present on disk", cloned))
 	}
-	checkFailing(cfg, st, time.Now(), d)
+	checkFailing(cfg, st, rt.Now(), d)
 	checkWorkspaces(ctx, st, d)
 	checkLaunchers(cfg, d)
 	checkManifest(cfg, st, d)
 	checkMirrors(cfg, st, d)
 	checkArchives(cfg, st, d)
 
-	fmt.Printf("\n%d problem(s), %d warning(s)\n", d.fails, d.warns)
+	fmt.Fprintf(rt.Out, "\n%d problem(s), %d warning(s)\n", d.fails, d.warns)
 	err = rt.finish(doctorJSON{Checks: d.checks, Problems: d.fails, Warnings: d.warns},
 		problems(d.fails, "doctor found %d problem(s)", d.fails))
 	return err

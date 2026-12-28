@@ -43,7 +43,7 @@ func (c *MirrorCmd) Run(ctx context.Context, rt *Runtime) error {
 	}
 	jobs, recent := mirrorJobs(cfg, st, pass, c.Force)
 	if len(jobs) == 0 && recent == 0 {
-		fmt.Println("No repo to mirror: turn mirror.enabled on, or mirror some with accounts[].mirror or overrides[].mirror.")
+		fmt.Fprintln(rt.Out, "No repo to mirror: turn mirror.enabled on, or mirror some with accounts[].mirror or overrides[].mirror.")
 		err = rt.finish(map[string]any{"mirrors": []mirrorJSON{}, "skipped_recent": 0}, nil)
 		return err
 	}
@@ -57,15 +57,15 @@ func (c *MirrorCmd) Run(ctx context.Context, rt *Runtime) error {
 		switch {
 		case o.err != nil:
 			failed++
-			fmt.Fprintf(os.Stderr, "  x %s: %v\n", o.job.key, o.err)
+			fmt.Fprintf(rt.Err, "  x %s: %v\n", o.job.key, o.err)
 		case !rt.Quiet && o.created:
-			fmt.Printf("  + %s: mirrored at %s\n", o.job.key, tildify(o.job.path))
+			fmt.Fprintf(rt.Out, "  + %s: mirrored at %s\n", o.job.key, tildify(o.job.path))
 		case !rt.Quiet:
-			fmt.Printf("  ~ %s: updated\n", o.job.key)
+			fmt.Fprintf(rt.Out, "  ~ %s: updated\n", o.job.key)
 		}
 	}
 	if !rt.Quiet {
-		fmt.Printf("Mirrors: %d updated, %d skipped (within mirror.interval; --force updates them), %d failed\n", len(outcomes)-failed, recent, failed)
+		fmt.Fprintf(rt.Out, "Mirrors: %d updated, %d skipped (within mirror.interval; --force updates them), %d failed\n", len(outcomes)-failed, recent, failed)
 	}
 	logEvent(ctx, rt, "mirror", "", fmt.Sprintf("updated=%d failed=%d skipped_recent=%d", len(outcomes)-failed, failed, recent))
 	err = rt.finish(map[string]any{"mirrors": mirrorsJSON(outcomes), "skipped_recent": recent},

@@ -62,7 +62,7 @@ func (c *WSPruneCmd) Run(ctx context.Context, rt *Runtime) error {
 	for _, name := range names {
 		ws, ok := st.Workspaces[name]
 		if !ok {
-			fmt.Printf("%s: not a created workspace, skipping\n", name)
+			fmt.Fprintf(rt.Out, "%s: not a created workspace, skipping\n", name)
 			continue
 		}
 		spec := workspace.FromState(cfg, st, ws)
@@ -88,18 +88,18 @@ func (c *WSPruneCmd) Run(ctx context.Context, rt *Runtime) error {
 		var reap []workspace.Located
 		for i, h := range candidates {
 			if fetched[i].Err != nil {
-				fmt.Printf("  keeping %s: can't tell what its remote still has: %v\n", h.Label(spec), fetched[i].Err)
+				fmt.Fprintf(rt.Out, "  keeping %s: can't tell what its remote still has: %v\n", h.Label(spec), fetched[i].Err)
 				continue
 			}
 			// Health is a summary; deletion needs the full inspection, and
 			// anything it can't vouch for is kept.
 			work, lost, werr := spec.UnfinishedWork(ctx, h.Located)
 			if werr != nil {
-				fmt.Printf("  keeping %s: %s, and can't tell whether it can go: %v\n", h.Label(spec), work, werr)
+				fmt.Fprintf(rt.Out, "  keeping %s: %s, and can't tell whether it can go: %v\n", h.Label(spec), work, werr)
 				continue
 			}
 			if lost {
-				fmt.Printf("  keeping %s: %s\n", h.Label(spec), work)
+				fmt.Fprintf(rt.Out, "  keeping %s: %s\n", h.Label(spec), work)
 				continue
 			}
 			if onDemand(h.Agent) {
@@ -107,11 +107,11 @@ func (c *WSPruneCmd) Run(ctx context.Context, rt *Runtime) error {
 				// this name would pick it up; keep the replica that shows it.
 				only, oerr := spec.UnfinishedOnBranch(ctx, h.Located)
 				if oerr != nil {
-					fmt.Printf("  keeping %s: can't tell whether %s's commits can go: %v\n", h.Label(spec), h.Branch, oerr)
+					fmt.Fprintf(rt.Out, "  keeping %s: can't tell whether %s's commits can go: %v\n", h.Label(spec), h.Branch, oerr)
 					continue
 				}
 				if only > 0 {
-					fmt.Printf("  keeping %s: %d commits only %s has\n", h.Label(spec), only, h.Branch)
+					fmt.Fprintf(rt.Out, "  keeping %s: %d commits only %s has\n", h.Label(spec), only, h.Branch)
 					continue
 				}
 			}
@@ -121,16 +121,16 @@ func (c *WSPruneCmd) Run(ctx context.Context, rt *Runtime) error {
 			continue
 		}
 		if c.DryRun {
-			refs := wouldRemove(ctx, spec, reap, false)
+			refs := wouldRemove(ctx, rt.Out, spec, reap, false)
 			would = append(would, refs...)
 			reaped += len(reap)
 			continue
 		}
 		question := fmt.Sprintf("Remove %d copies of %q (no unfinished work; merged commits are archived)?", len(reap), name)
 		if !c.Yes {
-			printIgnored(ctx, spec, reap, false, false)
-			if !confirm(question) {
-				fmt.Println("Skipped.")
+			printIgnored(ctx, rt.Out, spec, reap, false, false)
+			if !rt.confirm(question) {
+				fmt.Fprintln(rt.Out, "Skipped.")
 				continue
 			}
 		}
@@ -147,7 +147,7 @@ func (c *WSPruneCmd) Run(ctx context.Context, rt *Runtime) error {
 			retired[agent] = r
 			reaped += len(r.Removed)
 			failedRemovals += len(r.Kept)
-			reportRetired(spec, r, rt.Quiet)
+			reportRetired(rt.Out, rt.Err, spec, r, rt.Quiet)
 			doc.add(spec, r)
 		}
 		err = recordRetired(ctx, cfg, st, name, retired, true)
@@ -158,7 +158,7 @@ func (c *WSPruneCmd) Run(ctx context.Context, rt *Runtime) error {
 	}
 
 	if c.DryRun {
-		fmt.Printf("%d copies can be removed.\n", reaped)
+		fmt.Fprintf(rt.Out, "%d copies can be removed.\n", reaped)
 		if would == nil {
 			would = []copyRefJSON{}
 		}
@@ -166,7 +166,7 @@ func (c *WSPruneCmd) Run(ctx context.Context, rt *Runtime) error {
 		err = rt.finish(listed, nil)
 		return err
 	}
-	fmt.Printf("Removed %d copies.\n", reaped)
+	fmt.Fprintf(rt.Out, "Removed %d copies.\n", reaped)
 	if doc.Removed == nil {
 		doc.Removed = []copyRefJSON{}
 	}

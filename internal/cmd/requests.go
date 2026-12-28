@@ -331,7 +331,7 @@ func refreshRequests(ctx context.Context, rt *Runtime, cfg *config.Config, st *s
 	if len(requests) == 0 {
 		return nil, nil
 	}
-	read := readRequests(ctx, cfg, st, requests, rt.now)
+	read := readRequests(ctx, cfg, st, requests, rt.Now)
 	err := st.Update(ctx, cfg.LockTimeout, func(locked *state.State) error {
 		recordRequests(locked, read)
 		return nil

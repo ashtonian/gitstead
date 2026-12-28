@@ -2,7 +2,6 @@ package cmd
 
 import (
 	"context"
-	"os"
 
 	"github.com/ashtonian/gitstead/internal/config"
 	"github.com/ashtonian/gitstead/internal/jump"
@@ -14,44 +13,45 @@ import (
 // CompletionPredictors returns kongplete options that complete dynamic values --
 // repo keys, tags, named sets, workspace and fleet names, jump targets and archive
 // IDs -- for any arg/flag tagged
-// with the matching `predictor:"..."`. They run at completion time, resolving the
-// state/config path from the env or default, best-effort (no candidates on error).
-func CompletionPredictors(ctx context.Context) []kongplete.Option {
+// with the matching `predictor:"..."`. They run at completion time, before flags are
+// parsed, resolving the state/config path from the environment getenv reads or the
+// default, best-effort (no candidates on error).
+func CompletionPredictors(ctx context.Context, getenv func(string) string) []kongplete.Option {
 	options := []kongplete.Option{
 		kongplete.WithPredictor("repo", complete.PredictFunc(func(complete.Args) []string {
-			keys := completionRepoKeys()
+			keys := completionRepoKeys(getenv)
 			return keys
 		})),
 		kongplete.WithPredictor("tag", complete.PredictFunc(func(complete.Args) []string {
-			tags := completionTags()
+			tags := completionTags(getenv)
 			return tags
 		})),
 		kongplete.WithPredictor("set", complete.PredictFunc(func(complete.Args) []string {
-			names := completionSetNames(ctx)
+			names := completionSetNames(ctx, getenv)
 			return names
 		})),
 		kongplete.WithPredictor("workspace", complete.PredictFunc(func(complete.Args) []string {
-			names := completionWorkspaces(ctx)
+			names := completionWorkspaces(ctx, getenv)
 			return names
 		})),
 		kongplete.WithPredictor("fleet", complete.PredictFunc(func(complete.Args) []string {
-			names := completionFleets(ctx)
+			names := completionFleets(ctx, getenv)
 			return names
 		})),
 		kongplete.WithPredictor("target", complete.PredictFunc(func(complete.Args) []string {
-			labels := completionTargets()
+			labels := completionTargets(getenv)
 			return labels
 		})),
 		kongplete.WithPredictor("archive", complete.PredictFunc(func(complete.Args) []string {
-			ids := completionArchives()
+			ids := completionArchives(getenv)
 			return ids
 		})),
 	}
 	return options
 }
 
-func completionState() *state.State {
-	path := os.Getenv("GITSTEAD_STATE")
+func completionState(getenv func(string) string) *state.State {
+	path := getenv("GITSTEAD_STATE")
 	if path == "" {
 		path = config.DefaultStatePath()
 	}
@@ -62,8 +62,8 @@ func completionState() *state.State {
 	return st
 }
 
-func completionConfig(ctx context.Context) *config.Config {
-	path := os.Getenv("GITSTEAD_CONFIG")
+func completionConfig(ctx context.Context, getenv func(string) string) *config.Config {
+	path := getenv("GITSTEAD_CONFIG")
 	var opts []config.Option
 	if path == "" {
 		path, opts = config.DefaultConfigPath(), append(opts, config.WithOptionalFile())
@@ -75,8 +75,8 @@ func completionConfig(ctx context.Context) *config.Config {
 	return cfg
 }
 
-func completionRepoKeys() []string {
-	st := completionState()
+func completionRepoKeys(getenv func(string) string) []string {
+	st := completionState(getenv)
 	if st == nil {
 		return nil
 	}
@@ -87,8 +87,8 @@ func completionRepoKeys() []string {
 	return out
 }
 
-func completionTags() []string {
-	st := completionState()
+func completionTags(getenv func(string) string) []string {
+	st := completionState(getenv)
 	if st == nil {
 		return nil
 	}
@@ -105,8 +105,8 @@ func completionTags() []string {
 	return out
 }
 
-func completionSetNames(ctx context.Context) []string {
-	cfg := completionConfig(ctx)
+func completionSetNames(ctx context.Context, getenv func(string) string) []string {
+	cfg := completionConfig(ctx, getenv)
 	if cfg == nil {
 		return nil
 	}
@@ -117,7 +117,7 @@ func completionSetNames(ctx context.Context) []string {
 	return out
 }
 
-func completionWorkspaces(ctx context.Context) []string {
+func completionWorkspaces(ctx context.Context, getenv func(string) string) []string {
 	seen := map[string]bool{}
 	var out []string
 	add := func(n string) {
@@ -126,13 +126,13 @@ func completionWorkspaces(ctx context.Context) []string {
 			out = append(out, n)
 		}
 	}
-	st := completionState()
+	st := completionState(getenv)
 	if st != nil {
 		for n := range st.Workspaces {
 			add(n)
 		}
 	}
-	cfg := completionConfig(ctx)
+	cfg := completionConfig(ctx, getenv)
 	if cfg != nil {
 		for _, w := range cfg.Workspaces {
 			add(w.Name)
@@ -141,8 +141,8 @@ func completionWorkspaces(ctx context.Context) []string {
 	return out
 }
 
-func completionFleets(ctx context.Context) []string {
-	cfg := completionConfig(ctx)
+func completionFleets(ctx context.Context, getenv func(string) string) []string {
+	cfg := completionConfig(ctx, getenv)
 	if cfg == nil {
 		return nil
 	}
@@ -153,8 +153,8 @@ func completionFleets(ctx context.Context) []string {
 	return out
 }
 
-func completionArchives() []string {
-	st := completionState()
+func completionArchives(getenv func(string) string) []string {
+	st := completionState(getenv)
 	if st == nil {
 		return nil
 	}
@@ -165,8 +165,8 @@ func completionArchives() []string {
 	return out
 }
 
-func completionTargets() []string {
-	st := completionState()
+func completionTargets(getenv func(string) string) []string {
+	st := completionState(getenv)
 	if st == nil {
 		return nil
 	}

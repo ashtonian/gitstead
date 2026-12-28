@@ -44,7 +44,7 @@ func (c *HooksPostCloneCmd) Run(ctx context.Context, rt *Runtime) error {
 	if err != nil {
 		return err
 	}
-	runner := hookRunner(cfg, st, os.Stdout)
+	runner := hookRunner(cfg, st, rt.Out)
 	ran, failed := 0, 0
 	doc := []hookRunJSON{}
 	for _, key := range keys {
@@ -54,20 +54,20 @@ func (c *HooksPostCloneCmd) Run(ctx context.Context, rt *Runtime) error {
 			continue
 		}
 		if !onDisk(repo.LocalPath) {
-			fmt.Fprintf(os.Stderr, "%s: not cloned at %s; skipped\n", key, tildify(repo.LocalPath))
+			fmt.Fprintf(rt.Err, "%s: not cloned at %s; skipped\n", key, tildify(repo.LocalPath))
 			continue
 		}
 		ran++
-		fmt.Printf("== %s\n", key)
+		fmt.Fprintf(rt.Out, "== %s\n", key)
 		err := runner.Run(ctx, reconcile.PostCloneHook(key, repo.LocalPath, commands))
 		doc = append(doc, hookResult(key, repo.LocalPath, err))
 		if err != nil {
-			fmt.Fprintf(os.Stderr, "%s: %v\n", key, err)
+			fmt.Fprintf(rt.Err, "%s: %v\n", key, err)
 			failed++
 		}
 	}
 	if ran == 0 {
-		fmt.Println("No post_clone hooks to run for these repos.")
+		fmt.Fprintln(rt.Out, "No post_clone hooks to run for these repos.")
 	}
 	err = rt.finish(doc, outcome(failed, ran, "post_clone hooks failed in %d of %d repos", failed, ran))
 	return err
@@ -114,7 +114,7 @@ func (c *HooksPostCreateCmd) Run(ctx context.Context, rt *Runtime) error {
 		return err
 	}
 	spec := workspace.FromState(cfg, st, ws)
-	runner := hookRunner(cfg, st, os.Stdout)
+	runner := hookRunner(cfg, st, rt.Out)
 	ran, failed := 0, 0
 	doc := []hookRunJSON{}
 	for _, l := range spec.Copies() {
@@ -126,23 +126,23 @@ func (c *HooksPostCreateCmd) Run(ctx context.Context, rt *Runtime) error {
 		}
 		label := l.Label(spec)
 		if !onDisk(l.Path) {
-			fmt.Fprintf(os.Stderr, "%s: no copy at %s; skipped\n", label, tildify(l.Path))
+			fmt.Fprintf(rt.Err, "%s: no copy at %s; skipped\n", label, tildify(l.Path))
 			continue
 		}
 		ran++
-		fmt.Printf("== %s\n", label)
+		fmt.Fprintf(rt.Out, "== %s\n", label)
 		vars, err := agentEnv(ctx, cfg, st, spec.Name, l.Agent)
 		if err == nil {
 			err = runner.Run(ctx, workspace.PostCreateHook(spec.Name, l.Agent, l.Copy, vars))
 		}
 		doc = append(doc, hookResult(label, l.Path, err))
 		if err != nil {
-			fmt.Fprintf(os.Stderr, "%s: %v\n", label, err)
+			fmt.Fprintf(rt.Err, "%s: %v\n", label, err)
 			failed++
 		}
 	}
 	if ran == 0 {
-		fmt.Println("No post_create hooks to run in these copies.")
+		fmt.Fprintln(rt.Out, "No post_create hooks to run in these copies.")
 	}
 	err = rt.finish(doc, outcome(failed, ran, "post_create hooks failed in %d of %d copies", failed, ran))
 	return err

@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
@@ -48,22 +47,20 @@ func (c *RemoveCmd) Run(ctx context.Context, rt *Runtime) error {
 		return err
 	}
 	if !c.Yes {
-		fmt.Printf("Will remove %d repos from tracking:\n", len(toRemove))
+		fmt.Fprintf(rt.Out, "Will remove %d repos from tracking:\n", len(toRemove))
 		for _, k := range toRemove {
-			fmt.Printf("  %s\n", k)
+			fmt.Fprintf(rt.Out, "  %s\n", k)
 		}
 		switch {
 		case c.Delete:
-			fmt.Printf("  (will also delete from disk; unique work is archived to %s first)\n", cfg.Backup.ArchiveDir)
-			printReposIgnored(ctx, cfg, st, toRemove)
+			fmt.Fprintf(rt.Out, "  (will also delete from disk; unique work is archived to %s first)\n", cfg.Backup.ArchiveDir)
+			printReposIgnored(ctx, rt.Out, cfg, st, toRemove)
 		case c.Archive:
-			fmt.Printf("  (will also move each clone into %s)\n", cfg.Backup.ArchiveDir)
+			fmt.Fprintf(rt.Out, "  (will also move each clone into %s)\n", cfg.Backup.ArchiveDir)
 		}
-		fmt.Print("Continue? (y/n): ")
-		var answer string
-		fmt.Scanln(&answer)
-		if answer != "y" && answer != "Y" {
-			fmt.Println("Cancelled.")
+		fmt.Fprint(rt.Out, "Continue? (y/n): ")
+		if !readYes(rt.In) {
+			fmt.Fprintln(rt.Out, "Cancelled.")
 			return nil
 		}
 	}
@@ -71,7 +68,7 @@ func (c *RemoveCmd) Run(ctx context.Context, rt *Runtime) error {
 	var kept []targetError
 	var keptErrs []error
 	keep := func(key string, cause error) {
-		fmt.Fprintf(os.Stderr, "  %s: kept and still tracked: %v\n", key, cause)
+		fmt.Fprintf(rt.Err, "  %s: kept and still tracked: %v\n", key, cause)
 		kept = append(kept, targetError{key, cause.Error()})
 		keptErrs = append(keptErrs, cause)
 	}
@@ -108,7 +105,7 @@ func (c *RemoveCmd) Run(ctx context.Context, rt *Runtime) error {
 				return archiveErr
 			}
 			if entry != nil {
-				fmt.Printf("  Moved %s to %s (gitstead archives restore %s)\n", repo.LocalPath, entry.Path, entry.ID)
+				fmt.Fprintf(rt.Out, "  Moved %s to %s (gitstead archives restore %s)\n", repo.LocalPath, entry.Path, entry.ID)
 				archives = append(archives, *entry)
 			}
 			untrack[key] = repo.LocalPath
@@ -127,14 +124,14 @@ func (c *RemoveCmd) Run(ctx context.Context, rt *Runtime) error {
 			return removeErr
 		}
 		if archived != "" {
-			fmt.Printf("  Archived unique work of %s to %s\n", key, archived)
+			fmt.Fprintf(rt.Out, "  Archived unique work of %s to %s\n", key, archived)
 			entry := archiveEntry(archived, key, repo.LocalPath)
 			archives = append(archives, entry)
 		}
 		if went != "" {
 			went = ", with " + went
 		}
-		fmt.Printf("  Deleted %s%s\n", repo.LocalPath, went)
+		fmt.Fprintf(rt.Out, "  Deleted %s%s\n", repo.LocalPath, went)
 		untrack[key] = repo.LocalPath
 		return nil
 	}
@@ -181,7 +178,7 @@ func (c *RemoveCmd) Run(ctx context.Context, rt *Runtime) error {
 		if ok && st.Repos[key] == nil {
 			removed = append(removed, key)
 			logEvent(ctx, rt, "remove", key, "")
-			fmt.Printf("  Removed %s\n", key)
+			fmt.Fprintf(rt.Out, "  Removed %s\n", key)
 		}
 	}
 	keptKeys := make([]string, 0, len(kept))
@@ -204,7 +201,7 @@ func (c *RemoveCmd) Run(ctx context.Context, rt *Runtime) error {
 
 func (c *ConfigCmd) Run(ctx context.Context, rt *Runtime) error {
 	if c.ShowPath {
-		fmt.Println(rt.ConfigPath())
+		fmt.Fprintln(rt.Out, rt.ConfigPath())
 		doc := map[string]string{"path": rt.ConfigPath()}
 		err := rt.finish(doc, nil)
 		return err
@@ -214,7 +211,7 @@ func (c *ConfigCmd) Run(ctx context.Context, rt *Runtime) error {
 		if err != nil {
 			return err
 		}
-		fmt.Println("Config is valid.")
+		fmt.Fprintln(rt.Out, "Config is valid.")
 		doc := map[string]any{"path": rt.ConfigPath(), "files": cfg.Files(), "valid": true}
 		err = rt.finish(doc, nil)
 		return err
@@ -226,12 +223,12 @@ func (c *ConfigCmd) Run(ctx context.Context, rt *Runtime) error {
 	if c.Edit {
 		// A config that doesn't load is what you'd be editing to fix.
 		cfg, _ := rt.LoadConfig(ctx)
-		editor := editorFor(cfg)
+		editor := editorFor(rt.Getenv, cfg)
 		if editor == "" {
 			editor = "vi"
 		}
 		path := rt.ConfigPath()
-		err := runEditor(editor, path, filepath.Dir(path))
+		err := runEditor(rt.In, rt.Out, rt.Err, editor, path, filepath.Dir(path))
 		return err
 	}
 
@@ -281,23 +278,23 @@ func (c *ConfigCmd) Run(ctx context.Context, rt *Runtime) error {
 		return err
 	}
 	if len(files) == 0 {
-		fmt.Printf("# No config file at %s: the defaults and environment apply.\n", tildify(rt.ConfigPath()))
+		fmt.Fprintf(rt.Out, "# No config file at %s: the defaults and environment apply.\n", tildify(rt.ConfigPath()))
 	} else {
 		shown := make([]string, len(files))
 		for i, f := range files {
 			shown[i] = tildify(f)
 		}
-		fmt.Printf("# Files read, in merge order: %s\n", strings.Join(shown, ", "))
+		fmt.Fprintf(rt.Out, "# Files read, in merge order: %s\n", strings.Join(shown, ", "))
 	}
 	switch {
 	case applied && len(cfg.Machines[machine].Aliases) > 0:
-		fmt.Printf("# Machine %q, also %s: its machines: section is applied below (sections: %s).\n", machine, strings.Join(cfg.Machines[machine].Aliases, ", "), strings.Join(sections, ", "))
+		fmt.Fprintf(rt.Out, "# Machine %q, also %s: its machines: section is applied below (sections: %s).\n", machine, strings.Join(cfg.Machines[machine].Aliases, ", "), strings.Join(sections, ", "))
 	case applied:
-		fmt.Printf("# Machine %q: its machines: section is applied below (sections: %s).\n", machine, strings.Join(sections, ", "))
+		fmt.Fprintf(rt.Out, "# Machine %q: its machines: section is applied below (sections: %s).\n", machine, strings.Join(sections, ", "))
 	case len(sections) > 0:
-		fmt.Printf("# Machine %q has no machines: section; the top-level settings apply (sections: %s).\n", machine, strings.Join(sections, ", "))
+		fmt.Fprintf(rt.Out, "# Machine %q has no machines: section; the top-level settings apply (sections: %s).\n", machine, strings.Join(sections, ", "))
 	}
-	fmt.Print(string(out))
+	fmt.Fprint(rt.Out, string(out))
 	return nil
 }
 
@@ -341,25 +338,25 @@ func (c *ConfigCmd) showForRepo(rt *Runtime, cfg *config.Config) error {
 		err = rt.Emit(doc)
 		return err
 	}
-	fmt.Printf("Resolved config for %s:\n", c.ForRepo)
+	fmt.Fprintf(rt.Out, "Resolved config for %s:\n", c.ForRepo)
 	if rule != "" {
-		fmt.Printf("  discovered_by: %s\n", rule)
+		fmt.Fprintf(rt.Out, "  discovered_by: %s\n", rule)
 	}
-	fmt.Printf("  path_template: %s\n", resolved.PathTemplate)
-	fmt.Printf("  ssh_key: %s\n", sshKey)
+	fmt.Fprintf(rt.Out, "  path_template: %s\n", resolved.PathTemplate)
+	fmt.Fprintf(rt.Out, "  ssh_key: %s\n", sshKey)
 	if account == nil {
-		fmt.Println("  account: (none; your global git identity applies)")
+		fmt.Fprintln(rt.Out, "  account: (none; your global git identity applies)")
 	}
 	if account != nil {
-		fmt.Printf("  account: %s\n", account.Name)
-		fmt.Printf("  user.name: %s\n", orInherited(account.Git.Name))
-		fmt.Printf("  user.email: %s\n", orInherited(account.Git.Email))
+		fmt.Fprintf(rt.Out, "  account: %s\n", account.Name)
+		fmt.Fprintf(rt.Out, "  user.name: %s\n", orInherited(account.Git.Name))
+		fmt.Fprintf(rt.Out, "  user.email: %s\n", orInherited(account.Git.Email))
 	}
-	fmt.Printf("  sync.timeout_per_repo: %s\n", resolved.Sync.TimeoutPerRepo)
-	fmt.Printf("  sync.min_fetch_interval: %s\n", resolved.Sync.MinFetchInterval)
-	fmt.Printf("  backup.enabled: %v\n", resolved.Backup.Enabled)
-	fmt.Printf("  backup.strategy: %s\n", resolved.Backup.Strategy)
-	fmt.Printf("  remote_sync.enabled: %v\n", remoteSync.Enabled)
+	fmt.Fprintf(rt.Out, "  sync.timeout_per_repo: %s\n", resolved.Sync.TimeoutPerRepo)
+	fmt.Fprintf(rt.Out, "  sync.min_fetch_interval: %s\n", resolved.Sync.MinFetchInterval)
+	fmt.Fprintf(rt.Out, "  backup.enabled: %v\n", resolved.Backup.Enabled)
+	fmt.Fprintf(rt.Out, "  backup.strategy: %s\n", resolved.Backup.Strategy)
+	fmt.Fprintf(rt.Out, "  remote_sync.enabled: %v\n", remoteSync.Enabled)
 	return nil
 }
 

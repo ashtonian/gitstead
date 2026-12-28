@@ -9,6 +9,7 @@ import (
 	"os/signal"
 	"runtime/debug"
 	"syscall"
+	"time"
 
 	"github.com/alecthomas/kong"
 	"github.com/ashtonian/gitstead/internal/cmd"
@@ -66,7 +67,7 @@ func main() {
 	// tags, sets, and workspace names for fields tagged `predictor:"..."`.
 	// Nothing here has work to wind down, so a signal still ends the process.
 	root := context.Background()
-	kongplete.Complete(parser, cmd.CompletionPredictors(root)...)
+	kongplete.Complete(parser, cmd.CompletionPredictors(root, os.Getenv)...)
 
 	command, err := parser.Parse(os.Args[1:])
 	if err != nil && wantsJSON {
@@ -88,11 +89,17 @@ func main() {
 		Flags:      kongprovider.New(command, cmd.ConfigFlags),
 		VersionStr: ver,
 		JSON:       cli.JSON,
+		In:         os.Stdin,
+		Out:        os.Stdout,
+		Err:        os.Stderr,
+		Doc:        os.Stdout,
+		Getenv:     os.Getenv,
+		Now:        time.Now,
 	}
 	if cli.JSON {
 		// stdout carries only the result; what commands print for people
 		// goes to stderr, as quietly as --quiet makes it.
-		rt.Out, os.Stdout = os.Stdout, os.Stderr
+		rt.Out = os.Stderr
 		rt.Quiet = true
 	}
 	rt.Logger(ctx) // before the command, so everything logs by config's log settings

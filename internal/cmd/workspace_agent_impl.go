@@ -13,8 +13,6 @@ import (
 	"strings"
 	"time"
 
-	"golang.org/x/term"
-
 	"github.com/ashtonian/gitstead/internal/activity"
 	agents "github.com/ashtonian/gitstead/internal/agent"
 	"github.com/ashtonian/gitstead/internal/config"
@@ -73,7 +71,7 @@ func (c *WSEnvCmd) Run(ctx context.Context, rt *Runtime) error {
 		return err
 	}
 	for _, k := range slices.Sorted(maps.Keys(vars)) {
-		fmt.Printf("export %s=%s\n", k, shellutil.Quote(vars[k]))
+		fmt.Fprintf(rt.Out, "export %s=%s\n", k, shellutil.Quote(vars[k]))
 	}
 	return nil
 }
@@ -119,13 +117,13 @@ type WSWaitingCmd struct {
 }
 
 func (c *WSWaitingCmd) Run(ctx context.Context, rt *Runtime) error {
-	ws := orDefault(c.Workspace, os.Getenv("GITSTEAD_WORKSPACE"))
-	agent := orDefault(c.Agent, os.Getenv("GITSTEAD_AGENT"))
+	ws := orDefault(c.Workspace, rt.Getenv("GITSTEAD_WORKSPACE"))
+	agent := orDefault(c.Agent, rt.Getenv("GITSTEAD_AGENT"))
 	doc := map[string]any{"workspace": ws, "agent": agent, "recorded": false}
 	if ws != "" && agent != "" { // else not an agent gitstead runs
 		noteErr := c.note(ctx, rt, ws, agent)
 		if noteErr != nil {
-			fmt.Fprintf(os.Stderr, "gitstead: %s/%s waiting: %v\n", ws, agent, noteErr)
+			fmt.Fprintf(rt.Err, "gitstead: %s/%s waiting: %v\n", ws, agent, noteErr)
 		}
 		doc["recorded"] = noteErr == nil
 	}
@@ -155,8 +153,8 @@ func (c *WSWaitingCmd) note(ctx context.Context, rt *Runtime, ws, agent string) 
 	what := c.Message
 	if what == "" {
 		payload := []byte(c.Payload)
-		if len(payload) == 0 && !term.IsTerminal(int(os.Stdin.Fd())) {
-			payload = readStdin(os.Stdin, 1<<20, 2*time.Second)
+		if len(payload) == 0 && !isTerminal(rt.In) {
+			payload = readStdin(rt.In, 1<<20, 2*time.Second)
 		}
 		what = waitingMessage(payload)
 	}

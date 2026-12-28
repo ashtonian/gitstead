@@ -55,7 +55,7 @@ func (c *AdoptCmd) adoptSingle(ctx context.Context, rt *Runtime, cfg *config.Con
 	}
 	_, tracked := st.Repos[identity.Key()]
 	if tracked {
-		fmt.Printf("Already tracked: %s\n", identity.Key())
+		fmt.Fprintf(rt.Out, "Already tracked: %s\n", identity.Key())
 		return nil
 	}
 	err = addByHand(ctx, rt, cfg, st, reconcile.HandAdded(cfg, identity, absPath, splitTags(c.Tag)), c.DryRun)
@@ -92,16 +92,16 @@ func (c *AdoptCmd) scanAndAdopt(ctx context.Context, rt *Runtime, cfg *config.Co
 	}
 
 	if len(found) == 0 {
-		fmt.Println("No git repos found.")
+		fmt.Fprintln(rt.Out, "No git repos found.")
 		return nil
 	}
 
-	fmt.Printf("Found %d git repos\n", len(found))
+	fmt.Fprintf(rt.Out, "Found %d git repos\n", len(found))
 	failed := 0
 	for _, repoPath := range found {
 		err = c.adoptSingle(ctx, rt, cfg, st, repoPath)
 		if err != nil {
-			fmt.Fprintf(os.Stderr, "  %s: %v\n", repoPath, err)
+			fmt.Fprintf(rt.Err, "  %s: %v\n", repoPath, err)
 			rt.noteError(repoPath, err)
 			failed++
 		}

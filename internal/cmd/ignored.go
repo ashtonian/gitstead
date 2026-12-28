@@ -4,7 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"os"
+	"io"
 	"strings"
 
 	"golang.org/x/sync/errgroup"
@@ -42,11 +42,11 @@ func inspectIgnored(ctx context.Context, spec *workspace.Spec, copies []workspac
 // printIgnored says, before copies are removed, which ignored files go with
 // each: how many and how large, and with names, where they are. With discard
 // none is kept in an archive.
-func printIgnored(ctx context.Context, spec *workspace.Spec, copies []workspace.Located, discard, names bool) {
+func printIgnored(ctx context.Context, out io.Writer, spec *workspace.Spec, copies []workspace.Located, discard, names bool) {
 	for i, in := range inspectIgnored(ctx, spec, copies) {
 		label := copies[i].Label(spec)
 		if in.err != nil {
-			fmt.Printf("  %s: its ignored files can't be listed: %v\n", label, in.err)
+			fmt.Fprintf(out, "  %s: its ignored files can't be listed: %v\n", label, in.err)
 			continue
 		}
 		if in.found.Files == 0 {
@@ -55,14 +55,14 @@ func printIgnored(ctx context.Context, spec *workspace.Spec, copies []workspace.
 		if discard {
 			in.found.Keep, in.found.Over = nil, nil
 		}
-		printGoing(label, in.found)
+		printGoing(out, label, in.found)
 		if names {
-			printIgnoredNames(in.found)
+			printIgnoredNames(out, in.found)
 		}
 	}
 }
 
-func printIgnoredNames(found gitops.IgnoredFiles) {
+func printIgnoredNames(out io.Writer, found gitops.IgnoredFiles) {
 	for _, e := range found.Entries {
 		size := gitops.FormatBytes(e.Bytes)
 		if strings.HasSuffix(e.Path, "/") {
@@ -72,35 +72,35 @@ func printIgnoredNames(found gitops.IgnoredFiles) {
 			}
 			size = fmt.Sprintf("%d %s, %s", e.Files, files, size)
 		}
-		fmt.Printf("      %s (%s)\n", e.Path, size)
+		fmt.Fprintf(out, "      %s (%s)\n", e.Path, size)
 	}
 	if len(found.Keep) > 0 {
-		fmt.Printf("    kept in its archive: %s\n", strings.Join(found.Keep, ", "))
+		fmt.Fprintf(out, "    kept in its archive: %s\n", strings.Join(found.Keep, ", "))
 	}
 	if len(found.Over) > 0 {
-		fmt.Printf("    over ignored_files.keep_max_mb, not kept: %s\n", strings.Join(found.Over, ", "))
+		fmt.Fprintf(out, "    over ignored_files.keep_max_mb, not kept: %s\n", strings.Join(found.Over, ", "))
 	}
 }
 
 // wouldRemove describes, for --dry-run, the copies a command would remove,
 // and prints the ignored files each holds.
-func wouldRemove(ctx context.Context, spec *workspace.Spec, copies []workspace.Located, discard bool) []copyRefJSON {
+func wouldRemove(ctx context.Context, out io.Writer, spec *workspace.Spec, copies []workspace.Located, discard bool) []copyRefJSON {
 	refs := []copyRefJSON{}
 	for i, in := range inspectIgnored(ctx, spec, copies) {
 		l := copies[i]
 		label := l.Label(spec)
-		fmt.Printf("  would remove %s\n", label)
+		fmt.Fprintf(out, "  would remove %s\n", label)
 		ref := copyRefJSON{Copy: label, Path: l.Path}
 		switch {
 		case in.err != nil:
-			fmt.Printf("    its ignored files can't be listed, which would keep it: %v\n", in.err)
+			fmt.Fprintf(out, "    its ignored files can't be listed, which would keep it: %v\n", in.err)
 		case in.found.Files > 0:
 			if discard {
 				in.found.Keep, in.found.Over = nil, nil
 			}
 			ref.Ignored = &in.found
-			fmt.Printf("    with %s:\n", in.found)
-			printIgnoredNames(in.found)
+			fmt.Fprintf(out, "    with %s:\n", in.found)
+			printIgnoredNames(out, in.found)
 		}
 		refs = append(refs, ref)
 	}
@@ -116,7 +116,7 @@ func reportIgnoredDeleted(rt *Runtime, spec *workspace.Spec, r workspace.Retired
 	for _, l := range r.Removed {
 		found, held := r.Ignored[l.Path]
 		if held {
-			fmt.Fprintf(os.Stderr, "gitstead: removing %s deleted %s%s\n", l.Label(spec), found, found.Fate())
+			fmt.Fprintf(rt.Err, "gitstead: removing %s deleted %s%s\n", l.Label(spec), found, found.Fate())
 		}
 	}
 }
@@ -174,20 +174,20 @@ func rerunPostCreate(ctx context.Context, cfg *config.Config, st *state.State, s
 
 // printReposIgnored says, before the clones of the repos keys name are
 // deleted, which ignored files go with each.
-func printReposIgnored(ctx context.Context, cfg *config.Config, st *state.State, keys []string) {
+func printReposIgnored(ctx context.Context, out io.Writer, cfg *config.Config, st *state.State, keys []string) {
 	for _, key := range keys {
 		rules := ignoredRules(cfg, key)
 		found, err := inspectRepo(ctx, st.Repos[key].LocalPath, rules)
 		if err != nil {
-			fmt.Printf("  %s: its ignored files can't be listed: %v\n", key, err)
+			fmt.Fprintf(out, "  %s: its ignored files can't be listed: %v\n", key, err)
 			continue
 		}
 		if found.Files > 0 {
-			printGoing(key, found)
+			printGoing(out, key, found)
 		}
 	}
 }
 
-func printGoing(label string, found gitops.IgnoredFiles) {
-	fmt.Printf("  %s holds %s, which go with it%s\n", label, found, found.Fate())
+func printGoing(out io.Writer, label string, found gitops.IgnoredFiles) {
+	fmt.Fprintf(out, "  %s holds %s, which go with it%s\n", label, found, found.Fate())
 }

@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"os"
 	"strings"
 	"time"
 
@@ -38,7 +37,7 @@ func reclaimForClaim(ctx context.Context, rt *Runtime, cfg *config.Config, st *s
 	if len(none.Unfinished) == 0 || ws == nil {
 		return nil, none
 	}
-	now := rt.now()
+	now := rt.Now()
 	held := spec.InspectHeld(ctx, ws, none.Unfinished)
 	r, tried, err := reclaimIdle(ctx, rt, cfg, st, spec, holder, held, now)
 	if err != nil {
@@ -171,7 +170,7 @@ func retireHeld(ctx context.Context, rt *Runtime, cfg *config.Config, st *state.
 	}
 	err = workspace.Occupied(ctx, ws, agent)
 	if err != nil {
-		fmt.Fprintf(os.Stderr, "gitstead: leaving %s/%s as it is: %v\n", name, agent, err)
+		fmt.Fprintf(rt.Err, "gitstead: leaving %s/%s as it is: %v\n", name, agent, err)
 		return nil, nil
 	}
 	err = st.Update(ctx, cfg.LockTimeout, func(locked *state.State) error {
@@ -199,7 +198,7 @@ func retireHeld(ctx context.Context, rt *Runtime, cfg *config.Config, st *state.
 		return nil, err
 	}
 	for _, k := range retired.Kept {
-		fmt.Fprintf(os.Stderr, "gitstead: reclaiming %s/%s kept %s: %v; 'gitstead ws retire %s %s' finishes it\n", name, agent, k.Label(spec), k.Err, name, agent)
+		fmt.Fprintf(rt.Err, "gitstead: reclaiming %s/%s kept %s: %v; 'gitstead ws retire %s %s' finishes it\n", name, agent, k.Label(spec), k.Err, name, agent)
 	}
 	if len(retired.Kept) > 0 {
 		return nil, nil
@@ -236,7 +235,7 @@ func reportReclaimed(ctx context.Context, rt *Runtime, n config.NotifyConfig, sp
 		why = "as chosen"
 	}
 	said := fmt.Sprintf("reclaimed %s/%s, last active %s (%s); %s", spec.Name, agent, idle, why, where)
-	fmt.Fprintf(os.Stderr, "gitstead: %s\n", said)
+	fmt.Fprintf(rt.Err, "gitstead: %s\n", said)
 	detail := fmt.Sprintf("%s idle=%s chosen=%t archives=%s", agent, r.idle.Round(time.Second), r.chosen, strings.Join(ids, ","))
 	logEvent(ctx, rt, "ws_reclaim", spec.Name, detail)
 	if n.Enabled && n.OnReclaim {

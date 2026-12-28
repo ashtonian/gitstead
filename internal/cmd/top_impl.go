@@ -3,12 +3,10 @@ package cmd
 import (
 	"context"
 	"fmt"
-	"os"
 	"strings"
 	"time"
 
 	tea "charm.land/bubbletea/v2"
-	"golang.org/x/term"
 
 	"github.com/ashtonian/gitstead/internal/activity"
 	"github.com/ashtonian/gitstead/internal/config"
@@ -62,7 +60,7 @@ func (c *TopCmd) Run(ctx context.Context, rt *Runtime) error {
 		err = rt.Emit(snap)
 		return err
 	}
-	tty := term.IsTerminal(int(os.Stdout.Fd()))
+	tty := isTerminal(rt.Out)
 	if c.Once || !tty {
 		snap, err := collect()
 		if err != nil {
@@ -70,14 +68,19 @@ func (c *TopCmd) Run(ctx context.Context, rt *Runtime) error {
 		}
 		width := 0
 		if tty {
-			width, _, _ = term.GetSize(int(os.Stdout.Fd()))
+			width = terminalWidth(rt.Out)
 		}
-		fmt.Print(view.Render(snap, view.RenderOptions{All: c.All, Width: width, Color: tty}))
+		fmt.Fprint(rt.Out, view.Render(snap, view.RenderOptions{All: c.All, Width: width, Color: tty}))
 		return nil
 	}
 
 	m := &topModel{cfg: cfg, every: c.Every, all: c.All, collect: collect, loading: true}
-	_, err = tea.NewProgram(m, tea.WithContext(ctx)).Run()
+	opts := []tea.ProgramOption{tea.WithContext(ctx), tea.WithOutput(rt.Out)}
+	if isTerminal(rt.In) {
+		// Left out, the program opens the terminal itself to read keys.
+		opts = append(opts, tea.WithInput(rt.In))
+	}
+	_, err = tea.NewProgram(m, opts...).Run()
 	if err != nil && ctx.Err() == nil {
 		return err
 	}

@@ -34,7 +34,7 @@ func logEvent(ctx context.Context, rt *Runtime, action, repo, detail string) {
 	if err == nil && !cfg.Log.Events {
 		return
 	}
-	event := oplog.Event{Time: time.Now(), Action: action, Repo: repo, Detail: detail}
+	event := oplog.Event{Time: rt.Now(), Action: action, Repo: repo, Detail: detail}
 	_ = oplog.Append(ctx, eventsPath(rt), event)
 }
 

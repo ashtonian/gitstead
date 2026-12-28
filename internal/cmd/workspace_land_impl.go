@@ -4,7 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"os"
+	"io"
 	"strings"
 
 	"github.com/ashtonian/gitstead/internal/forge"
@@ -78,9 +78,9 @@ func (c *WSLandCmd) Run(ctx context.Context, rt *Runtime) error {
 		if cs != nil {
 			entry.PR = cs.PR
 		}
-		result, status, landErr := c.land(ctx, hosts, spec, l, entry.PR)
+		result, status, landErr := c.land(ctx, rt.Err, hosts, spec, l, entry.PR)
 		if status != nil {
-			status.Read = rt.now()
+			status.Read = rt.Now()
 			entry.Request = status
 			read = append(read, requestRead{copy: l, label: label, url: entry.PR, status: *status})
 		}
@@ -89,15 +89,15 @@ func (c *WSLandCmd) Run(ctx context.Context, rt *Runtime) error {
 		case landErr != nil:
 			failed++
 			entry.Error = landErr.Error()
-			fmt.Fprintf(os.Stderr, "  %s: %v\n", label, landErr)
+			fmt.Fprintf(rt.Err, "  %s: %v\n", label, landErr)
 		case result == landNothing:
-			fmt.Printf("  %s: %s\n", label, result)
+			fmt.Fprintf(rt.Out, "  %s: %s\n", label, result)
 		case result == landQueued:
 			landed++
-			fmt.Printf("  %s: %s, its forge merges it when it can: %s (%s)\n", label, result, entry.PR, status.Text())
+			fmt.Fprintf(rt.Out, "  %s: %s, its forge merges it when it can: %s (%s)\n", label, result, entry.PR, status.Text())
 		default:
 			landed++
-			fmt.Printf("  %s: %s: %s\n", label, result, entry.PR)
+			fmt.Fprintf(rt.Out, "  %s: %s: %s\n", label, result, entry.PR)
 		}
 		doc = append(doc, entry)
 	}
@@ -119,7 +119,7 @@ func (c *WSLandCmd) Run(ctx context.Context, rt *Runtime) error {
 // land has the forge merge the request at url, the one recorded for a copy,
 // and returns how that came out and the request as it then is, nil when it
 // wasn't read.
-func (c *WSLandCmd) land(ctx context.Context, hosts *forges, spec *workspace.Spec, l workspace.Located, url string) (string, *state.RequestStatus, error) {
+func (c *WSLandCmd) land(ctx context.Context, errOut io.Writer, hosts *forges, spec *workspace.Spec, l workspace.Located, url string) (string, *state.RequestStatus, error) {
 	if !gitops.HasGitDir(l.Path) {
 		err := fmt.Errorf("its copy is missing; 'gitstead ws ensure %s' makes it again", spec.Name)
 		return "", nil, err
@@ -161,7 +161,7 @@ func (c *WSLandCmd) land(ctx context.Context, hosts *forges, spec *workspace.Spe
 	}
 	rs, statusErr := gitops.GetStatus(ctx, l.Path)
 	if statusErr == nil && (rs.HasStaged || rs.HasUnstaged || rs.HasUntracked) {
-		fmt.Fprintf(os.Stderr, "  %s: has uncommitted changes, which its request lacks\n", l.Label(spec))
+		fmt.Fprintf(errOut, "  %s: has uncommitted changes, which its request lacks\n", l.Label(spec))
 	}
 	after, err := forge.Land(ctx, host, r, c.method())
 	if err != nil {
