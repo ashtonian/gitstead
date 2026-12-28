@@ -16,11 +16,11 @@ type Picker func(ctx context.Context, title, note string, options []string) (int
 // picker is how c asks whoever is at the terminal to choose (Context.Pick);
 // nil when no one is there to ask: --json, or stdin or stderr not a
 // terminal, as in a script or under an agent.
-func (c *Context) picker() Picker {
-	if c.Pick != nil {
-		return c.Pick
+func (rt *Runtime) picker() Picker {
+	if rt.Pick != nil {
+		return rt.Pick
 	}
-	if c.JSON {
+	if rt.JSON {
 		return nil
 	}
 	stdin := term.IsTerminal(int(os.Stdin.Fd()))

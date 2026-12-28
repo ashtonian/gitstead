@@ -1,6 +1,7 @@
 package cmd
 
 import (
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"fmt"
@@ -48,8 +49,8 @@ func describeAccount(cfg *config.Config, a *config.Account) accountJSON {
 // AccountsListCmd lists accounts.
 type AccountsListCmd struct{}
 
-func (c *AccountsListCmd) Run(ctx *Context) error {
-	cfg, err := ctx.LoadConfig()
+func (c *AccountsListCmd) Run(ctx context.Context, rt *Runtime) error {
+	cfg, err := rt.LoadConfig(ctx)
 	if err != nil {
 		return err
 	}
@@ -57,8 +58,8 @@ func (c *AccountsListCmd) Run(ctx *Context) error {
 	for i := range cfg.Accounts {
 		accounts = append(accounts, describeAccount(cfg, &cfg.Accounts[i]))
 	}
-	if ctx.JSON {
-		err = ctx.Emit(accounts)
+	if rt.JSON {
+		err = rt.Emit(accounts)
 		return err
 	}
 	if len(accounts) == 0 {
@@ -104,8 +105,8 @@ type gitconfigJSON struct {
 // clone yourself there. A folder two accounts share is left out: neither's
 // identity would be right for it. Deeper folders come last, so the account
 // for an owner wins over one for its whole host.
-func (c *AccountsGitconfigCmd) Run(ctx *Context) error {
-	cfg, err := ctx.LoadConfig()
+func (c *AccountsGitconfigCmd) Run(ctx context.Context, rt *Runtime) error {
+	cfg, err := rt.LoadConfig(ctx)
 	if err != nil {
 		return err
 	}
@@ -162,8 +163,8 @@ func (c *AccountsGitconfigCmd) Run(ctx *Context) error {
 	}
 
 	if !c.Write && !c.Install {
-		if ctx.JSON {
-			err = ctx.Emit(doc)
+		if rt.JSON {
+			err = rt.Emit(doc)
 			return err
 		}
 		fmt.Printf("# %s\n%s", doc.File, doc.Text)
@@ -213,11 +214,11 @@ func (c *AccountsGitconfigCmd) Run(ctx *Context) error {
 		if err != nil {
 			return err
 		}
-		have, _ := gitops.Git(ctx.GoCtx(), home, "config", "--global", "--get-all", "include.path")
+		have, _ := gitops.Git(ctx, home, "config", "--global", "--get-all", "include.path")
 		if !slices.Contains(strings.Split(have, "\n"), doc.File) {
-			_, err = gitops.Git(ctx.GoCtx(), home, "config", "--global", "--add", "include.path", doc.File)
+			_, err = gitops.Git(ctx, home, "config", "--global", "--add", "include.path", doc.File)
 			if err != nil {
-				err = ctx.finish(doc, fmt.Errorf("including %s from your global git config: %w", doc.File, err))
+				err = rt.finish(doc, fmt.Errorf("including %s from your global git config: %w", doc.File, err))
 				return err
 			}
 			fmt.Printf("Included it from your global git config (include.path).\n")
@@ -226,7 +227,7 @@ func (c *AccountsGitconfigCmd) Run(ctx *Context) error {
 	} else {
 		fmt.Printf("Include it from your global git config to use it:\n  git config --global --add include.path %s\n", doc.File)
 	}
-	err = ctx.finish(doc, nil)
+	err = rt.finish(doc, nil)
 	return err
 }
 
@@ -287,7 +288,7 @@ type gitConfigEntry struct{ key, value string }
 // gitConfigText is a git config file holding header (comment lines) and then
 // entries in order. git writes it, so its quoting and escaping are git's, and
 // reads it back, which must give entries exactly.
-func gitConfigText(ctx *Context, header string, entries []gitConfigEntry) (string, error) {
+func gitConfigText(ctx context.Context, header string, entries []gitConfigEntry) (string, error) {
 	tmp, err := os.CreateTemp("", "gitstead-gitconfig-*")
 	if err != nil {
 		return "", err
@@ -303,13 +304,13 @@ func gitConfigText(ctx *Context, header string, entries []gitConfigEntry) (strin
 	}
 	dir := filepath.Dir(tmp.Name())
 	for _, e := range entries {
-		_, err = gitops.Git(ctx.GoCtx(), dir, "config", "--file", tmp.Name(), e.key, e.value)
+		_, err = gitops.Git(ctx, dir, "config", "--file", tmp.Name(), e.key, e.value)
 		if err != nil {
 			err = fmt.Errorf("setting %s: %w", e.key, err)
 			return "", err
 		}
 	}
-	listed, err := gitops.GitOutput(ctx.GoCtx(), dir, "config", "--file", tmp.Name(), "--list", "-z")
+	listed, err := gitops.GitOutput(ctx, dir, "config", "--file", tmp.Name(), "--list", "-z")
 	if err != nil {
 		return "", err
 	}

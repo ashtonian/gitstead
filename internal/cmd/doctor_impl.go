@@ -70,13 +70,13 @@ func (d *doctorReport) fail(msg string) { d.fails++; d.add("fail", "FAIL", msg) 
 
 // checkGit reports the git on PATH, and warns of one older than gitstead
 // needs.
-func checkGit(ctx *Context, d *doctorReport) {
+func checkGit(ctx context.Context, d *doctorReport) {
 	path, err := exec.LookPath("git")
 	if err != nil {
 		d.fail("git not found in PATH")
 		return
 	}
-	said, err := exec.CommandContext(ctx.GoCtx(), path, "--version").Output()
+	said, err := exec.CommandContext(ctx, path, "--version").Output()
 	if err != nil {
 		d.ok("git found: " + path)
 		return
@@ -94,16 +94,16 @@ func checkGit(ctx *Context, d *doctorReport) {
 	d.ok(text)
 }
 
-func (c *DoctorCmd) Run(ctx *Context) error {
+func (c *DoctorCmd) Run(ctx context.Context, rt *Runtime) error {
 	d := &doctorReport{}
-	cfg, err := ctx.LoadConfig()
+	cfg, err := rt.LoadConfig(ctx)
 	if err != nil {
 		d.fail(fmt.Sprintf("config: %v", err))
-		err = ctx.finish(doctorJSON{Checks: d.checks, Problems: d.fails}, problems(1, "config invalid"))
+		err = rt.finish(doctorJSON{Checks: d.checks, Problems: d.fails}, problems(1, "config invalid"))
 		return err
 	}
 
-	st, err := ctx.LoadState()
+	st, err := rt.LoadState()
 	if err != nil {
 		return err
 	}
@@ -115,7 +115,7 @@ func (c *DoctorCmd) Run(ctx *Context) error {
 	if len(files) > 0 {
 		d.ok("config valid: " + strings.Join(files, ", "))
 	} else {
-		d.ok("config valid: no file at " + ctx.ConfigPath() + ", the defaults apply")
+		d.ok("config valid: no file at " + rt.ConfigPath() + ", the defaults apply")
 	}
 	checkMachine(cfg, d)
 
@@ -132,7 +132,7 @@ func (c *DoctorCmd) Run(ctx *Context) error {
 	}
 
 	// --- Auth: provider tokens, SSH keys, signing (offline) ---
-	for _, c := range (setup.Checker{}).Check(ctx.GoCtx(), cfg) {
+	for _, c := range (setup.Checker{}).Check(ctx, cfg) {
 		switch c.Status {
 		case setup.Pass:
 			d.ok(c.Message)
@@ -167,7 +167,7 @@ func (c *DoctorCmd) Run(ctx *Context) error {
 	}
 
 	// --- Locks ---
-	release, lerr := st.RunLock(ctx.GoCtx(), "sync")
+	release, lerr := st.RunLock(ctx, "sync")
 	if lerr != nil {
 		d.info("a sync is running")
 	} else {
@@ -175,7 +175,7 @@ func (c *DoctorCmd) Run(ctx *Context) error {
 	}
 	// A write holds the state lock for milliseconds; held longer, a run is
 	// stuck and every command will wait lock_timeout and fail.
-	lerr = st.Lock(ctx.GoCtx(), stuckLockAfter)
+	lerr = st.Lock(ctx, stuckLockAfter)
 	if lerr != nil {
 		d.warn(fmt.Sprintf("state lock: %v -- a gitstead process may be stuck; find it with lsof", lerr))
 	} else {
@@ -187,7 +187,7 @@ func (c *DoctorCmd) Run(ctx *Context) error {
 		// With no way to read the machine's schedules, gitstead's own
 		// still say whether a sync is due.
 		scheduled := len(st.Schedules) > 0
-		host, newHostErr := newHost(ctx)
+		host, newHostErr := newHost(rt)
 		if newHostErr != nil {
 			d.warn(fmt.Sprintf("schedules: %v", newHostErr))
 		} else {
@@ -208,7 +208,7 @@ func (c *DoctorCmd) Run(ctx *Context) error {
 			d.fail(fmt.Sprintf("repo %s: not on disk (%s); `gitstead apply` clones it again, `gitstead remove %s` stops tracking it", key, repo.LocalPath, key))
 			continue
 		}
-		id, perr := gitops.ParseRemoteURL(ctx.GoCtx(), repo.LocalPath)
+		id, perr := gitops.ParseRemoteURL(ctx, repo.LocalPath)
 		if perr == nil {
 			got := id.Key()
 			if got != key {
@@ -227,7 +227,7 @@ func (c *DoctorCmd) Run(ctx *Context) error {
 	checkArchives(cfg, st, d)
 
 	fmt.Printf("\n%d problem(s), %d warning(s)\n", d.fails, d.warns)
-	err = ctx.finish(doctorJSON{Checks: d.checks, Problems: d.fails, Warnings: d.warns},
+	err = rt.finish(doctorJSON{Checks: d.checks, Problems: d.fails, Warnings: d.warns},
 		problems(d.fails, "doctor found %d problem(s)", d.fails))
 	return err
 }
@@ -373,7 +373,7 @@ func orInherited(v string) string {
 // installed under gitstead's naming is reported, not checked: what it runs,
 // and in what environment, is that tool's. It returns whether any schedule
 // is installed, gitstead's or another tool's.
-func checkSchedules(ctx *Context, st *state.State, host scheduler.Host, d *doctorReport) bool {
+func checkSchedules(ctx context.Context, st *state.State, host scheduler.Host, d *doctorReport) bool {
 	others, err := unmanagedSchedules(host, st, "")
 	if err != nil {
 		d.warn(fmt.Sprintf("looking for schedules other tools installed: %v", err))
@@ -488,8 +488,8 @@ func checkFailing(cfg *config.Config, st *state.State, now time.Time, d *doctorR
 
 // doctorAsScheduled runs the schedule's binary as `doctor` with only the
 // environment the scheduler gives it, and returns the problems it reports.
-func doctorAsScheduled(ctx *Context, s scheduler.Schedule) (fails, warns []string, err error) {
-	runCtx, cancel := context.WithTimeout(ctx.GoCtx(), 2*time.Minute)
+func doctorAsScheduled(ctx context.Context, s scheduler.Schedule) (fails, warns []string, err error) {
+	runCtx, cancel := context.WithTimeout(ctx, 2*time.Minute)
 	defer cancel()
 	args := append(slices.Clone(s.Global), "doctor", "--scheduled", "--json")
 	cmd := exec.CommandContext(runCtx, s.Bin, args...)
@@ -597,7 +597,7 @@ func checkLaunchers(cfg *config.Config, d *doctorReport) {
 
 // checkWorkspaces checks every recorded copy is on disk, and that the clones
 // reference clones borrow objects from keep git gc from pruning them.
-func checkWorkspaces(ctx *Context, st *state.State, d *doctorReport) {
+func checkWorkspaces(ctx context.Context, st *state.State, d *doctorReport) {
 	copies, missing := 0, 0
 	borrowed := map[string]bool{}
 	for _, name := range slices.Sorted(maps.Keys(st.Workspaces)) {
@@ -627,7 +627,7 @@ func checkWorkspaces(ctx *Context, st *state.State, d *doctorReport) {
 		d.ok(fmt.Sprintf("%d workspace copies present on disk", copies))
 	}
 	for _, src := range slices.Sorted(maps.Keys(borrowed)) {
-		v, err := gitops.Git(ctx.GoCtx(), src, "config", "--get", "gc.pruneExpire")
+		v, err := gitops.Git(ctx, src, "config", "--get", "gc.pruneExpire")
 		if err != nil || v != "never" {
 			d.fail(fmt.Sprintf("%s: reference clones borrow its objects, but gc.pruneExpire isn't never, so git gc there can break them; run `git -C %s config gc.pruneExpire never`", src, src))
 		}

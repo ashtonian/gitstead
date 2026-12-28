@@ -1,6 +1,7 @@
 package cmd
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"maps"
@@ -21,7 +22,7 @@ import (
 	"github.com/ashtonian/gitstead/internal/state"
 )
 
-func (c *CloneCmd) Run(ctx *Context) error {
+func (c *CloneCmd) Run(ctx context.Context, rt *Runtime) error {
 	selecting := c.Org != "" || c.User != "" || c.Group != "" || c.Query != "" || c.Mine
 	filtering := len(c.Language) > 0 || len(c.Topic) > 0 || len(c.Name) > 0 || c.NamePattern != "" || c.Visibility != "" || c.Forks || c.Archived ||
 		c.Provider != "" || c.Save != "" || c.NoSave || c.DryRun
@@ -40,15 +41,15 @@ func (c *CloneCmd) Run(ctx *Context) error {
 		return err
 	}
 	if selecting {
-		err := c.cloneSelection(ctx)
+		err := c.cloneSelection(ctx, rt)
 		return err
 	}
 
-	cfg, err := ctx.LoadConfig()
+	cfg, err := rt.LoadConfig(ctx)
 	if err != nil {
 		return err
 	}
-	st, err := ctx.LoadState()
+	st, err := rt.LoadState()
 	if err != nil {
 		return err
 	}
@@ -77,7 +78,7 @@ func (c *CloneCmd) Run(ctx *Context) error {
 	if err != nil {
 		return err
 	}
-	err = ctx.finishChanges(addByHand(ctx, cfg, st, reconcile.HandAdded(cfg, id, dest, splitTags(c.Tag)), false))
+	err = rt.finishChanges(addByHand(ctx, rt, cfg, st, reconcile.HandAdded(cfg, id, dest, splitTags(c.Tag)), false))
 	return err
 }
 
@@ -85,9 +86,9 @@ func (c *CloneCmd) Run(ctx *Context) error {
 // the clone already at its path -- and applies the plan unless dryRun. A repo
 // it tracks goes in the shared manifest, if config names one, so every
 // machine reading it has the repo too.
-func addByHand(ctx *Context, cfg *config.Config, st *state.State, d reconcile.Repo, dryRun bool) error {
+func addByHand(ctx context.Context, rt *Runtime, cfg *config.Config, st *state.State, d reconcile.Repo, dryRun bool) error {
 	desired := map[string]reconcile.Repo{d.Key: d}
-	seen := reconcile.Observe(ctx.GoCtx(), reconcile.RepoPaths(desired, st), 1, cfg.Sync.InspectTimeout)
+	seen := reconcile.Observe(ctx, reconcile.RepoPaths(desired, st), 1, cfg.Sync.InspectTimeout)
 	plan := reconcile.PlanRepos(desired, st, seen, false)
 	if dryRun {
 		printPlan(plan, "all")
@@ -95,10 +96,10 @@ func addByHand(ctx *Context, cfg *config.Config, st *state.State, d reconcile.Re
 		return err
 	}
 	printDriftAndBlocked(plan)
-	results := plan.Apply(ctx.GoCtx(), reconcileEnv(cfg, st), reconcile.All)
-	ctx.noteChanges(plan, results)
+	results := plan.Apply(ctx, reconcileEnv(cfg, st), reconcile.All)
+	rt.noteChanges(ctx, plan, results)
 	printResults(results, resultsEach)
-	err := errors.Join(changesOutcome(results, plan), recordInManifest(ctx.GoCtx(), cfg, st, d.Key))
+	err := errors.Join(changesOutcome(results, plan), recordInManifest(ctx, cfg, st, d.Key))
 	return err
 }
 
@@ -115,16 +116,16 @@ func splitTags(s string) []string {
 // clones what newly matches. Unsaved, its repos are added by hand -- kept
 // where they are, never judged stale, and in the shared manifest when there
 // is one -- as if each had been cloned by its URL.
-func (c *CloneCmd) cloneSelection(ctx *Context) error {
-	cfg, err := ctx.LoadConfig()
+func (c *CloneCmd) cloneSelection(ctx context.Context, rt *Runtime) error {
+	cfg, err := rt.LoadConfig(ctx)
 	if err != nil {
 		return err
 	}
-	st, err := ctx.LoadState()
+	st, err := rt.LoadState()
 	if err != nil {
 		return err
 	}
-	provider, inConfig, err := c.provider(ctx, cfg)
+	provider, inConfig, err := c.provider(ctx, rt, cfg)
 	if err != nil {
 		return err
 	}
@@ -136,10 +137,10 @@ func (c *CloneCmd) cloneSelection(ctx *Context) error {
 		return err
 	}
 
-	if !ctx.Quiet {
+	if !rt.Quiet {
 		fmt.Printf("Searching %s on %s...\n", c.what(), provider.Host())
 	}
-	results, discovered, err := discovery.RunDiscovery(ctx.GoCtx(), trial, rule.Name, "")
+	results, discovered, err := discovery.RunDiscovery(ctx, trial, rule.Name, "")
 	if err != nil {
 		return err
 	}
@@ -171,11 +172,11 @@ func (c *CloneCmd) cloneSelection(ctx *Context) error {
 		fmt.Printf("  + %s\n", key)
 	}
 	if c.DryRun {
-		err = ctx.finish(map[string]any{"rule": rule.Name, "provider": provider.Name, "new": nonNil(found), "tracked": nonNil(tracked)}, nil)
+		err = rt.finish(map[string]any{"rule": rule.Name, "provider": provider.Name, "new": nonNil(found), "tracked": nonNil(tracked)}, nil)
 		return err
 	}
 
-	interactive := !ctx.JSON && term.IsTerminal(int(os.Stdin.Fd()))
+	interactive := !rt.JSON && term.IsTerminal(int(os.Stdin.Fd()))
 	if interactive && len(found) > 0 {
 		kept, err := chooseClones(found)
 		if errors.Is(err, huh.ErrUserAborted) || err == nil && len(kept) == 0 {
@@ -211,12 +212,12 @@ func (c *CloneCmd) cloneSelection(ctx *Context) error {
 		}
 	}
 	if save {
-		err = saveRule(ctx, provider, inConfig, rule)
+		err = saveRule(ctx, rt, provider, inConfig, rule)
 		if err != nil {
 			return err
 		}
-		fmt.Printf("Saved discovery rule %q in %s\n", rule.Name, tildify(ctx.ConfigPath()))
-		cfg, err = ctx.ReloadConfig()
+		fmt.Printf("Saved discovery rule %q in %s\n", rule.Name, tildify(rt.ConfigPath()))
+		cfg, err = rt.ReloadConfig(ctx)
 		if err != nil {
 			return err
 		}
@@ -224,7 +225,7 @@ func (c *CloneCmd) cloneSelection(ctx *Context) error {
 	}
 	if len(found) == 0 {
 		fmt.Println("Nothing new to clone.")
-		err = ctx.finishChanges(nil)
+		err = rt.finishChanges(nil)
 		return err
 	}
 
@@ -241,20 +242,20 @@ func (c *CloneCmd) cloneSelection(ctx *Context) error {
 			desired[key] = d
 		}
 	}
-	seen := reconcile.Observe(ctx.GoCtx(), reconcile.RepoPaths(desired, st), cfg.Concurrency, cfg.Sync.InspectTimeout)
+	seen := reconcile.Observe(ctx, reconcile.RepoPaths(desired, st), cfg.Concurrency, cfg.Sync.InspectTimeout)
 	plan := reconcile.PlanRepos(desired, st, seen, false)
 	plan.Blocked = append(plan.Blocked, blocked...)
 	printDriftAndBlocked(plan)
-	applied := plan.Apply(ctx.GoCtx(), reconcileEnv(cfg, st), reconcile.Safe)
-	ctx.noteChanges(plan, applied)
+	applied := plan.Apply(ctx, reconcileEnv(cfg, st), reconcile.Safe)
+	rt.noteChanges(ctx, plan, applied)
 	printResults(applied, resultsEach)
 	errs := []error{changesOutcome(applied, plan)}
 	if !save {
 		for _, key := range found {
-			errs = append(errs, recordInManifest(ctx.GoCtx(), cfg, st, key))
+			errs = append(errs, recordInManifest(ctx, cfg, st, key))
 		}
 	}
-	err = ctx.finishChanges(errors.Join(errs...))
+	err = rt.finishChanges(errors.Join(errs...))
 	return err
 }
 
@@ -306,7 +307,7 @@ func chooseClones(keys []string) ([]string, error) {
 // configured one, or, with none configured, github.com, reading its token
 // from gh when gh is logged in there and GITHUB_TOKEN isn't set. inConfig
 // reports whether config has it already.
-func (c *CloneCmd) provider(ctx *Context, cfg *config.Config) (p config.Provider, inConfig bool, err error) {
+func (c *CloneCmd) provider(ctx context.Context, rt *Runtime, cfg *config.Config) (p config.Provider, inConfig bool, err error) {
 	names := make([]string, len(cfg.Providers))
 	for i, p := range cfg.Providers {
 		if p.Name == c.Provider {
@@ -326,7 +327,7 @@ func (c *CloneCmd) provider(ctx *Context, cfg *config.Config) (p config.Provider
 	}
 	p = config.Provider{Name: "github.com", Type: "github"}
 	if os.Getenv("GITHUB_TOKEN") == "" {
-		login, ok := detectGitHubCLI(ctx)
+		login, ok := detectGitHubCLI(ctx, rt)
 		if ok {
 			p.TokenCommand = "gh auth token --hostname github.com --user " + shellutil.Quote(login)
 		}
@@ -400,8 +401,8 @@ func withRule(cfg *config.Config, provider config.Provider, inConfig bool, rule 
 // saveRule writes rule, and its provider when config lacks it, into the
 // config file, editing it in place as setup does; Save checks the result
 // loads, with the file's fragments, before writing it.
-func saveRule(ctx *Context, provider config.Provider, inConfig bool, rule config.DiscoveryRule) error {
-	doc, err := config.OpenDocument(ctx.ConfigPath())
+func saveRule(ctx context.Context, rt *Runtime, provider config.Provider, inConfig bool, rule config.DiscoveryRule) error {
+	doc, err := config.OpenDocument(rt.ConfigPath())
 	if err != nil {
 		err = fmt.Errorf("saving discovery rule %q: %w", rule.Name, err)
 		return err
@@ -416,9 +417,9 @@ func saveRule(ctx *Context, provider config.Provider, inConfig bool, rule config
 	if err != nil {
 		return err
 	}
-	err = doc.Save(ctx.GoCtx())
+	err = doc.Save(ctx)
 	if err != nil {
-		err = fmt.Errorf("saving discovery rule %q in %s (clone without saving with --no-save): %w", rule.Name, ctx.ConfigPath(), err)
+		err = fmt.Errorf("saving discovery rule %q in %s (clone without saving with --no-save): %w", rule.Name, rt.ConfigPath(), err)
 		return err
 	}
 	return nil

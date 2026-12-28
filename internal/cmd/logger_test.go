@@ -22,8 +22,9 @@ func TestLogger_FollowsLogSettings(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	ctx := &Context{Config: cfg, Quiet: true}
-	log := ctx.Logger()
+	rt := testRuntime(t)
+	rt.Config, rt.Quiet = cfg, true
+	log := rt.Logger(t.Context())
 	log.Info("left out")
 	log.Warn("kept", "repo", "github.com/acme/api")
 	slog.Warn("through the default logger")
@@ -52,7 +53,9 @@ func TestLogger_RotatesLogFile(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	(&Context{Config: cfg, Quiet: true}).Logger().Warn("after the rotation")
+	rt := testRuntime(t)
+	rt.Config, rt.Quiet = cfg, true
+	rt.Logger(t.Context()).Warn("after the rotation")
 
 	info, err := os.Stat(logfile.Rotated(logFile))
 	if err != nil || info.Size() != logfile.MaxBytes+1 {

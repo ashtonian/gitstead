@@ -28,8 +28,8 @@ type TopCmd struct {
 	Set   string        `help:"Only repos in this named set." predictor:"set"`
 }
 
-func (c *TopCmd) Run(ctx *Context) error {
-	cfg, err := ctx.LoadConfig()
+func (c *TopCmd) Run(ctx context.Context, rt *Runtime) error {
+	cfg, err := rt.LoadConfig(ctx)
 	if err != nil {
 		return err
 	}
@@ -43,28 +43,28 @@ func (c *TopCmd) Run(ctx *Context) error {
 	}
 	// The tracker remembers each agent pane's screen between looks.
 	tracker := activity.NewTracker()
-	collect := func(goCtx context.Context) (view.Snapshot, error) {
+	collect := func() (view.Snapshot, error) {
 		// Read afresh each time, without the lock: runs start and stop, and
 		// syncs record, while the view is open.
-		st, err := state.Load(ctx.StatePath())
+		st, err := state.Load(rt.StatePath())
 		if err != nil {
 			return view.Snapshot{}, err
 		}
-		snapshot := view.Collect(goCtx, cfg, st, view.Options{Repos: pass, Concurrency: cfg.Concurrency, Activity: tracker.Read})
+		snapshot := view.Collect(ctx, cfg, st, view.Options{Repos: pass, Concurrency: cfg.Concurrency, Activity: tracker.Read})
 		return snapshot, nil
 	}
 
-	if ctx.JSON {
-		snap, err := collect(ctx.GoCtx())
+	if rt.JSON {
+		snap, err := collect()
 		if err != nil {
 			return err
 		}
-		err = ctx.Emit(snap)
+		err = rt.Emit(snap)
 		return err
 	}
 	tty := term.IsTerminal(int(os.Stdout.Fd()))
 	if c.Once || !tty {
-		snap, err := collect(ctx.GoCtx())
+		snap, err := collect()
 		if err != nil {
 			return err
 		}
@@ -76,9 +76,9 @@ func (c *TopCmd) Run(ctx *Context) error {
 		return nil
 	}
 
-	m := &topModel{cfg: cfg, every: c.Every, all: c.All, collect: collect, ctx: ctx.GoCtx(), loading: true}
-	_, err = tea.NewProgram(m, tea.WithContext(ctx.GoCtx())).Run()
-	if err != nil && ctx.GoCtx().Err() == nil {
+	m := &topModel{cfg: cfg, every: c.Every, all: c.All, collect: collect, loading: true}
+	_, err = tea.NewProgram(m, tea.WithContext(ctx)).Run()
+	if err != nil && ctx.Err() == nil {
 		return err
 	}
 	return m.err
@@ -95,10 +95,9 @@ type tickMsg struct{}
 // is in, so a slow one never piles up behind itself.
 type topModel struct {
 	cfg     *config.Config
-	ctx     context.Context
 	every   time.Duration
 	all     bool
-	collect func(context.Context) (view.Snapshot, error)
+	collect func() (view.Snapshot, error)
 
 	snap    view.Snapshot
 	have    bool
@@ -110,7 +109,7 @@ type topModel struct {
 
 func (m *topModel) look() tea.Cmd {
 	read := func() tea.Msg {
-		snap, err := m.collect(m.ctx)
+		snap, err := m.collect()
 		message := snapMsg{snap, err}
 		return message
 	}

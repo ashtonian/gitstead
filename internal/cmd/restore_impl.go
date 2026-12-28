@@ -1,6 +1,7 @@
 package cmd
 
 import (
+	"context"
 	"fmt"
 	"sort"
 	"strings"
@@ -28,13 +29,13 @@ func printRestoreSteps(localPath, label string, b gitops.BackupInfo) {
 
 // restoreBackup restores b for the copy at localPath into a scratch directory,
 // onto the copy itself, or prints how to, and says which.
-func restoreBackup(ctx *Context, localPath, label string, b gitops.BackupInfo, into string, apply, force bool) (restoreJSON, error) {
+func restoreBackup(ctx context.Context, localPath, label string, b gitops.BackupInfo, into string, apply, force bool) (restoreJSON, error) {
 	doc := restoreJSON{Target: label, Path: localPath, Backup: backupInfoJSON(b)}
 	err := func() error {
 		switch {
 		case into != "":
 			into = config.ExpandHome(into)
-			err := gitops.RestoreBackupInto(ctx.GoCtx(), localPath, b, into)
+			err := gitops.RestoreBackupInto(ctx, localPath, b, into)
 			if err != nil {
 				err = fmt.Errorf("restoring backup %s of %s into %s: %w", b.ID, label, into, err)
 				return err
@@ -43,7 +44,7 @@ func restoreBackup(ctx *Context, localPath, label string, b gitops.BackupInfo, i
 			fmt.Printf("Restored backup %s of %s into %s.\n", b.ID, label, into)
 		case apply:
 			if !force {
-				rs, err := gitops.GetStatus(ctx.GoCtx(), localPath)
+				rs, err := gitops.GetStatus(ctx, localPath)
 				if err != nil {
 					err = fmt.Errorf("reading status of %s: %w", label, err)
 					return err
@@ -54,7 +55,7 @@ func restoreBackup(ctx *Context, localPath, label string, b gitops.BackupInfo, i
 					return err
 				}
 			}
-			err := gitops.ApplyBackup(ctx.GoCtx(), localPath, b)
+			err := gitops.ApplyBackup(ctx, localPath, b)
 			if err != nil {
 				err = fmt.Errorf("applying backup %s onto %s: %w", b.ID, label, err)
 				return err
@@ -70,12 +71,12 @@ func restoreBackup(ctx *Context, localPath, label string, b gitops.BackupInfo, i
 	return doc, err
 }
 
-func (c *RestoreCmd) Run(ctx *Context) error {
-	cfg, err := ctx.LoadConfig()
+func (c *RestoreCmd) Run(ctx context.Context, rt *Runtime) error {
+	cfg, err := rt.LoadConfig(ctx)
 	if err != nil {
 		return err
 	}
-	st, err := ctx.LoadState()
+	st, err := rt.LoadState()
 	if err != nil {
 		return err
 	}
@@ -85,12 +86,12 @@ func (c *RestoreCmd) Run(ctx *Context) error {
 		return err
 	}
 	patchDir := cfg.ResolveForRepo(key).Backup.PatchDir
-	b, err := gitops.FindBackup(ctx.GoCtx(), repo.LocalPath, patchDir, c.ID)
+	b, err := gitops.FindBackup(ctx, repo.LocalPath, patchDir, c.ID)
 	if err != nil {
 		return err
 	}
 	doc, err := restoreBackup(ctx, repo.LocalPath, key, b, c.Into, c.Apply, c.Force)
-	err = ctx.finish(doc, err)
+	err = rt.finish(doc, err)
 	return err
 }
 

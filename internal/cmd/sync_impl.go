@@ -1,6 +1,7 @@
 package cmd
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -23,13 +24,13 @@ import (
 	"github.com/ashtonian/gitstead/internal/workspace"
 )
 
-func (c *SyncCmd) Run(ctx *Context) error {
-	ctx.verifyMuxyProjects = true
-	cfg, err := ctx.LoadConfig()
+func (c *SyncCmd) Run(ctx context.Context, rt *Runtime) error {
+	rt.verifyMuxyProjects = true
+	cfg, err := rt.LoadConfig(ctx)
 	if err != nil {
 		return err
 	}
-	st, err := ctx.LoadState()
+	st, err := rt.LoadState()
 	if err != nil {
 		return err
 	}
@@ -41,15 +42,15 @@ func (c *SyncCmd) Run(ctx *Context) error {
 	// Syncs don't overlap; a scheduled one that finds another running is
 	// routine. Other commands only wait on the state lock, which this run
 	// takes just long enough to record each change.
-	release, err := st.RunLock(ctx.GoCtx(), "sync")
+	release, err := st.RunLock(ctx, "sync")
 	if err != nil {
 		if !errors.Is(err, filelock.ErrLocked) {
 			return err
 		}
-		if !ctx.Quiet {
+		if !rt.Quiet {
 			fmt.Fprintln(os.Stderr, "Another sync is running, skipping.")
 		}
-		err = ctx.finish(map[string]string{"skipped": "another sync is running"}, nil)
+		err = rt.finish(map[string]string{"skipped": "another sync is running"}, nil)
 		return err
 	}
 	defer release()
@@ -59,7 +60,7 @@ func (c *SyncCmd) Run(ctx *Context) error {
 		return err
 	}
 
-	log := ctx.Logger()
+	log := rt.Logger(ctx)
 	rotateScheduleLogs(st, os.Getenv(scheduler.LogEnv), log)
 	pruneHookLogs(cfg, st, time.Now(), log)
 	var failures []syncError
@@ -71,10 +72,10 @@ func (c *SyncCmd) Run(ctx *Context) error {
 	scope := reconcile.Scope{}
 	var results []discovery.DiscoverResult
 	if cfg.Sync.AutoDiscover && !c.NoDiscover {
-		if !ctx.Quiet {
+		if !rt.Quiet {
 			fmt.Println("Discovering repos (auto-discover enabled)...")
 		}
-		results, scope.Discovered, err = discovery.RunDiscovery(ctx.GoCtx(), cfg, "", c.Tag)
+		results, scope.Discovered, err = discovery.RunDiscovery(ctx, cfg, "", c.Tag)
 		if err != nil {
 			log.Warn("auto-discovery failed", "error", err)
 		} else {
@@ -86,8 +87,8 @@ func (c *SyncCmd) Run(ctx *Context) error {
 			}
 		}
 	}
-	plan := reconcile.Compute(ctx.GoCtx(), cfg, st, scope)
-	changes := applyAuto(ctx, cfg, st, plan, reconcile.AutoFilter(cfg.Reconcile.Auto))
+	plan := reconcile.Compute(ctx, cfg, st, scope)
+	changes := applyAuto(ctx, rt, cfg, st, plan, reconcile.AutoFilter(cfg.Reconcile.Auto))
 	changeErrs, changesTried := changeErrors(changes, plan), len(changes)+len(plan.Blocked)
 
 	// Judge staleness only if every rule succeeded. On a partial failure the
@@ -98,8 +99,8 @@ func (c *SyncCmd) Run(ctx *Context) error {
 		if discovery.AnyFailed(results) {
 			log.Warn("skipping stale detection: one or more discovery rules failed")
 		} else {
-			cleanup := staleCleanup(ctx, cfg, st)
-			outcome, staleErr := cleanup.Run(ctx.GoCtx(), st, discoveredKeys(scope.Discovered), scope.Rules)
+			cleanup := staleCleanup(ctx, rt, cfg, st)
+			outcome, staleErr := cleanup.Run(ctx, st, discoveredKeys(scope.Discovered), scope.Rules)
 			tried++
 			if staleErr != nil {
 				failures = append(failures, syncError{repo: "stale cleanup", err: staleErr})
@@ -120,7 +121,7 @@ func (c *SyncCmd) Run(ctx *Context) error {
 
 	machine := ""
 	if offsiteWanted(cfg) {
-		machine, err = ensureMachine(ctx.GoCtx(), cfg, st)
+		machine, err = ensureMachine(ctx, cfg, st)
 		if err != nil {
 			err = fmt.Errorf("naming this machine for offsite refs: %w", err)
 			return err
@@ -130,9 +131,9 @@ func (c *SyncCmd) Run(ctx *Context) error {
 	// Repos first: workspace clones are refreshed from what their repo's
 	// clone just fetched.
 	repoJobs, copyJobs := splitJobs(jobs)
-	outcomes := runCopies(ctx.GoCtx(), log, repoJobs, cfg.Concurrency)
-	outcomes = append(outcomes, runCopies(ctx.GoCtx(), log, copyJobs, cfg.Concurrency)...)
-	err = st.Update(ctx.GoCtx(), cfg.LockTimeout, func(st *state.State) error {
+	outcomes := runCopies(ctx, log, repoJobs, cfg.Concurrency)
+	outcomes = append(outcomes, runCopies(ctx, log, copyJobs, cfg.Concurrency)...)
+	err = st.Update(ctx, cfg.LockTimeout, func(st *state.State) error {
 		recordCopies(st, outcomes)
 		forgetFleets(cfg, st)
 		st.LastSync = time.Now()
@@ -145,7 +146,7 @@ func (c *SyncCmd) Run(ctx *Context) error {
 
 	// Archive retention, once this run's backups and archives are recorded.
 	if cfg.Backup.ArchiveRetention > 0 {
-		pruned, err := pruneArchives(ctx, cfg, st, time.Now(), false)
+		pruned, err := pruneArchives(ctx, rt, cfg, st, time.Now(), false)
 		doc.Archives = &pruned
 		tried += len(pruned.Deleted) + len(pruned.Failed)
 		for _, f := range pruned.Failed {
@@ -163,7 +164,7 @@ func (c *SyncCmd) Run(ctx *Context) error {
 	// Workspaces shrink once this run has fetched: whether a replica holds
 	// work is asked of its remote.
 	if !c.NoFetch {
-		retired, kept := shrinkWorkspaces(ctx, cfg, st, time.Now())
+		retired, kept := shrinkWorkspaces(ctx, rt, cfg, st, time.Now())
 		doc.RetiredReplicas = retired
 		tried += len(retired) + len(kept)
 		for _, k := range kept {
@@ -177,7 +178,7 @@ func (c *SyncCmd) Run(ctx *Context) error {
 	// Where the requests ws publish opened stand. One that can't be read
 	// keeps what was last read of it, and is no reason for the sync to fail.
 	if !c.NoFetch {
-		requests, requestsErr := refreshRequests(ctx, cfg, st, c.requestsDue(cfg, st, pass, ctx.now()))
+		requests, requestsErr := refreshRequests(ctx, rt, cfg, st, c.requestsDue(cfg, st, pass, rt.now()))
 		if requestsErr != nil {
 			return requestsErr
 		}
@@ -198,9 +199,9 @@ func (c *SyncCmd) Run(ctx *Context) error {
 	mirrored := 0
 	if !c.NoFetch {
 		jobs, _ := mirrorJobs(cfg, st, pass, c.Force)
-		mirrors := runMirrors(ctx.GoCtx(), jobs, cfg.Concurrency)
+		mirrors := runMirrors(ctx, jobs, cfg.Concurrency)
 		doc.Mirrors = mirrorsJSON(mirrors)
-		recordMirrorsErr := recordMirrors(ctx.GoCtx(), cfg, st, mirrors)
+		recordMirrorsErr := recordMirrors(ctx, cfg, st, mirrors)
 		if recordMirrorsErr != nil {
 			recordingMirrorsErr := fmt.Errorf("recording mirrors: %w", recordMirrorsErr)
 			return recordingMirrorsErr
@@ -258,9 +259,9 @@ func (c *SyncCmd) Run(ctx *Context) error {
 	if doc.Archives != nil {
 		pruned = len(doc.Archives.Deleted)
 	}
-	logEvent(ctx, "sync", "", fmt.Sprintf("fetched=%d backed_up=%d mirrored=%d failed=%d skipped_recent=%d skipped_locked=%d maintained=%d temp_pack_bytes=%d archives_pruned=%d replicas_retired=%d",
+	logEvent(ctx, rt, "sync", "", fmt.Sprintf("fetched=%d backed_up=%d mirrored=%d failed=%d skipped_recent=%d skipped_locked=%d maintained=%d temp_pack_bytes=%d archives_pruned=%d replicas_retired=%d",
 		fetched, backedUp, mirrored, len(failures), skippedRecent, skippedLocked, maintained, tempPackBytes, pruned, len(doc.RetiredReplicas)))
-	if !ctx.Quiet {
+	if !rt.Quiet {
 		fmt.Printf("Synced: %d fetched, %d skipped (recent), %d skipped (locked), %d failed, %d backed up",
 			fetched, skippedRecent, skippedLocked, len(failures), backedUp)
 		if updated > 0 {
@@ -284,7 +285,7 @@ func (c *SyncCmd) Run(ctx *Context) error {
 	for _, e := range failures {
 		fmt.Fprintf(os.Stderr, "  %s: %v%s\n", e.repo, e.err, streakNote(st, e.tracked))
 	}
-	doc.Changes, doc.Copies = ctx.changes, copiesJSON(outcomes)
+	doc.Changes, doc.Copies = rt.changes, copiesJSON(outcomes)
 	doc.Fetched, doc.SkippedRecent, doc.SkippedLocked, doc.BackedUp, doc.Mirrored = fetched, skippedRecent, skippedLocked, backedUp, mirrored
 	doc.Updated, doc.Maintained, doc.TempPackBytes = updated, maintained, tempPackBytes
 	for _, e := range failures {
@@ -294,7 +295,7 @@ func (c *SyncCmd) Run(ctx *Context) error {
 	for _, e := range failures {
 		errs = append(errs, e.err)
 	}
-	finishErr := ctx.finish(doc, outcomeOf(errs, tried+changesTried, "sync operations failed"))
+	finishErr := rt.finish(doc, outcomeOf(errs, tried+changesTried, "sync operations failed"))
 	return finishErr
 }
 
@@ -547,8 +548,8 @@ func splitJobs(jobs []copyJob) (repos, copies []copyJob) {
 // notifySync sends the notifications notify asks for of a sync: its
 // failures, naming what failed and what has failed longest (see
 // failureNote), the repos it found gone upstream, and its summary.
-func notifySync(ctx *Context, n config.NotifyConfig, st *state.State, failures []syncError, fetched, backedUp int, stale *staleJSON) {
-	send := func(title, msg string) { notify.Send(ctx.GoCtx(), n.Timeout, title, msg) }
+func notifySync(ctx context.Context, n config.NotifyConfig, st *state.State, failures []syncError, fetched, backedUp int, stale *staleJSON) {
+	send := func(title, msg string) { notify.Send(ctx, n.Timeout, title, msg) }
 	failed := len(failures)
 	if n.OnError && failed > 0 {
 		labels := make([]string, 0, failed)

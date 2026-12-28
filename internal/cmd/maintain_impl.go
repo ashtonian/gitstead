@@ -1,6 +1,7 @@
 package cmd
 
 import (
+	"context"
 	"fmt"
 	"maps"
 	"os"
@@ -22,12 +23,12 @@ type MaintainCmd struct {
 	DryRun bool   `help:"List the temporary packs that would be removed, and change nothing." name:"dry-run"`
 }
 
-func (c *MaintainCmd) Run(ctx *Context) error {
-	cfg, err := ctx.LoadConfig()
+func (c *MaintainCmd) Run(ctx context.Context, rt *Runtime) error {
+	cfg, err := rt.LoadConfig(ctx)
 	if err != nil {
 		return err
 	}
-	st, err := ctx.LoadState()
+	st, err := rt.LoadState()
 	if err != nil {
 		return err
 	}
@@ -58,7 +59,7 @@ func (c *MaintainCmd) Run(ctx *Context) error {
 	for i, job := range jobs {
 		g.Go(func() error {
 			o := copyOutcome{job: job}
-			o.upkeep, o.upkeepSkipped, o.upkeepErr = upkeep(ctx.GoCtx(), job.path, cfg.Maintenance, c.DryRun)
+			o.upkeep, o.upkeepSkipped, o.upkeepErr = upkeep(ctx, job.path, cfg.Maintenance, c.DryRun)
 			outcomes[i] = o
 			return nil
 		})
@@ -78,7 +79,7 @@ func (c *MaintainCmd) Run(ctx *Context) error {
 			fmt.Fprintf(os.Stderr, "  %s: %v\n", o.job.label, o.upkeepErr)
 		case o.upkeepSkipped != "":
 			skipped++
-			if !ctx.Quiet {
+			if !rt.Quiet {
 				fmt.Printf("  %s: skipped, %s\n", o.job.label, o.upkeepSkipped)
 			}
 		case o.upkeep.Maintained:
@@ -89,13 +90,13 @@ func (c *MaintainCmd) Run(ctx *Context) error {
 		}
 		bytes += o.upkeep.Bytes
 		if !c.DryRun {
-			logEvent(ctx, "maintain", o.job.repoKey, fmt.Sprintf("path=%s temp_packs=%d bytes=%d", o.job.path, len(o.upkeep.Removed), o.upkeep.Bytes))
+			logEvent(ctx, rt, "maintain", o.job.repoKey, fmt.Sprintf("path=%s temp_packs=%d bytes=%d", o.job.path, len(o.upkeep.Removed), o.upkeep.Bytes))
 		}
-		if !ctx.Quiet {
+		if !rt.Quiet {
 			fmt.Printf("  %s: %s %d temporary packs, %s\n", o.job.label, verb, len(o.upkeep.Removed), gitops.FormatBytes(o.upkeep.Bytes))
 		}
 	}
-	if !ctx.Quiet {
+	if !rt.Quiet {
 		if c.DryRun {
 			fmt.Printf("Would remove %s of temporary packs from %d copies.\n", gitops.FormatBytes(bytes), len(jobs))
 		} else {
@@ -103,6 +104,6 @@ func (c *MaintainCmd) Run(ctx *Context) error {
 				len(jobs), gitops.FormatBytes(bytes), maintained, skipped, failed)
 		}
 	}
-	err = ctx.finish(copiesJSON(outcomes), outcome(failed, len(jobs), "copies failed upkeep"))
+	err = rt.finish(copiesJSON(outcomes), outcome(failed, len(jobs), "copies failed upkeep"))
 	return err
 }

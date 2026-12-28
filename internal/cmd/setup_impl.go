@@ -36,19 +36,19 @@ type SetupCmd struct {
 	noSchedule, noClone bool
 }
 
-func (c *SetupCmd) Run(ctx *Context) error {
+func (c *SetupCmd) Run(ctx context.Context, rt *Runtime) error {
 	interactive := !c.Yes && c.Answers == ""
-	if interactive && (ctx.JSON || !term.IsTerminal(int(os.Stdin.Fd()))) {
+	if interactive && (rt.JSON || !term.IsTerminal(int(os.Stdin.Fd()))) {
 		err := errors.New("setup asks questions, so it needs a terminal; use --yes to accept the recommended answers, or --answers <file>")
 		return err
 	}
 	home := setup.HomeDir()
-	configPath := ctx.ConfigPath()
-	existing, err := existingConfig(ctx.GoCtx(), configPath)
+	configPath := rt.ConfigPath()
+	existing, err := existingConfig(ctx, configPath)
 	if err != nil {
 		return err
 	}
-	st, err := ctx.LoadState()
+	st, err := rt.LoadState()
 	if err != nil {
 		return err
 	}
@@ -59,12 +59,12 @@ func (c *SetupCmd) Run(ctx *Context) error {
 
 	fmt.Println("Looking at this machine: gh accounts, SSH keys and config, git identities, existing clones...")
 	det := (&setup.Detector{Home: home, Run: setup.ExecRunner, RunCombined: setup.ExecCombinedRunner, Probe: !c.Offline,
-		AccountsInclude: accountsIncludeFile()}).Detect(ctx.GoCtx())
+		AccountsInclude: accountsIncludeFile()}).Detect(ctx)
 	s := st.Schedules[scheduler.DefaultName]
 	if s != nil {
 		det.Schedule = &setup.InstalledSchedule{Interval: s.Interval}
 	}
-	others, err := unmanagedHere(ctx, st, scheduler.DefaultName)
+	others, err := unmanagedHere(rt, st, scheduler.DefaultName)
 	if err != nil {
 		err = fmt.Errorf("looking for a background sync another tool installed: %w", err)
 		return err
@@ -122,14 +122,14 @@ func (c *SetupCmd) Run(ctx *Context) error {
 	if err != nil {
 		return err
 	}
-	candidate, err := doc.Check(ctx.GoCtx())
+	candidate, err := doc.Check(ctx)
 	if err != nil {
 		err = fmt.Errorf("the answers make an invalid config: %w", err)
 		return err
 	}
 
 	printSetupReview(configPath, before, after, answers, det)
-	checks := (setup.Checker{Probe: !c.Offline, RunCombined: setup.ExecCombinedRunner}).Check(ctx.GoCtx(), candidate)
+	checks := (setup.Checker{Probe: !c.Offline, RunCombined: setup.ExecCombinedRunner}).Check(ctx, candidate)
 	if answers.Schedule {
 		checks = append(checks, setup.ScheduleChecks(candidate, os.Getenv)...)
 	}
@@ -154,7 +154,7 @@ func (c *SetupCmd) Run(ctx *Context) error {
 	}
 	if c.DryRun {
 		fmt.Println("\nDry run: nothing written.")
-		err = ctx.finish(result, nil)
+		err = rt.finish(result, nil)
 		return err
 	}
 	if interactive {
@@ -170,7 +170,7 @@ func (c *SetupCmd) Run(ctx *Context) error {
 		}
 	}
 
-	err = doc.Save(ctx.GoCtx())
+	err = doc.Save(ctx)
 	if err != nil {
 		return err
 	}
@@ -178,7 +178,7 @@ func (c *SetupCmd) Run(ctx *Context) error {
 	fmt.Printf("Wrote %s\n", tildify(configPath))
 	// What follows runs on the config just written, not the one this
 	// command started with.
-	_, err = ctx.ReloadConfig()
+	_, err = rt.ReloadConfig(ctx)
 	if err != nil {
 		return err
 	}
@@ -190,10 +190,10 @@ func (c *SetupCmd) Run(ctx *Context) error {
 		fmt.Printf("Answers saved to %s; repeat this setup with `gitstead setup --answers %s`.\n", c.SaveAnswers, c.SaveAnswers)
 	}
 
-	done, err := afterSetup(ctx, candidate, answers, det)
+	done, err := afterSetup(ctx, rt, candidate, answers, det)
 	result.Schedule, result.Steps = done.schedule, done.steps
 	printSetupDone(configPath, answers, det, done)
-	err = ctx.finish(result, errors.Join(err, outcome(failed, len(checks), "setup checks failed")))
+	err = rt.finish(result, errors.Join(err, outcome(failed, len(checks), "setup checks failed")))
 	return err
 }
 
@@ -210,13 +210,13 @@ type setupDone struct {
 // shell integration, clones, and installs or removes the background sync --
 // last, so its first run doesn't race the clone. A step that fails is
 // reported and the rest still run; the error names each one.
-func afterSetup(ctx *Context, cfg *config.Config, a setup.Answers, det setup.Detected) (setupDone, error) {
+func afterSetup(ctx context.Context, rt *Runtime, cfg *config.Config, a setup.Answers, det setup.Detected) (setupDone, error) {
 	done := setupDone{steps: map[string]json.RawMessage{}}
 	var errs []error
-	step := func(name, title string, run func(*Context) error) json.RawMessage {
+	step := func(name, title string, run func(context.Context, *Runtime) error) json.RawMessage {
 		fmt.Printf("\n==> %s\n", title)
 		done.ran = append(done.ran, name)
-		doc, err := ctx.captured(run)
+		doc, err := rt.captured(ctx, run)
 		if len(doc) > 0 {
 			done.steps[name] = doc
 		}
@@ -229,14 +229,14 @@ func afterSetup(ctx *Context, cfg *config.Config, a setup.Answers, det setup.Det
 	}
 
 	if len(a.Adopt) > 0 {
-		step("adopt", fmt.Sprintf("Tracking %d existing clone(s) where they are", len(a.Adopt)), func(ctx *Context) error {
-			st, err := ctx.LoadState()
+		step("adopt", fmt.Sprintf("Tracking %d existing clone(s) where they are", len(a.Adopt)), func(ctx context.Context, rt *Runtime) error {
+			st, err := rt.LoadState()
 			if err != nil {
 				return err
 			}
 			failed := 0
 			for _, path := range a.Adopt {
-				err = (&AdoptCmd{}).adoptSingle(ctx, cfg, st, path)
+				err = (&AdoptCmd{}).adoptSingle(ctx, rt, cfg, st, path)
 				if err != nil {
 					fmt.Fprintf(os.Stderr, "  %s: %v\n", tildify(path), err)
 					failed++
@@ -252,13 +252,13 @@ func afterSetup(ctx *Context, cfg *config.Config, a setup.Answers, det setup.Det
 	}
 	if a.Shell && det.ShellRC != nil {
 		rc := *det.ShellRC
-		step("shell", "Adding gitstead to "+tildify(rc.Path), func(ctx *Context) error {
+		step("shell", "Adding gitstead to "+tildify(rc.Path), func(ctx context.Context, rt *Runtime) error {
 			err := rc.Install()
 			if err != nil {
 				return err
 			}
 			fmt.Printf("  %s\n", rc.Line())
-			err = ctx.finish(map[string]string{"shell": rc.Shell, "file": rc.Path, "line": rc.Line()}, nil)
+			err = rt.finish(map[string]string{"shell": rc.Shell, "file": rc.Path, "line": rc.Line()}, nil)
 			return err
 		})
 	}
@@ -441,13 +441,13 @@ func configDiff(before, after []byte) string {
 }
 
 // askSetup asks the setup questions, starting from defaults.
-func askSetup(ctx *Context, det setup.Detected, a setup.Answers, tracked map[string]bool, home string, online bool) (setup.Answers, error) {
+func askSetup(ctx context.Context, det setup.Detected, a setup.Answers, tracked map[string]bool, home string, online bool) (setup.Answers, error) {
 	err := askLayout(det, &a, home)
 	if err != nil {
 		return a, err
 	}
 	found := map[string]int{}
-	err = askAccounts(ctx.GoCtx(), det, &a, online, found)
+	err = askAccounts(ctx, det, &a, online, found)
 	if err != nil {
 		return a, err
 	}

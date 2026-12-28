@@ -78,16 +78,17 @@ func TestSyncMuxyProjects(t *testing.T) {
 	}
 
 	statePath := filepath.Join(t.TempDir(), "state.yaml")
-	command := func() *Context {
-		ctx := &Context{State: statePath, Quiet: true, Ctx: t.Context()}
-		ctx.cfg = &config.Config{LockTimeout: time.Second, Launchers: config.LaunchersConfig{
+	command := func() *Runtime {
+		rt := testRuntime(t)
+		rt.State, rt.Quiet = statePath, true
+		rt.cfg = &config.Config{LockTimeout: time.Second, Launchers: config.LaunchersConfig{
 			Muxy: config.MuxyConfig{ProjectName: "{{.Workspace}}", Color: "none", SyncProjects: true, Command: cli},
 		}}
-		_, err := ctx.LoadState()
+		_, err := rt.LoadState()
 		if err != nil {
 			t.Fatal(err)
 		}
-		return ctx
+		return rt
 	}
 	recorded := func() []state.MuxyProject {
 		t.Helper()
@@ -99,15 +100,15 @@ func TestSyncMuxyProjects(t *testing.T) {
 	}
 
 	// A command creates app.
-	ctx := command()
-	err = ctx.st.Update(t.Context(), time.Second, func(st *state.State) error {
+	rt := command()
+	err = rt.st.Update(t.Context(), time.Second, func(st *state.State) error {
 		st.Workspaces = map[string]*state.WorkspaceState{"app": {Name: "app", Dir: appDir}}
 		return nil
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
-	SyncMuxyProjects(ctx)
+	SyncMuxyProjects(t.Context(), rt)
 	projects := recorded()
 	if len(projects) != 1 || projects[0].Workspace != "app" || projects[0].ID == "" {
 		t.Fatalf("after creating app: %+v", projects)
@@ -117,14 +118,14 @@ func TestSyncMuxyProjects(t *testing.T) {
 	// Deleted in Muxy by hand: a command that changes no workspace leaves it,
 	// as it asks Muxy nothing; sync brings it back.
 	muxy("project", "delete", first, "--yes")
-	SyncMuxyProjects(command())
+	SyncMuxyProjects(t.Context(), command())
 	projects = recorded()
 	if len(projects) != 1 || projects[0].ID != first {
 		t.Fatalf("an unrelated command changed the projects: %+v", projects)
 	}
-	ctx = command()
-	ctx.verifyMuxyProjects = true
-	SyncMuxyProjects(ctx)
+	rt = command()
+	rt.verifyMuxyProjects = true
+	SyncMuxyProjects(t.Context(), rt)
 	projects = recorded()
 	if len(projects) != 1 || projects[0].ID == first {
 		t.Fatalf("sync didn't bring app's project back: %+v", projects)
@@ -132,15 +133,15 @@ func TestSyncMuxyProjects(t *testing.T) {
 	second := projects[0].ID
 
 	// A command removes app.
-	ctx = command()
-	err = ctx.st.Update(t.Context(), time.Second, func(st *state.State) error {
+	rt = command()
+	err = rt.st.Update(t.Context(), time.Second, func(st *state.State) error {
 		delete(st.Workspaces, "app")
 		return nil
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
-	SyncMuxyProjects(ctx)
+	SyncMuxyProjects(t.Context(), rt)
 	projects = recorded()
 	if len(projects) != 0 {
 		t.Errorf("after removing app: %+v", projects)

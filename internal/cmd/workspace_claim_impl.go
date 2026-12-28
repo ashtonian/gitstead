@@ -44,8 +44,8 @@ type claimJSON struct {
 	New     bool   `json:"new"`
 }
 
-func (c *WSClaimCmd) Run(ctx *Context) error {
-	out, restore := answerTo(ctx, c.Hook != "")
+func (c *WSClaimCmd) Run(ctx context.Context, rt *Runtime) error {
+	out, restore := answerTo(rt, c.Hook != "")
 	defer restore()
 	if c.Hook != "" {
 		in, err := claudeHookInputFor(c.Hook)
@@ -54,11 +54,11 @@ func (c *WSClaimCmd) Run(ctx *Context) error {
 		}
 		c.At, c.Label = orDefault(c.At, in.Cwd), orDefault(c.Label, in.Name)
 	}
-	cfg, err := ctx.LoadConfig()
+	cfg, err := rt.LoadConfig(ctx)
 	if err != nil {
 		return err
 	}
-	st, err := ctx.LoadState()
+	st, err := rt.LoadState()
 	if err != nil {
 		return err
 	}
@@ -71,7 +71,7 @@ func (c *WSClaimCmd) Run(ctx *Context) error {
 		return err
 	}
 	holder := agents.Holder{Started: time.Now(), Parent: &parent, Label: c.Label}
-	picked, err := claimReplica(ctx, cfg, st, name, holder)
+	picked, err := claimReplica(ctx, rt, cfg, st, name, holder)
 	if err != nil {
 		return err
 	}
@@ -81,11 +81,11 @@ func (c *WSClaimCmd) Run(ctx *Context) error {
 		Workspace: name, Agent: picked.Agent, For: name + "/" + parent.Agent,
 		Path: counterpart(ws, parent.Agent, at, r), Replica: r.Path, New: picked.New,
 	}
-	if ctx.JSON {
-		err = ctx.Emit(doc)
+	if rt.JSON {
+		err = rt.Emit(doc)
 		return err
 	}
-	if !ctx.Quiet && c.Hook == "" {
+	if !rt.Quiet && c.Hook == "" {
 		fmt.Fprintf(os.Stderr, "gitstead: claimed %s/%s for a subagent of %s\n", name, picked.Agent, parent.Agent)
 	}
 	_, err = fmt.Fprintln(out, doc.Path)
@@ -201,8 +201,8 @@ type WSWhereCmd struct {
 	Dir string `arg:"" optional:"" help:"The folder (default the current one)."`
 }
 
-func (c *WSWhereCmd) Run(ctx *Context) error {
-	st, err := ctx.LoadState()
+func (c *WSWhereCmd) Run(ctx context.Context, rt *Runtime) error {
+	st, err := rt.LoadState()
 	if err != nil {
 		return err
 	}
@@ -219,9 +219,9 @@ func (c *WSWhereCmd) Run(ctx *Context) error {
 		err = fmt.Errorf("%s is %s's shared folder, which every agent works in: name the agent to run", at, name)
 		return err
 	}
-	if ctx.JSON {
+	if rt.JSON {
 		doc := map[string]string{"workspace": name, "agent": agent}
-		err = ctx.Emit(doc)
+		err = rt.Emit(doc)
 		return err
 	}
 	where := strings.TrimSpace(name + " " + agent)
@@ -236,8 +236,8 @@ type WSReleaseCmd struct {
 	Hook   string `help:"Read what to release from an agent's hook input on stdin: claude-worktree-remove." enum:",claude-worktree-remove" default:""`
 }
 
-func (c *WSReleaseCmd) Run(ctx *Context) error {
-	_, restore := answerTo(ctx, c.Hook != "")
+func (c *WSReleaseCmd) Run(ctx context.Context, rt *Runtime) error {
+	_, restore := answerTo(rt, c.Hook != "")
 	defer restore()
 	if c.Hook != "" {
 		in, err := claudeHookInputFor(c.Hook)
@@ -246,11 +246,11 @@ func (c *WSReleaseCmd) Run(ctx *Context) error {
 		}
 		c.Target = orDefault(c.Target, in.WorktreePath)
 	}
-	cfg, err := ctx.LoadConfig()
+	cfg, err := rt.LoadConfig(ctx)
 	if err != nil {
 		return err
 	}
-	st, err := ctx.LoadState()
+	st, err := rt.LoadState()
 	if err != nil {
 		return err
 	}
@@ -274,17 +274,17 @@ func (c *WSReleaseCmd) Run(ctx *Context) error {
 	}
 	doc := map[string]any{"workspace": name, "agent": agent, "released": true, "removed": false}
 	if !c.Keep {
-		removed, err := reapOnDemand(ctx, cfg, st, name, agent)
+		removed, err := reapOnDemand(ctx, rt, cfg, st, name, agent)
 		if err != nil {
 			fmt.Fprintf(os.Stderr, "gitstead: %s/%s released, but %v\n", name, agent, err)
 		}
 		doc["removed"] = removed
 	}
-	if ctx.JSON {
-		err = ctx.Emit(doc)
+	if rt.JSON {
+		err = rt.Emit(doc)
 		return err
 	}
-	if !ctx.Quiet {
+	if !rt.Quiet {
 		fmt.Fprintf(os.Stderr, "gitstead: released %s/%s\n", name, agent)
 	}
 	return nil
@@ -338,7 +338,7 @@ func (c *WSReleaseCmd) target(st *state.State) (string, string, error) {
 // With still none free, the claim reclaims the replica holding work that
 // has been idle longest past reclaim_after (reclaimForClaim), else refuses,
 // saying of each held replica how to free it.
-func claimReplica(ctx *Context, cfg *config.Config, st *state.State, name string, holder agents.Holder) (*workspace.Picked, error) {
+func claimReplica(ctx context.Context, rt *Runtime, cfg *config.Config, st *state.State, name string, holder agents.Holder) (*workspace.Picked, error) {
 	var unready []string
 	// fetched is the refusal before the refetch, which the passes after it
 	// take for what no fetch changes.
@@ -358,18 +358,18 @@ func claimReplica(ctx *Context, cfg *config.Config, st *state.State, name string
 			err = fmt.Errorf("every agent of %q works in its one folder, so it has no replica to claim", name)
 			return nil, err
 		}
-		picked, err := workspace.Pick(ctx.GoCtx(), spec, ws, st.Dir(), holder, unready, fetched)
+		picked, err := workspace.Pick(ctx, spec, ws, st.Dir(), holder, unready, fetched)
 		var none *workspace.NoneFreeError
 		refused := errors.As(err, &none)
 		// Only a replica commits alone hold can turn vacant by fetching: with
 		// none, another pass would find what this one did.
 		if refused && len(none.Freeable) > 0 && fetched == nil {
 			fetched = none
-			refetchReplicas(ctx.GoCtx(), cfg, st, spec, none.Freeable)
+			refetchReplicas(ctx, cfg, st, spec, none.Freeable)
 			continue
 		}
 		if refused {
-			picked, err = reclaimForClaim(ctx, cfg, st, spec, holder, none)
+			picked, err = reclaimForClaim(ctx, rt, cfg, st, spec, holder, none)
 			return picked, err
 		}
 		if err != nil {
@@ -385,11 +385,11 @@ func claimReplica(ctx *Context, cfg *config.Config, st *state.State, name string
 			picked.Release()
 			continue
 		}
-		vacant, landed, err := readyReplica(ctx, cfg, st, name, picked, false)
-		reportLanded(ctx, name, picked.Agent, landed)
+		vacant, landed, err := readyReplica(ctx, rt, cfg, st, name, picked, false)
+		reportLanded(rt, name, picked.Agent, landed)
 		if err != nil {
 			picked.Release()
-			endsClaim := picked.New || failsEveryReplica(ctx.GoCtx(), err)
+			endsClaim := picked.New || failsEveryReplica(ctx, err)
 			if endsClaim {
 				err = fmt.Errorf("readying %s/%s: %w", name, picked.Agent, err)
 				return nil, err
@@ -433,21 +433,21 @@ func failsEveryReplica(ctx context.Context, err error) bool {
 // a claim reclaimed starts afresh whatever its branch brings back: the work
 // its last agent left there, which starting afresh archives. It returns the
 // archives starting afresh made, recorded already, failing or not.
-func readyReplica(ctx *Context, cfg *config.Config, st *state.State, name string, picked *workspace.Picked, reclaimed bool) (bool, []state.ArchiveEntry, error) {
+func readyReplica(ctx context.Context, rt *Runtime, cfg *config.Config, st *state.State, name string, picked *workspace.Picked, reclaimed bool) (bool, []state.ArchiveEntry, error) {
 	if picked.New {
-		err := makeReplica(ctx, cfg, st, name, picked.Agent)
+		err := makeReplica(ctx, rt, cfg, st, name, picked.Agent)
 		if err != nil {
 			return false, nil, err
 		}
 	}
 	spec := workspace.FromState(cfg, st, st.Workspaces[name])
-	err := fetchReplica(ctx.GoCtx(), cfg, st, spec, picked.Agent)
+	err := fetchReplica(ctx, cfg, st, spec, picked.Agent)
 	if err != nil {
 		return false, nil, err
 	}
 	vacant := reclaimed
 	if !reclaimed {
-		vacant, err = workspace.Vacant(ctx.GoCtx(), spec, picked.Agent)
+		vacant, err = workspace.Vacant(ctx, spec, picked.Agent)
 	}
 	if err != nil || !vacant {
 		return false, nil, err
@@ -463,8 +463,8 @@ func readyReplica(ctx *Context, cfg *config.Config, st *state.State, name string
 // reportLanded says where starting agent's replica of workspace name afresh
 // archived its last agent's landed commits, and the ignored files kept of
 // those it cleaned.
-func reportLanded(ctx *Context, name, agent string, archives []state.ArchiveEntry) {
-	if ctx.Quiet {
+func reportLanded(rt *Runtime, name, agent string, archives []state.ArchiveEntry) {
+	if rt.Quiet {
 		return
 	}
 	for _, a := range archives {
@@ -544,7 +544,7 @@ func fetchReplica(ctx context.Context, cfg *config.Config, st *state.State, spec
 // makeReplica makes the copies of agent's new replica of workspace name,
 // which a claim holds, as ws ensure makes missing copies, and nothing else
 // of the workspace.
-func makeReplica(ctx *Context, cfg *config.Config, st *state.State, name, agent string) error {
+func makeReplica(ctx context.Context, rt *Runtime, cfg *config.Config, st *state.State, name, agent string) error {
 	decl := cfg.FindWorkspace(name)
 	if decl == nil {
 		err := fmt.Errorf("workspace %q isn't declared in config, so it has no max_agents to grow to", name)
@@ -563,9 +563,9 @@ func makeReplica(ctx *Context, cfg *config.Config, st *state.State, name, agent 
 		included := mine && reconcile.Safe(a)
 		return included
 	}
-	plan := workspace.Compute(ctx.GoCtx(), cfg, st, scope)
-	results := workspace.Apply(ctx.GoCtx(), cfg, reconcileEnv(cfg, st), plan, scope, include)
-	ctx.noteChanges(plan, results)
+	plan := workspace.Compute(ctx, cfg, st, scope)
+	results := workspace.Apply(ctx, cfg, reconcileEnv(cfg, st), plan, scope, include)
+	rt.noteChanges(ctx, plan, results)
 	var errs []error
 	for _, r := range results {
 		if r.Err != nil && include(r.Action) {
@@ -596,9 +596,9 @@ func makeReplica(ctx *Context, cfg *config.Config, st *state.State, name, agent 
 // used, the replica was another agent's: copies whose ignored files are to be
 // cleaned are, and get their post_create hooks again. It returns those
 // archives, failing or not.
-func startAfresh(ctx *Context, cfg *config.Config, st *state.State, spec *workspace.Spec, agent string, used bool) ([]state.ArchiveEntry, error) {
-	archives, startErr := spec.StartAfresh(ctx.GoCtx(), st.Workspaces[spec.Name], agent, cfg.Backup.ArchiveDir, used)
-	err := st.Update(ctx.GoCtx(), cfg.LockTimeout, func(st *state.State) error {
+func startAfresh(ctx context.Context, cfg *config.Config, st *state.State, spec *workspace.Spec, agent string, used bool) ([]state.ArchiveEntry, error) {
+	archives, startErr := spec.StartAfresh(ctx, st.Workspaces[spec.Name], agent, cfg.Backup.ArchiveDir, used)
+	err := st.Update(ctx, cfg.LockTimeout, func(st *state.State) error {
 		st.Bury(nil, archives)
 		ws := st.Workspaces[spec.Name]
 		if ws == nil || startErr != nil {
@@ -626,7 +626,7 @@ func startAfresh(ctx *Context, cfg *config.Config, st *state.State, spec *worksp
 // one resumes such a replica by name. It reports whether it removed it.
 // Retiring takes the lease, so a replica a new run or claim took meanwhile
 // is kept.
-func reapOnDemand(ctx *Context, cfg *config.Config, st *state.State, name, agent string) (bool, error) {
+func reapOnDemand(ctx context.Context, rt *Runtime, cfg *config.Config, st *state.State, name, agent string) (bool, error) {
 	ws := st.Workspaces[name]
 	if ws == nil {
 		return false, nil
@@ -636,7 +636,7 @@ func reapOnDemand(ctx *Context, cfg *config.Config, st *state.State, name, agent
 	if r == nil || !r.OnDemand {
 		return false, nil
 	}
-	vacant, err := vacantOnceFetched(ctx.GoCtx(), cfg, st, spec, agent)
+	vacant, err := vacantOnceFetched(ctx, cfg, st, spec, agent)
 	if err != nil {
 		err = fmt.Errorf("kept: %w", err)
 		return false, err
@@ -646,10 +646,10 @@ func reapOnDemand(ctx *Context, cfg *config.Config, st *state.State, name, agent
 	}
 	guard := deletionGuard(cfg, st)
 	opts := workspace.RetireOptions{StateDir: st.Dir(), ArchiveDir: cfg.Backup.ArchiveDir, Timeout: cfg.Sync.CloneTimeout, Guard: guard}
-	retired := workspace.Retire(ctx.GoCtx(), spec, ws, agent, nil, opts)
-	reportIgnoredDeleted(ctx, spec, retired)
+	retired := workspace.Retire(ctx, spec, ws, agent, nil, opts)
+	reportIgnoredDeleted(rt, spec, retired)
 	byAgent := map[string]workspace.Retired{agent: retired}
-	err = recordRetired(ctx.GoCtx(), cfg, st, name, byAgent, false)
+	err = recordRetired(ctx, cfg, st, name, byAgent, false)
 	if err != nil {
 		err = fmt.Errorf("recording %s/%s's removal: %w", name, agent, err)
 		return false, err
@@ -703,13 +703,13 @@ func absDir(dir string) (string, error) {
 // answerTo returns where a command's answer goes: for a hook, the real
 // stdout, the one line the hook reads, with everything else sent to stderr
 // until restore, as --json does.
-func answerTo(ctx *Context, hook bool) (out io.Writer, restore func()) {
-	if !hook || ctx.JSON {
+func answerTo(rt *Runtime, hook bool) (out io.Writer, restore func()) {
+	if !hook || rt.JSON {
 		restore = func() {}
 		return os.Stdout, restore
 	}
 	stdout := os.Stdout
-	ctx.Out, os.Stdout = stdout, os.Stderr
+	rt.Out, os.Stdout = stdout, os.Stderr
 	restore = func() { os.Stdout = stdout }
 	return stdout, restore
 }

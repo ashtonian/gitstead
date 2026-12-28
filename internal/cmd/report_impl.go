@@ -1,6 +1,7 @@
 package cmd
 
 import (
+	"context"
 	"fmt"
 	"strconv"
 	"strings"
@@ -11,9 +12,9 @@ import (
 
 // Run summarizes operation-log activity over a window: how many clones, backups,
 // removes, and workspace ops happened, plus aggregate sync totals.
-func (c *ReportCmd) Run(ctx *Context) error {
+func (c *ReportCmd) Run(ctx context.Context, rt *Runtime) error {
 	since := time.Now().Add(-c.Since)
-	evs, err := oplog.Read(eventsPath(ctx), since)
+	evs, err := oplog.Read(eventsPath(rt), since)
 	if err != nil {
 		return err
 	}
@@ -42,8 +43,8 @@ func (c *ReportCmd) Run(ctx *Context) error {
 		}
 	}
 
-	if ctx.JSON {
-		err = ctx.Emit(struct {
+	if rt.JSON {
+		err = rt.Emit(struct {
 			Since   string         `json:"since"`
 			Events  int            `json:"events"`
 			Actions map[string]int `json:"actions"`
@@ -68,19 +69,19 @@ func (c *ReportCmd) Run(ctx *Context) error {
 }
 
 // Run prints the most recent raw operation-log events.
-func (c *LogCmd) Run(ctx *Context) error {
-	evs, err := oplog.Read(eventsPath(ctx), time.Time{})
+func (c *LogCmd) Run(ctx context.Context, rt *Runtime) error {
+	evs, err := oplog.Read(eventsPath(rt), time.Time{})
 	if err != nil {
 		return err
 	}
 	if c.Lines > 0 && len(evs) > c.Lines {
 		evs = evs[len(evs)-c.Lines:]
 	}
-	if ctx.JSON {
+	if rt.JSON {
 		if evs == nil {
 			evs = []oplog.Event{}
 		}
-		err = ctx.Emit(evs)
+		err = rt.Emit(evs)
 		return err
 	}
 	for _, e := range evs {

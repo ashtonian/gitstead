@@ -188,11 +188,11 @@ func syncStopped(st *state.State, scheduled bool, limit time.Duration, now time.
 // machine: one gitstead installed, or one another tool defined under
 // gitstead's naming. When the machine's schedules can't be read, only
 // gitstead's own count.
-func syncScheduled(ctx *Context, st *state.State) bool {
+func syncScheduled(rt *Runtime, st *state.State) bool {
 	if len(st.Schedules) > 0 {
 		return true
 	}
-	others, err := unmanagedHere(ctx, st, "")
+	others, err := unmanagedHere(rt, st, "")
 	if err != nil {
 		return false
 	}

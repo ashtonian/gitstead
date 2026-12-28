@@ -27,8 +27,9 @@ func TestConfigFlags_Concurrency(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		ctx := &Context{Config: path, Ctx: t.Context(), Flags: kongprovider.New(kctx, ConfigFlags)}
-		cfg, err := ctx.LoadConfig()
+		rt := testRuntime(t)
+		rt.Config, rt.Flags = path, kongprovider.New(kctx, ConfigFlags)
+		cfg, err := rt.LoadConfig(t.Context())
 		if err != nil {
 			return 0, err
 		}

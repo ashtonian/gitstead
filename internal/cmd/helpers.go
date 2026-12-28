@@ -21,21 +21,21 @@ import (
 
 // eventsPath is the operation-log file, kept next to the state file so it
 // follows GITSTEAD_STATE / --state.
-func eventsPath(ctx *Context) string {
-	dir := filepath.Dir(ctx.StatePath())
+func eventsPath(rt *Runtime) string {
+	dir := filepath.Dir(rt.StatePath())
 	path := filepath.Join(dir, "events.jsonl")
 	return path
 }
 
 // logEvent appends a best-effort entry to the operation log (never fails the
 // caller). Honors log.events: false as an off-switch.
-func logEvent(ctx *Context, action, repo, detail string) {
-	cfg, err := ctx.LoadConfig()
+func logEvent(ctx context.Context, rt *Runtime, action, repo, detail string) {
+	cfg, err := rt.LoadConfig(ctx)
 	if err == nil && !cfg.Log.Events {
 		return
 	}
 	event := oplog.Event{Time: time.Now(), Action: action, Repo: repo, Detail: detail}
-	_ = oplog.Append(ctx.GoCtx(), eventsPath(ctx), event)
+	_ = oplog.Append(ctx, eventsPath(rt), event)
 }
 
 // stateUpdater returns a func that applies a change to st under the state
@@ -102,14 +102,14 @@ func agentEnv(ctx context.Context, cfg *config.Config, st *state.State, ws, agen
 // staleCleanup judges tracked repos against a discovery pass under the
 // configured cleanup policy, deleting clones through archivingRemover or
 // moving them into the archive through cloneArchiver.
-func staleCleanup(ctx *Context, cfg *config.Config, st *state.State) discovery.Cleanup {
+func staleCleanup(ctx context.Context, rt *Runtime, cfg *config.Config, st *state.State) discovery.Cleanup {
 	take := repoTaker(cfg, st)
-	remove := archivingRemover(ctx.GoCtx(), ctx.Logger(), cfg.Backup.ArchiveDir, cfg.Sync.CloneTimeout, take, func(key string) gitops.IgnoredRules {
+	remove := archivingRemover(ctx, rt.Logger(ctx), cfg.Backup.ArchiveDir, cfg.Sync.CloneTimeout, take, func(key string) gitops.IgnoredRules {
 		rules := ignoredRules(cfg, key)
 		return rules
 	})
 	if cfg.Cleanup.Policy == "archive" {
-		remove = cloneArchiver(ctx.GoCtx(), ctx.Logger(), cfg.Backup.ArchiveDir, cfg.Sync.CloneTimeout, take)
+		remove = cloneArchiver(ctx, rt.Logger(ctx), cfg.Backup.ArchiveDir, cfg.Sync.CloneTimeout, take)
 	}
 	cleanup := discovery.Cleanup{
 		Config: cfg.Cleanup,

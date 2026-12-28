@@ -1,6 +1,7 @@
 package cmd
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -19,8 +20,8 @@ import (
 // or another tool installed the schedule).
 // Each step takes/releases the state lock independently, so sequential reuse is
 // safe. --profile scopes discovery rules and sync to a tag.
-func (c *BootstrapCmd) Run(ctx *Context) error {
-	files, err := config.FilesFor(ctx.ConfigPath())
+func (c *BootstrapCmd) Run(ctx context.Context, rt *Runtime) error {
+	files, err := config.FilesFor(rt.ConfigPath())
 	if err != nil {
 		return err
 	}
@@ -33,11 +34,11 @@ func (c *BootstrapCmd) Run(ctx *Context) error {
 		}
 		steps = append(steps, "doctor", "discover --apply"+tagSuffix(c.Profile), "sync"+tagSuffix(c.Profile))
 		if !c.NoAgent {
-			st, err := ctx.LoadState()
+			st, err := rt.LoadState()
 			if err != nil {
 				return err
 			}
-			others, err := unmanagedHere(ctx, st, c.scheduleName())
+			others, err := unmanagedHere(rt, st, c.scheduleName())
 			switch {
 			case err != nil:
 				err = fmt.Errorf("looking for a background sync another tool installed: %w", err)
@@ -51,29 +52,29 @@ func (c *BootstrapCmd) Run(ctx *Context) error {
 		for _, s := range steps {
 			fmt.Println("would: " + s)
 		}
-		err = ctx.finish(map[string][]string{"would": steps}, nil)
+		err = rt.finish(map[string][]string{"would": steps}, nil)
 		return err
 	}
 
 	// Each step's result, under --json: one document of them all.
 	steps := map[string]json.RawMessage{}
-	step := func(name string, run func(*Context) error) error {
+	step := func(name string, run func(context.Context, *Runtime) error) error {
 		fmt.Printf("\n==> %s\n", name)
-		doc, err := ctx.captured(run)
+		doc, err := rt.captured(ctx, run)
 		if len(doc) > 0 {
 			steps[name] = doc
 		}
 		return err
 	}
 	finish := func(err error) error {
-		err = ctx.finish(steps, err)
+		err = rt.finish(steps, err)
 		return err
 	}
 
 	if needSetup {
 		// Repos are cloned and the agent installed below, with bootstrap's
 		// own profile and interval.
-		s := &SetupCmd{Yes: ctx.JSON || !term.IsTerminal(int(os.Stdin.Fd())), noSchedule: true, noClone: true}
+		s := &SetupCmd{Yes: rt.JSON || !term.IsTerminal(int(os.Stdin.Fd())), noSchedule: true, noClone: true}
 		err = step("setup", s.Run)
 		if err != nil {
 			err = finish(fmt.Errorf("setup: %w", err))
@@ -117,9 +118,9 @@ func (c *BootstrapCmd) Run(ctx *Context) error {
 	}
 
 	// Nudge when there's nothing to manage yet (e.g. a freshly init'd config).
-	cfg, cerr := ctx.LoadConfig()
+	cfg, cerr := rt.LoadConfig(ctx)
 	if cerr == nil && len(cfg.Providers) == 0 {
-		fmt.Printf("\nNo providers configured yet — add providers + discovery rules to %s, then re-run bootstrap.\n", ctx.ConfigPath())
+		fmt.Printf("\nNo providers configured yet — add providers + discovery rules to %s, then re-run bootstrap.\n", rt.ConfigPath())
 	}
 
 	if unfinished != nil {

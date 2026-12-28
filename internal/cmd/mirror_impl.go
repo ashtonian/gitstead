@@ -28,12 +28,12 @@ type MirrorCmd struct {
 	Force bool   `help:"Update every selected mirror, however recently it was."`
 }
 
-func (c *MirrorCmd) Run(ctx *Context) error {
-	cfg, err := ctx.LoadConfig()
+func (c *MirrorCmd) Run(ctx context.Context, rt *Runtime) error {
+	cfg, err := rt.LoadConfig(ctx)
 	if err != nil {
 		return err
 	}
-	st, err := ctx.LoadState()
+	st, err := rt.LoadState()
 	if err != nil {
 		return err
 	}
@@ -44,11 +44,11 @@ func (c *MirrorCmd) Run(ctx *Context) error {
 	jobs, recent := mirrorJobs(cfg, st, pass, c.Force)
 	if len(jobs) == 0 && recent == 0 {
 		fmt.Println("No repo to mirror: turn mirror.enabled on, or mirror some with accounts[].mirror or overrides[].mirror.")
-		err = ctx.finish(map[string]any{"mirrors": []mirrorJSON{}, "skipped_recent": 0}, nil)
+		err = rt.finish(map[string]any{"mirrors": []mirrorJSON{}, "skipped_recent": 0}, nil)
 		return err
 	}
-	outcomes := runMirrors(ctx.GoCtx(), jobs, cfg.Concurrency)
-	err = recordMirrors(ctx.GoCtx(), cfg, st, outcomes)
+	outcomes := runMirrors(ctx, jobs, cfg.Concurrency)
+	err = recordMirrors(ctx, cfg, st, outcomes)
 	if err != nil {
 		return err
 	}
@@ -58,17 +58,17 @@ func (c *MirrorCmd) Run(ctx *Context) error {
 		case o.err != nil:
 			failed++
 			fmt.Fprintf(os.Stderr, "  x %s: %v\n", o.job.key, o.err)
-		case !ctx.Quiet && o.created:
+		case !rt.Quiet && o.created:
 			fmt.Printf("  + %s: mirrored at %s\n", o.job.key, tildify(o.job.path))
-		case !ctx.Quiet:
+		case !rt.Quiet:
 			fmt.Printf("  ~ %s: updated\n", o.job.key)
 		}
 	}
-	if !ctx.Quiet {
+	if !rt.Quiet {
 		fmt.Printf("Mirrors: %d updated, %d skipped (within mirror.interval; --force updates them), %d failed\n", len(outcomes)-failed, recent, failed)
 	}
-	logEvent(ctx, "mirror", "", fmt.Sprintf("updated=%d failed=%d skipped_recent=%d", len(outcomes)-failed, failed, recent))
-	err = ctx.finish(map[string]any{"mirrors": mirrorsJSON(outcomes), "skipped_recent": recent},
+	logEvent(ctx, rt, "mirror", "", fmt.Sprintf("updated=%d failed=%d skipped_recent=%d", len(outcomes)-failed, failed, recent))
+	err = rt.finish(map[string]any{"mirrors": mirrorsJSON(outcomes), "skipped_recent": recent},
 		outcome(failed, len(outcomes), "mirrors failed"))
 	return err
 }

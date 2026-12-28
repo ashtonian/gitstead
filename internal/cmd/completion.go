@@ -16,7 +16,7 @@ import (
 // IDs -- for any arg/flag tagged
 // with the matching `predictor:"..."`. They run at completion time, resolving the
 // state/config path from the env or default, best-effort (no candidates on error).
-func CompletionPredictors() []kongplete.Option {
+func CompletionPredictors(ctx context.Context) []kongplete.Option {
 	options := []kongplete.Option{
 		kongplete.WithPredictor("repo", complete.PredictFunc(func(complete.Args) []string {
 			keys := completionRepoKeys()
@@ -27,15 +27,15 @@ func CompletionPredictors() []kongplete.Option {
 			return tags
 		})),
 		kongplete.WithPredictor("set", complete.PredictFunc(func(complete.Args) []string {
-			names := completionSetNames()
+			names := completionSetNames(ctx)
 			return names
 		})),
 		kongplete.WithPredictor("workspace", complete.PredictFunc(func(complete.Args) []string {
-			names := completionWorkspaces()
+			names := completionWorkspaces(ctx)
 			return names
 		})),
 		kongplete.WithPredictor("fleet", complete.PredictFunc(func(complete.Args) []string {
-			names := completionFleets()
+			names := completionFleets(ctx)
 			return names
 		})),
 		kongplete.WithPredictor("target", complete.PredictFunc(func(complete.Args) []string {
@@ -62,14 +62,13 @@ func completionState() *state.State {
 	return st
 }
 
-func completionConfig() *config.Config {
+func completionConfig(ctx context.Context) *config.Config {
 	path := os.Getenv("GITSTEAD_CONFIG")
 	var opts []config.Option
 	if path == "" {
 		path, opts = config.DefaultConfigPath(), append(opts, config.WithOptionalFile())
 	}
-	// Completion runs outside any command, so nothing above it can cancel.
-	cfg, err := config.Load(context.Background(), path, opts...)
+	cfg, err := config.Load(ctx, path, opts...)
 	if err != nil {
 		return nil
 	}
@@ -106,8 +105,8 @@ func completionTags() []string {
 	return out
 }
 
-func completionSetNames() []string {
-	cfg := completionConfig()
+func completionSetNames(ctx context.Context) []string {
+	cfg := completionConfig(ctx)
 	if cfg == nil {
 		return nil
 	}
@@ -118,7 +117,7 @@ func completionSetNames() []string {
 	return out
 }
 
-func completionWorkspaces() []string {
+func completionWorkspaces(ctx context.Context) []string {
 	seen := map[string]bool{}
 	var out []string
 	add := func(n string) {
@@ -133,7 +132,7 @@ func completionWorkspaces() []string {
 			add(n)
 		}
 	}
-	cfg := completionConfig()
+	cfg := completionConfig(ctx)
 	if cfg != nil {
 		for _, w := range cfg.Workspaces {
 			add(w.Name)
@@ -142,8 +141,8 @@ func completionWorkspaces() []string {
 	return out
 }
 
-func completionFleets() []string {
-	cfg := completionConfig()
+func completionFleets(ctx context.Context) []string {
+	cfg := completionConfig(ctx)
 	if cfg == nil {
 		return nil
 	}

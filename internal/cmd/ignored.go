@@ -109,8 +109,8 @@ func wouldRemove(ctx context.Context, spec *workspace.Spec, copies []workspace.L
 
 // reportIgnoredDeleted says on stderr which ignored files went with the
 // copies a claim, a release or a sync retired, where no one was asked.
-func reportIgnoredDeleted(ctx *Context, spec *workspace.Spec, r workspace.Retired) {
-	if ctx.Quiet {
+func reportIgnoredDeleted(rt *Runtime, spec *workspace.Spec, r workspace.Retired) {
+	if rt.Quiet {
 		return
 	}
 	for _, l := range r.Removed {
@@ -152,17 +152,17 @@ func inspectRepo(ctx context.Context, path string, rules gitops.IgnoredRules) (g
 // rerunPostCreate runs the post_create hooks again in the copies of agent's
 // replica that starting it afresh cleaned: what they set up went with the
 // ignored files.
-func rerunPostCreate(ctx *Context, cfg *config.Config, st *state.State, spec *workspace.Spec, agent string) error {
+func rerunPostCreate(ctx context.Context, cfg *config.Config, st *state.State, spec *workspace.Spec, agent string) error {
 	runner := hookRunner(cfg, st, nil)
 	var errs []error
 	for _, l := range workspace.OfAgent(spec.Copies(), agent) {
 		if !l.Ignored.Clean || len(l.PostCreate) == 0 {
 			continue
 		}
-		vars, err := agentEnv(ctx.GoCtx(), cfg, st, spec.Name, agent)
+		vars, err := agentEnv(ctx, cfg, st, spec.Name, agent)
 		if err == nil {
 			toRun := workspace.PostCreateHook(spec.Name, agent, l.Copy, vars)
-			err = runner.Run(ctx.GoCtx(), toRun)
+			err = runner.Run(ctx, toRun)
 		}
 		if err != nil {
 			errs = append(errs, fmt.Errorf("%s was cleaned, but %w", l.Label(spec), err))

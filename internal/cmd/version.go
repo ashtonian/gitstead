@@ -1,6 +1,7 @@
 package cmd
 
 import (
+	"context"
 	"fmt"
 	"runtime/debug"
 	"strings"
@@ -11,9 +12,9 @@ type VersionCmd struct {
 	Version string `kong:"-"` // injected, not a flag
 }
 
-func (v *VersionCmd) Run(ctx *Context) error {
-	fmt.Println("gitstead " + ctx.VersionStr)
-	err := ctx.finish(map[string]string{"version": ctx.VersionStr}, nil)
+func (v *VersionCmd) Run(ctx context.Context, rt *Runtime) error {
+	fmt.Println("gitstead " + rt.VersionStr)
+	err := rt.finish(map[string]string{"version": rt.VersionStr}, nil)
 	return err
 }
 

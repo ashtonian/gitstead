@@ -2,6 +2,7 @@ package cmd
 
 import (
 	"bytes"
+	"context"
 	"errors"
 	"fmt"
 	"os"
@@ -56,12 +57,12 @@ type opening struct {
 	launcher launch.Launcher
 }
 
-func (c *FleetOpenCmd) Run(ctx *Context) error {
-	cfg, err := ctx.LoadConfig()
+func (c *FleetOpenCmd) Run(ctx context.Context, rt *Runtime) error {
+	cfg, err := rt.LoadConfig(ctx)
 	if err != nil {
 		return err
 	}
-	st, err := ctx.LoadState()
+	st, err := rt.LoadState()
 	if err != nil {
 		return err
 	}
@@ -79,14 +80,14 @@ func (c *FleetOpenCmd) Run(ctx *Context) error {
 		for _, part := range parts {
 			names = append(names, part.Workspaces...)
 		}
-		err = ensureFleet(ctx, cfg, st, names)
+		err = ensureFleet(ctx, rt, cfg, st, names)
 		if err != nil {
 			return err
 		}
 	}
 	var openings []opening
 	for _, part := range parts {
-		plan, err := c.plan(ctx, cfg, st, f, part)
+		plan, err := c.plan(ctx, rt, cfg, st, f, part)
 		if err != nil {
 			return err
 		}
@@ -97,19 +98,19 @@ func (c *FleetOpenCmd) Run(ctx *Context) error {
 		openings = append(openings, opening{group: part.Name, plan: plan, launcher: l})
 	}
 	if c.Print {
-		err = printOpenings(ctx, openings)
+		err = printOpenings(rt, openings)
 		return err
 	}
-	err = c.open(ctx, cfg, st, f, openings)
+	err = c.open(ctx, rt, cfg, st, f, openings)
 	return err
 }
 
 // plan is the launch plan of part of fleet f: made here, or by gitstead on
 // the fleet's host.
-func (c *FleetOpenCmd) plan(ctx *Context, cfg *config.Config, st *state.State, f *config.Fleet, part config.FleetGroup) (launch.Plan, error) {
+func (c *FleetOpenCmd) plan(ctx context.Context, rt *Runtime, cfg *config.Config, st *state.State, f *config.Fleet, part config.FleetGroup) (launch.Plan, error) {
 	agent := orDefault(c.Agent, part.Agent)
 	if f.Host == "" {
-		plan, err := fleetPlan(ctx, cfg, st, f.PlanName(part), part.Workspaces, agent, c.Cmd, c.Fresh)
+		plan, err := fleetPlan(ctx, rt, cfg, st, f.PlanName(part), part.Workspaces, agent, c.Cmd, c.Fresh)
 		return plan, err
 	}
 	// The flags that shape the plan, for the host's gitstead.
@@ -126,13 +127,13 @@ func (c *FleetOpenCmd) plan(ctx *Context, cfg *config.Config, st *state.State, f
 	if c.Fresh {
 		args = append(args, "--fresh")
 	}
-	plan, err := launch.RemotePlan(ctx.GoCtx(), f.Host, f.RemoteCommand, f.Name, args...)
+	plan, err := launch.RemotePlan(ctx, f.Host, f.RemoteCommand, f.Name, args...)
 	return plan, err
 }
 
 // open opens each part. A tmux launcher attaching takes over this terminal,
 // so the parts tmux opens go last, and only the last of them attaches.
-func (c *FleetOpenCmd) open(ctx *Context, cfg *config.Config, st *state.State, f *config.Fleet, openings []opening) error {
+func (c *FleetOpenCmd) open(ctx context.Context, rt *Runtime, cfg *config.Config, st *state.State, f *config.Fleet, openings []opening) error {
 	isTmux := func(o opening) bool {
 		_, ok := o.launcher.(*launch.Tmux)
 		return ok
@@ -161,7 +162,7 @@ func (c *FleetOpenCmd) open(ctx *Context, cfg *config.Config, st *state.State, f
 		if isTmux(o) && !attach {
 			flags.NoAttach = true
 		}
-		opened, err := openPlan(ctx, cfg, st, o.plan, o.launcher, flags)
+		opened, err := openPlan(ctx, rt, cfg, st, o.plan, o.launcher, flags)
 		if err != nil {
 			err = fmt.Errorf("opening %s with %s: %w", o.plan.Fleet, o.launcher.Name(), err)
 			errs = append(errs, err)
@@ -174,7 +175,7 @@ func (c *FleetOpenCmd) open(ctx *Context, cfg *config.Config, st *state.State, f
 	if len(f.Groups) == 0 && len(doc.Groups) == 1 {
 		doc.Launcher, doc.Groups = doc.Groups[0].Launcher, nil
 	}
-	err := ctx.finish(doc, errors.Join(errs...))
+	err := rt.finish(doc, errors.Join(errs...))
 	return err
 }
 
@@ -209,17 +210,17 @@ func fleetParts(f *config.Fleet, group string) ([]config.FleetGroup, error) {
 
 // printOpenings prints what each part's launcher would do, or under --json
 // the plans: the one plan of a fleet of one group, else a list.
-func printOpenings(ctx *Context, openings []opening) error {
-	if ctx.JSON {
+func printOpenings(rt *Runtime, openings []opening) error {
+	if rt.JSON {
 		if len(openings) == 1 {
-			err := ctx.Emit(openings[0].plan)
+			err := rt.Emit(openings[0].plan)
 			return err
 		}
 		plans := make([]launch.Plan, len(openings))
 		for i, o := range openings {
 			plans[i] = o.plan
 		}
-		err := ctx.Emit(plans)
+		err := rt.Emit(plans)
 		return err
 	}
 	for i, o := range openings {
@@ -239,17 +240,17 @@ func printOpenings(ctx *Context, openings []opening) error {
 
 // ensureFleet makes what is missing of the fleet's workspaces declared in
 // config, as `ws ensure` does; moves and removals wait for `gitstead apply`.
-func ensureFleet(ctx *Context, cfg *config.Config, st *state.State, names []string) error {
+func ensureFleet(ctx context.Context, rt *Runtime, cfg *config.Config, st *state.State, names []string) error {
 	scope := workspace.Scope{Only: func(n string) bool {
 		named := slices.Contains(names, n)
 		return named
 	}}
-	plan := workspace.Compute(ctx.GoCtx(), cfg, st, scope)
+	plan := workspace.Compute(ctx, cfg, st, scope)
 	if plan.Empty() {
 		return nil
 	}
-	results := workspace.Apply(ctx.GoCtx(), cfg, reconcileEnv(cfg, st), plan, scope, reconcile.Safe)
-	reportApplied(ctx, plan, results, reconcile.Safe)
+	results := workspace.Apply(ctx, cfg, reconcileEnv(cfg, st), plan, scope, reconcile.Safe)
+	reportApplied(ctx, rt, plan, results, reconcile.Safe)
 	err := changesOutcome(results, plan)
 	return err
 }
@@ -257,7 +258,7 @@ func ensureFleet(ctx *Context, cfg *config.Config, st *state.State, names []stri
 // fleetPlan plans opening workspaces, after checking every account they
 // need signing from can sign without a terminal: an agent that can't would
 // stall on its first commit.
-func fleetPlan(ctx *Context, cfg *config.Config, st *state.State, fleet string, names []string, agent, command string, fresh bool) (launch.Plan, error) {
+func fleetPlan(ctx context.Context, rt *Runtime, cfg *config.Config, st *state.State, fleet string, names []string, agent, command string, fresh bool) (launch.Plan, error) {
 	var copies []state.CopyState
 	for _, name := range names {
 		ws := st.Workspaces[name]
@@ -271,7 +272,7 @@ func fleetPlan(ctx *Context, cfg *config.Config, st *state.State, fleet string, 
 	if err != nil {
 		return launch.Plan{}, err
 	}
-	self, err := selfInvocation(ctx)
+	self, err := selfInvocation(rt)
 	if err != nil {
 		return launch.Plan{}, err
 	}
@@ -285,7 +286,7 @@ func fleetPlan(ctx *Context, cfg *config.Config, st *state.State, fleet string, 
 // required that covers a repo copies are of: an agent that can't sign
 // without a terminal would stall on its first commit. Every agent launch --
 // fleet open, ws open, ws run -- passes through it.
-func checkSigning(ctx *Context, cfg *config.Config, st *state.State, copies []state.CopyState) error {
+func checkSigning(ctx context.Context, cfg *config.Config, st *state.State, copies []state.CopyState) error {
 	tested := map[string]bool{}
 	var errs []error
 	for _, c := range copies {
@@ -298,7 +299,7 @@ func checkSigning(ctx *Context, cfg *config.Config, st *state.State, copies []st
 			continue
 		}
 		tested[a.Name] = true
-		err := gitops.TestSign(ctx.GoCtx(), reconcile.AccountConfig(a))
+		err := gitops.TestSign(ctx, reconcile.AccountConfig(a))
 		if err != nil {
 			errs = append(errs, fmt.Errorf("account %q requires signing, but a test signature failed, so agents would stall on their first commit: %w", a.Name, err))
 		}
@@ -309,7 +310,7 @@ func checkSigning(ctx *Context, cfg *config.Config, st *state.State, copies []st
 
 // selfInvocation is how a terminal runs this gitstead, with this run's
 // config and state.
-func selfInvocation(ctx *Context) (launch.Invocation, error) {
+func selfInvocation(rt *Runtime) (launch.Invocation, error) {
 	bin, err := os.Executable()
 	if err != nil {
 		return launch.Invocation{}, err
@@ -329,7 +330,7 @@ func selfInvocation(ctx *Context) (launch.Invocation, error) {
 		}
 		return p
 	}
-	self := launch.Invocation{Bin: bin, Config: abs(ctx.Config), State: abs(ctx.State)}
+	self := launch.Invocation{Bin: bin, Config: abs(rt.Config), State: abs(rt.State)}
 	return self, nil
 }
 
@@ -360,7 +361,7 @@ func projectsInUse(st *state.State, fleet string) map[string]bool {
 
 // openPlan opens plan with launcher l and records what it left. A tmux
 // launcher that attaches replaces this process, so nothing after it runs.
-func openPlan(ctx *Context, cfg *config.Config, st *state.State, plan launch.Plan, l launch.Launcher, flags launchFlags) (openedJSON, error) {
+func openPlan(ctx context.Context, rt *Runtime, cfg *config.Config, st *state.State, plan launch.Plan, l launch.Launcher, flags launchFlags) (openedJSON, error) {
 	opened := openedJSON{Fleet: plan.Fleet, Launcher: l.Name(), Agents: plan.Agents()}
 	if plan.Agents() == 0 {
 		err := errors.New("nothing to open: the workspaces have no agents")
@@ -370,7 +371,7 @@ func openPlan(ctx *Context, cfg *config.Config, st *state.State, plan launch.Pla
 	switch l := l.(type) {
 	case *launch.Tmux:
 		// Under --json stdout isn't a terminal to attach.
-		l.NoAttach = flags.NoAttach || ctx.JSON
+		l.NoAttach = flags.NoAttach || rt.JSON
 	case *launch.Muxy:
 		fs := st.Fleets[plan.Fleet]
 		if fs != nil {
@@ -381,7 +382,7 @@ func openPlan(ctx *Context, cfg *config.Config, st *state.State, plan launch.Pla
 	}
 	// A tmux attach replaces this process, so record before opening.
 	record := func() error {
-		err := st.Update(ctx.GoCtx(), cfg.LockTimeout, func(st *state.State) error {
+		err := st.Update(ctx, cfg.LockTimeout, func(st *state.State) error {
 			fs := &state.FleetState{Name: plan.Fleet, Launcher: l.Name(), Opened: time.Now()}
 			old := st.Fleets[plan.Fleet]
 			switch {
@@ -395,16 +396,16 @@ func openPlan(ctx *Context, cfg *config.Config, st *state.State, plan launch.Pla
 		})
 		return err
 	}
-	logEvent(ctx, "fleet_open", plan.Fleet, l.Name())
+	logEvent(ctx, rt, "fleet_open", plan.Fleet, l.Name())
 	if muxy == nil {
 		err := record()
 		if err != nil {
 			return opened, err
 		}
-		err = l.Open(ctx.GoCtx(), plan)
+		err = l.Open(ctx, plan)
 		return opened, err
 	}
-	err := l.Open(ctx.GoCtx(), plan)
+	err := l.Open(ctx, plan)
 	if err != nil {
 		if len(muxy.Projects) > 0 {
 			_ = record()
@@ -443,12 +444,12 @@ type FleetPlanCmd struct {
 	Fresh bool   `help:"Start every agent afresh."`
 }
 
-func (c *FleetPlanCmd) Run(ctx *Context) error {
-	cfg, err := ctx.LoadConfig()
+func (c *FleetPlanCmd) Run(ctx context.Context, rt *Runtime) error {
+	cfg, err := rt.LoadConfig(ctx)
 	if err != nil {
 		return err
 	}
-	st, err := ctx.LoadState()
+	st, err := rt.LoadState()
 	if err != nil {
 		return err
 	}
@@ -461,7 +462,7 @@ func (c *FleetPlanCmd) Run(ctx *Context) error {
 	if err != nil {
 		return err
 	}
-	if ctx.JSON && len(parts) > 1 {
+	if rt.JSON && len(parts) > 1 {
 		err = fmt.Errorf("fleet %q has %d groups: --json plans one, named with --group", c.Name, len(parts))
 		return err
 	}
@@ -472,12 +473,12 @@ func (c *FleetPlanCmd) Run(ctx *Context) error {
 	}
 	fmt.Fprintln(tw, "WORKSPACE\tAGENT\tSTATE\tPROFILE\tDIR")
 	for _, part := range parts {
-		plan, err := fleetPlan(ctx, cfg, st, f.PlanName(part), part.Workspaces, orDefault(c.Agent, part.Agent), c.Cmd, c.Fresh)
+		plan, err := fleetPlan(ctx, rt, cfg, st, f.PlanName(part), part.Workspaces, orDefault(c.Agent, part.Agent), c.Cmd, c.Fresh)
 		if err != nil {
 			return err
 		}
-		if ctx.JSON {
-			err = ctx.Emit(plan)
+		if rt.JSON {
+			err = rt.Emit(plan)
 			return err
 		}
 		for _, ws := range plan.Workspaces {
@@ -496,12 +497,12 @@ func (c *FleetPlanCmd) Run(ctx *Context) error {
 // FleetListCmd lists fleets.
 type FleetListCmd struct{}
 
-func (c *FleetListCmd) Run(ctx *Context) error {
-	cfg, err := ctx.LoadConfig()
+func (c *FleetListCmd) Run(ctx context.Context, rt *Runtime) error {
+	cfg, err := rt.LoadConfig(ctx)
 	if err != nil {
 		return err
 	}
-	st, err := ctx.LoadState()
+	st, err := rt.LoadState()
 	if err != nil {
 		return err
 	}
@@ -509,8 +510,8 @@ func (c *FleetListCmd) Run(ctx *Context) error {
 	for i := range cfg.Fleets {
 		doc = append(doc, listFleet(cfg, st, &cfg.Fleets[i]))
 	}
-	if ctx.JSON {
-		err = ctx.Emit(doc)
+	if rt.JSON {
+		err = rt.Emit(doc)
 		return err
 	}
 	if len(doc) == 0 {
@@ -606,8 +607,8 @@ type FleetStatusCmd struct {
 	Name string `arg:"" help:"Fleet name." predictor:"fleet"`
 }
 
-func (c *FleetStatusCmd) Run(ctx *Context) error {
-	cfg, err := ctx.LoadConfig()
+func (c *FleetStatusCmd) Run(ctx context.Context, rt *Runtime) error {
+	cfg, err := rt.LoadConfig(ctx)
 	if err != nil {
 		return err
 	}
@@ -617,24 +618,24 @@ func (c *FleetStatusCmd) Run(ctx *Context) error {
 		return err
 	}
 	if f.Host != "" {
-		err = onHost(ctx, f, "fleet", "status", c.Name)
+		err = onHost(rt, f, "fleet", "status", c.Name)
 		return err
 	}
-	if ctx.JSON {
+	if rt.JSON {
 		// Each workspace's copies, by workspace.
 		doc := map[string][]copyStatusJSON{}
 		var errs []error
 		for _, name := range f.AllWorkspaces() {
-			spec, st, err := operationalSpec(ctx, name)
+			spec, st, err := operationalSpec(ctx, rt, name)
 			if err != nil {
 				errs = append(errs, err)
 				continue
 			}
 			runs := agentRuns(st, name)
-			probeStatuses(ctx.GoCtx(), cfg, st, name, runs)
-			doc[name] = statusViews(spec, st, workspace.Health(ctx.GoCtx(), spec, spec.Targets()), runs)
+			probeStatuses(ctx, cfg, st, name, runs)
+			doc[name] = statusViews(spec, st, workspace.Health(ctx, spec, spec.Targets()), runs)
 		}
-		err = ctx.finish(doc, errors.Join(errs...))
+		err = rt.finish(doc, errors.Join(errs...))
 		return err
 	}
 	for i, name := range f.AllWorkspaces() {
@@ -642,7 +643,7 @@ func (c *FleetStatusCmd) Run(ctx *Context) error {
 			fmt.Println()
 		}
 		fmt.Printf("== %s\n", name)
-		err = (&WSStatusCmd{Name: name}).Run(ctx)
+		err = (&WSStatusCmd{Name: name}).Run(ctx, rt)
 		if err != nil {
 			fmt.Fprintf(os.Stderr, "  %v\n", err)
 		}
@@ -657,8 +658,8 @@ type FleetStopCmd struct {
 	Kill    bool          `help:"Kill a run, and everything it started, that hasn't ended by the timeout."`
 }
 
-func (c *FleetStopCmd) Run(ctx *Context) error {
-	cfg, err := ctx.LoadConfig()
+func (c *FleetStopCmd) Run(ctx context.Context, rt *Runtime) error {
+	cfg, err := rt.LoadConfig(ctx)
 	if err != nil {
 		return err
 	}
@@ -672,34 +673,34 @@ func (c *FleetStopCmd) Run(ctx *Context) error {
 		if c.Kill {
 			args = append(args, "--kill")
 		}
-		err = onHost(ctx, f, args...)
+		err = onHost(rt, f, args...)
 		return err
 	}
-	st, err := ctx.LoadState()
+	st, err := rt.LoadState()
 	if err != nil {
 		return err
 	}
 	doc := []stopJSON{}
 	var errs []error
 	for _, name := range f.AllWorkspaces() {
-		stopped, err := stopAgents(ctx, cfg, st, name, "", "", c.Timeout, c.Kill)
+		stopped, err := stopAgents(ctx, rt, cfg, st, name, "", "", c.Timeout, c.Kill)
 		doc = append(doc, stopped...)
 		if err != nil {
 			errs = append(errs, fmt.Errorf("%s: %w", name, err))
 		}
 	}
-	err = ctx.finish(doc, errors.Join(errs...))
+	err = rt.finish(doc, errors.Join(errs...))
 	return err
 }
 
 // onHost runs gitstead with args on the fleet's host, on this terminal; under
 // --json, without one, its JSON passed through as this command's.
-func onHost(ctx *Context, f *config.Fleet, args ...string) error {
+func onHost(rt *Runtime, f *config.Fleet, args ...string) error {
 	remote := f.RemoteCommand
 	if remote == "" {
 		remote = "gitstead"
 	}
-	if ctx.JSON {
+	if rt.JSON {
 		args = append(args, "--json")
 	}
 	quoted := make([]string, len(args))
@@ -707,7 +708,7 @@ func onHost(ctx *Context, f *config.Fleet, args ...string) error {
 		quoted[i] = shellutil.Quote(a)
 	}
 	sshArgs := []string{"-t", f.Host, remote + " " + strings.Join(quoted, " ")}
-	if !ctx.JSON {
+	if !rt.JSON {
 		cmd := exec.Command("ssh", sshArgs...)
 		cmd.Stdin, cmd.Stdout, cmd.Stderr = os.Stdin, os.Stdout, os.Stderr
 		err := cmd.Run()
@@ -721,6 +722,6 @@ func onHost(ctx *Context, f *config.Fleet, args ...string) error {
 	if out.Len() == 0 {
 		return err // the run concludes with the error as its document
 	}
-	err = errors.Join(err, ctx.relay(out.Bytes(), f.Host))
+	err = errors.Join(err, rt.relay(out.Bytes(), f.Host))
 	return err
 }

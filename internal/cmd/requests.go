@@ -327,12 +327,12 @@ func readRequest(ctx context.Context, hosts *forges, l workspace.Located, url st
 }
 
 // refreshRequests reads the requests and records what their forges say.
-func refreshRequests(ctx *Context, cfg *config.Config, st *state.State, requests []requestRead) ([]requestRead, error) {
+func refreshRequests(ctx context.Context, rt *Runtime, cfg *config.Config, st *state.State, requests []requestRead) ([]requestRead, error) {
 	if len(requests) == 0 {
 		return nil, nil
 	}
-	read := readRequests(ctx.GoCtx(), cfg, st, requests, ctx.now)
-	err := st.Update(ctx.GoCtx(), cfg.LockTimeout, func(locked *state.State) error {
+	read := readRequests(ctx, cfg, st, requests, rt.now)
+	err := st.Update(ctx, cfg.LockTimeout, func(locked *state.State) error {
 		recordRequests(locked, read)
 		return nil
 	})

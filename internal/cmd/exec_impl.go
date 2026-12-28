@@ -1,6 +1,7 @@
 package cmd
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"os"
@@ -14,16 +15,16 @@ import (
 // concurrently (bounded by concurrency), and prints per-repo output. It is the
 // managed-repo counterpart to `ws exec`. Output is buffered per repo and printed
 // in a stable order so concurrent runs stay readable.
-func (c *ExecCmd) Run(ctx *Context) error {
+func (c *ExecCmd) Run(ctx context.Context, rt *Runtime) error {
 	if len(c.Command) == 0 {
 		err := errors.New("no command given; usage: gitstead exec [--set/--tag/--repos] -- <command> [args]")
 		return err
 	}
-	cfg, err := ctx.LoadConfig()
+	cfg, err := rt.LoadConfig(ctx)
 	if err != nil {
 		return err
 	}
-	st, err := ctx.LoadState()
+	st, err := rt.LoadState()
 	if err != nil {
 		return err
 	}
@@ -50,7 +51,7 @@ func (c *ExecCmd) Run(ctx *Context) error {
 		err error
 	}
 	results := make([]result, len(targets))
-	g, gctx := errgroup.WithContext(ctx.GoCtx())
+	g, gctx := errgroup.WithContext(ctx)
 	conc := cfg.Concurrency
 	if conc < 1 {
 		conc = 1
@@ -87,7 +88,7 @@ func (c *ExecCmd) Run(ctx *Context) error {
 		if r.err != nil {
 			failed++
 		}
-		if ctx.Quiet && r.err == nil {
+		if rt.Quiet && r.err == nil {
 			continue
 		}
 		status := "ok"
@@ -103,7 +104,7 @@ func (c *ExecCmd) Run(ctx *Context) error {
 	}
 	fmt.Printf("\nran in %d repos, %d failed\n", len(targets), failed)
 	failures := outcome(failed, len(targets), "repos failed")
-	err = ctx.finish(doc, failures)
+	err = rt.finish(doc, failures)
 	return err
 }
 

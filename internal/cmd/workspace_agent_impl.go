@@ -33,12 +33,12 @@ type WSEnvCmd struct {
 	Agent string `arg:"" optional:"" help:"The agent; default the one whose folder this directory is in."`
 }
 
-func (c *WSEnvCmd) Run(ctx *Context) error {
-	cfg, err := ctx.LoadConfig()
+func (c *WSEnvCmd) Run(ctx context.Context, rt *Runtime) error {
+	cfg, err := rt.LoadConfig(ctx)
 	if err != nil {
 		return err
 	}
-	st, err := ctx.LoadState()
+	st, err := rt.LoadState()
 	if err != nil {
 		return err
 	}
@@ -59,7 +59,7 @@ func (c *WSEnvCmd) Run(ctx *Context) error {
 		}
 		name, agent = ws, a
 	}
-	env, err := agentEnv(ctx.GoCtx(), cfg, st, name, agent)
+	env, err := agentEnv(ctx, cfg, st, name, agent)
 	if err != nil {
 		return err
 	}
@@ -68,8 +68,8 @@ func (c *WSEnvCmd) Run(ctx *Context) error {
 		k, v, _ := strings.Cut(kv, "=")
 		vars[k] = v
 	}
-	if ctx.JSON {
-		err = ctx.Emit(vars)
+	if rt.JSON {
+		err = rt.Emit(vars)
 		return err
 	}
 	for _, k := range slices.Sorted(maps.Keys(vars)) {
@@ -118,27 +118,27 @@ type WSWaitingCmd struct {
 	Payload   string `arg:"" optional:"" help:"The agent's notification as JSON, as Codex passes it; Claude Code's comes on stdin."`
 }
 
-func (c *WSWaitingCmd) Run(ctx *Context) error {
+func (c *WSWaitingCmd) Run(ctx context.Context, rt *Runtime) error {
 	ws := orDefault(c.Workspace, os.Getenv("GITSTEAD_WORKSPACE"))
 	agent := orDefault(c.Agent, os.Getenv("GITSTEAD_AGENT"))
 	doc := map[string]any{"workspace": ws, "agent": agent, "recorded": false}
 	if ws != "" && agent != "" { // else not an agent gitstead runs
-		noteErr := c.note(ctx, ws, agent)
+		noteErr := c.note(ctx, rt, ws, agent)
 		if noteErr != nil {
 			fmt.Fprintf(os.Stderr, "gitstead: %s/%s waiting: %v\n", ws, agent, noteErr)
 		}
 		doc["recorded"] = noteErr == nil
 	}
-	err := ctx.finish(doc, nil)
+	err := rt.finish(doc, nil)
 	return err
 }
 
-func (c *WSWaitingCmd) note(ctx *Context, ws, agent string) error {
-	cfg, err := ctx.LoadConfig()
+func (c *WSWaitingCmd) note(ctx context.Context, rt *Runtime, ws, agent string) error {
+	cfg, err := rt.LoadConfig(ctx)
 	if err != nil {
 		return err
 	}
-	st, err := ctx.LoadState()
+	st, err := rt.LoadState()
 	if err != nil {
 		return err
 	}
@@ -149,7 +149,7 @@ func (c *WSWaitingCmd) note(ctx *Context, ws, agent string) error {
 		pid = run.PID
 	}
 	if c.Clear {
-		err = clearWaiting(ctx.GoCtx(), cfg, st, ws, agent, pid)
+		err = clearWaiting(ctx, cfg, st, ws, agent, pid)
 		return err
 	}
 	what := c.Message
@@ -161,7 +161,7 @@ func (c *WSWaitingCmd) note(ctx *Context, ws, agent string) error {
 		what = waitingMessage(payload)
 	}
 	what = orDefault(what, "waiting for you")
-	err = noteWaiting(ctx.GoCtx(), cfg, st, ws, agent, pid, what, false)
+	err = noteWaiting(ctx, cfg, st, ws, agent, pid, what, false)
 	return err
 }
 

@@ -1,6 +1,7 @@
 package cmd
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"os"
@@ -26,12 +27,12 @@ type ApplyCmd struct {
 	Yes bool `help:"Don't ask before moving or removing directories."`
 }
 
-func (c *PlanCmd) Run(ctx *Context) error {
-	cfg, err := ctx.LoadConfig()
+func (c *PlanCmd) Run(ctx context.Context, rt *Runtime) error {
+	cfg, err := rt.LoadConfig(ctx)
 	if err != nil {
 		return err
 	}
-	st, err := ctx.LoadState()
+	st, err := rt.LoadState()
 	if err != nil {
 		return err
 	}
@@ -39,8 +40,8 @@ func (c *PlanCmd) Run(ctx *Context) error {
 	if err != nil {
 		return err
 	}
-	if ctx.JSON {
-		err = ctx.Emit(plan)
+	if rt.JSON {
+		err = rt.Emit(plan)
 		return err
 	}
 	automatic := printPlan(plan, cfg.Reconcile.Auto)
@@ -50,14 +51,14 @@ func (c *PlanCmd) Run(ctx *Context) error {
 	return nil
 }
 
-func (c *ApplyCmd) Run(ctx *Context) error {
-	cfg, err := ctx.LoadConfig()
+func (c *ApplyCmd) Run(ctx context.Context, rt *Runtime) error {
+	cfg, err := rt.LoadConfig(ctx)
 	if err != nil {
 		return err
 	}
 	// Each change takes the state lock for itself, so nothing is held while
 	// you read the plan.
-	st, err := ctx.LoadState()
+	st, err := rt.LoadState()
 	if err != nil {
 		return err
 	}
@@ -68,13 +69,13 @@ func (c *ApplyCmd) Run(ctx *Context) error {
 	}
 	printPlan(plan, "all")
 	if len(plan.Actions) == 0 {
-		ctx.noteChanges(plan, nil)
-		err = ctx.finishChanges(blockedErr(plan))
+		rt.noteChanges(ctx, plan, nil)
+		err = rt.finishChanges(blockedErr(plan))
 		return err
 	}
 	n := plan.Disruptive()
 	if n > 0 && !c.Yes {
-		if ctx.JSON {
+		if rt.JSON {
 			err = fmt.Errorf("%d changes move or remove directories; --json needs --yes to make them", n)
 			return err
 		}
@@ -84,16 +85,16 @@ func (c *ApplyCmd) Run(ctx *Context) error {
 			return nil
 		}
 	}
-	results := workspace.Apply(ctx.GoCtx(), cfg, reconcileEnv(cfg, st), plan, scope, reconcile.All)
-	ctx.noteChanges(plan, results)
+	results := workspace.Apply(ctx, cfg, reconcileEnv(cfg, st), plan, scope, reconcile.All)
+	rt.noteChanges(ctx, plan, results)
 	printResults(results, resultsSummary)
-	err = ctx.finishChanges(changesOutcome(results, plan))
+	err = rt.finishChanges(changesOutcome(results, plan))
 	return err
 }
 
 // fullPlan discovers and plans every repo and workspace.
-func fullPlan(ctx *Context, cfg *config.Config, st *state.State) (*reconcile.Plan, workspace.Scope, error) {
-	results, discovered, err := discovery.RunDiscovery(ctx.GoCtx(), cfg, "", "")
+func fullPlan(ctx context.Context, cfg *config.Config, st *state.State) (*reconcile.Plan, workspace.Scope, error) {
+	results, discovered, err := discovery.RunDiscovery(ctx, cfg, "", "")
 	if err != nil {
 		return nil, workspace.Scope{}, err
 	}
@@ -106,7 +107,7 @@ func fullPlan(ctx *Context, cfg *config.Config, st *state.State) (*reconcile.Pla
 		Repos:     true,
 		Discovery: reconcile.Scope{Discovered: discovered, Rules: discovery.StaleScopeOf(results, "", "")},
 	}
-	plan := workspace.Compute(ctx.GoCtx(), cfg, st, scope)
+	plan := workspace.Compute(ctx, cfg, st, scope)
 	return plan, scope, nil
 }
 
@@ -133,17 +134,17 @@ func reconcileEnv(cfg *config.Config, st *state.State) *reconcile.Env {
 
 // applyAuto applies what reconcile.auto allows, prints what happened and
 // what is left, and returns the failures.
-func applyAuto(ctx *Context, cfg *config.Config, st *state.State, plan *reconcile.Plan, include func(reconcile.Action) bool) []reconcile.Result {
-	results := plan.Apply(ctx.GoCtx(), reconcileEnv(cfg, st), include)
-	reportApplied(ctx, plan, results, include)
+func applyAuto(ctx context.Context, rt *Runtime, cfg *config.Config, st *state.State, plan *reconcile.Plan, include func(reconcile.Action) bool) []reconcile.Result {
+	results := plan.Apply(ctx, reconcileEnv(cfg, st), include)
+	reportApplied(ctx, rt, plan, results, include)
 	return results
 }
 
 // reportApplied logs and prints the results of applying what include
 // selects of plan, and what is left.
-func reportApplied(ctx *Context, plan *reconcile.Plan, results []reconcile.Result, include func(reconcile.Action) bool) {
-	ctx.noteChanges(plan, results)
-	if ctx.Quiet {
+func reportApplied(ctx context.Context, rt *Runtime, plan *reconcile.Plan, results []reconcile.Result, include func(reconcile.Action) bool) {
+	rt.noteChanges(ctx, plan, results)
+	if rt.Quiet {
 		printResults(results, resultsQuiet)
 		return
 	}
@@ -310,10 +311,10 @@ func blockedErr(p *reconcile.Plan) error {
 	return err
 }
 
-func logResults(ctx *Context, results []reconcile.Result) {
+func logResults(ctx context.Context, rt *Runtime, results []reconcile.Result) {
 	for _, r := range results {
 		if r.Err == nil {
-			logEvent(ctx, string(r.Action.Kind), r.Action.Target, strings.TrimSpace(r.Action.From+" -> "+r.Action.To))
+			logEvent(ctx, rt, string(r.Action.Kind), r.Action.Target, strings.TrimSpace(r.Action.From+" -> "+r.Action.To))
 		}
 	}
 }

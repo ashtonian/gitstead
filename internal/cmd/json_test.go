@@ -2,6 +2,7 @@ package cmd
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
 	"strings"
@@ -15,10 +16,11 @@ import (
 // printing it, so the outer command prints one.
 func TestCaptured(t *testing.T) {
 	var out bytes.Buffer
-	ctx := &Context{JSON: true, Out: &out}
+	rt := testRuntime(t)
+	rt.JSON, rt.Out = true, &out
 	boom := errors.New("boom")
-	doc, err := ctx.captured(func(c *Context) error {
-		err := c.finish(map[string]int{"n": 1}, boom)
+	doc, err := rt.captured(t.Context(), func(ctx context.Context, rt *Runtime) error {
+		err := rt.finish(map[string]int{"n": 1}, boom)
 		return err
 	})
 	if !errors.Is(err, boom) || out.Len() != 0 {
@@ -28,7 +30,7 @@ func TestCaptured(t *testing.T) {
 	if json.Unmarshal(doc, &got) != nil || got["n"] != 1 {
 		t.Errorf("doc = %s", doc)
 	}
-	err = ctx.finish(map[string]json.RawMessage{"step": doc}, nil)
+	err = rt.finish(map[string]json.RawMessage{"step": doc}, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -40,8 +42,9 @@ func TestCaptured(t *testing.T) {
 // Without --json, finish prints nothing and returns the command's error.
 func TestFinish_Text(t *testing.T) {
 	var out bytes.Buffer
-	ctx := &Context{Out: &out}
-	err := ctx.finish(map[string]int{"n": 1}, nil)
+	rt := testRuntime(t)
+	rt.Out = &out
+	err := rt.finish(map[string]int{"n": 1}, nil)
 	if err != nil || out.Len() != 0 {
 		t.Errorf("err %v, printed %q", err, out.String())
 	}
@@ -51,9 +54,10 @@ func TestFinish_Text(t *testing.T) {
 // never printed.
 func TestEmit_RedactsCredentials(t *testing.T) {
 	var out bytes.Buffer
-	c := &Context{JSON: true, Out: &out}
+	rt := testRuntime(t)
+	rt.JSON, rt.Out = true, &out
 	doc := map[string]string{"remote": "https://alice:not-a-real-token@example.invalid/o/r.git"}
-	err := c.Emit(doc)
+	err := rt.Emit(doc)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -80,14 +84,15 @@ func TestConclude(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			var out bytes.Buffer
-			c := &Context{JSON: true, Out: &out}
+			rt := testRuntime(t)
+			rt.JSON, rt.Out = true, &out
 			if tt.emit {
-				err := c.Emit(map[string]bool{"done": true})
+				err := rt.Emit(map[string]bool{"done": true})
 				if err != nil {
 					t.Fatal(err)
 				}
 			}
-			rc := Conclude(c, tt.err)
+			rc := Conclude(rt, tt.err)
 			if rc != tt.wantRC {
 				t.Errorf("exit code %d, want %d", rc, tt.wantRC)
 			}

@@ -1,6 +1,10 @@
 package cmd
 
-import "github.com/ashtonian/gitstead/internal/launch"
+import (
+	"context"
+
+	"github.com/ashtonian/gitstead/internal/launch"
+)
 
 // WSOpenCmd opens a workspace's agents with a launcher, as a fleet of one:
 // each agent's terminal runs `ws run`, which checks its copies, runs it under
@@ -11,23 +15,23 @@ type WSOpenCmd struct {
 	launchFlags
 }
 
-func (c *WSOpenCmd) Run(ctx *Context) error {
-	cfg, err := ctx.LoadConfig()
+func (c *WSOpenCmd) Run(ctx context.Context, rt *Runtime) error {
+	cfg, err := rt.LoadConfig(ctx)
 	if err != nil {
 		return err
 	}
-	st, err := ctx.LoadState()
+	st, err := rt.LoadState()
 	if err != nil {
 		return err
 	}
 	names := []string{c.Name}
 	if !c.NoEnsure && !c.Print && cfg.FindWorkspace(c.Name) != nil {
-		err = ensureFleet(ctx, cfg, st, names)
+		err = ensureFleet(ctx, rt, cfg, st, names)
 		if err != nil {
 			return err
 		}
 	}
-	plan, err := fleetPlan(ctx, cfg, st, c.Name, names, c.Agent, c.Cmd, c.Fresh)
+	plan, err := fleetPlan(ctx, rt, cfg, st, c.Name, names, c.Agent, c.Cmd, c.Fresh)
 	if err != nil {
 		return err
 	}
@@ -36,10 +40,10 @@ func (c *WSOpenCmd) Run(ctx *Context) error {
 		return err
 	}
 	if c.Print {
-		err = printOpenings(ctx, []opening{{plan: plan, launcher: l}})
+		err = printOpenings(rt, []opening{{plan: plan, launcher: l}})
 		return err
 	}
-	opened, err := openPlan(ctx, cfg, st, plan, l, c.launchFlags)
-	err = ctx.finish(opened, err)
+	opened, err := openPlan(ctx, rt, cfg, st, plan, l, c.launchFlags)
+	err = rt.finish(opened, err)
 	return err
 }

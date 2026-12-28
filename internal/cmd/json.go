@@ -2,6 +2,7 @@ package cmd
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -36,10 +37,10 @@ type changeJSON struct {
 }
 
 // noteChanges logs what applying plan did and keeps it for --json.
-func (c *Context) noteChanges(plan *reconcile.Plan, results []reconcile.Result) {
-	logResults(c, results)
-	if c.changes.Changes == nil {
-		c.changes.Changes = []changeJSON{}
+func (rt *Runtime) noteChanges(ctx context.Context, plan *reconcile.Plan, results []reconcile.Result) {
+	logResults(ctx, rt, results)
+	if rt.changes.Changes == nil {
+		rt.changes.Changes = []changeJSON{}
 	}
 	for _, r := range results {
 		ch := changeJSON{Action: r.Action, OK: r.Err == nil, Info: r.Info}
@@ -49,26 +50,26 @@ func (c *Context) noteChanges(plan *reconcile.Plan, results []reconcile.Result) 
 		case r.Err != nil:
 			ch.Error = r.Err.Error()
 		}
-		c.changes.Changes = append(c.changes.Changes, ch)
+		rt.changes.Changes = append(rt.changes.Changes, ch)
 	}
 	if plan != nil {
-		c.changes.Drift = append(c.changes.Drift, plan.Drift...)
-		c.changes.Blocked = append(c.changes.Blocked, plan.Blocked...)
+		rt.changes.Drift = append(rt.changes.Drift, plan.Drift...)
+		rt.changes.Blocked = append(rt.changes.Blocked, plan.Blocked...)
 	}
 }
 
 // noteError keeps a failure outside any plan for --json.
-func (c *Context) noteError(target string, err error) {
-	c.changes.Errors = append(c.changes.Errors, targetError{target, err.Error()})
+func (rt *Runtime) noteError(target string, err error) {
+	rt.changes.Errors = append(rt.changes.Errors, targetError{target, err.Error()})
 }
 
 // finishChanges ends a command that applies plans: under --json it prints
 // what they did, then returns err.
-func (c *Context) finishChanges(err error) error {
-	if c.changes.Changes == nil {
-		c.changes.Changes = []changeJSON{}
+func (rt *Runtime) finishChanges(err error) error {
+	if rt.changes.Changes == nil {
+		rt.changes.Changes = []changeJSON{}
 	}
-	err = c.finish(c.changes, err)
+	err = rt.finish(rt.changes, err)
 	return err
 }
 
@@ -263,9 +264,9 @@ func opsJSON(results []workspace.OpResult) []opJSON {
 
 // finish ends a command: under --json it prints doc first, then returns
 // err either way, which sets the exit code.
-func (c *Context) finish(doc any, err error) error {
-	if c.JSON {
-		eerr := c.Emit(doc)
+func (rt *Runtime) finish(doc any, err error) error {
+	if rt.JSON {
+		eerr := rt.Emit(doc)
 		if eerr != nil {
 			return eerr
 		}
@@ -276,17 +277,17 @@ func (c *Context) finish(doc any, err error) error {
 // captured runs a command as a step of another: under --json its document
 // is returned rather than printed, so the outer command prints one of them
 // all.
-func (c *Context) captured(run func(*Context) error) (json.RawMessage, error) {
-	if !c.JSON {
-		err := run(c)
+func (rt *Runtime) captured(ctx context.Context, run func(context.Context, *Runtime) error) (json.RawMessage, error) {
+	if !rt.JSON {
+		err := run(ctx, rt)
 		return nil, err
 	}
 	var buf bytes.Buffer
-	step := *c
+	step := *rt
 	step.Out, step.changes = &buf, changesJSON{}
-	err := run(&step)
+	err := run(ctx, &step)
 	// A config or state loaded by the step is the outer command's too.
-	c.cfg, c.st = step.cfg, step.st
+	rt.cfg, rt.st = step.cfg, step.st
 	document := json.RawMessage(bytes.TrimSpace(buf.Bytes()))
 	return document, err
 }
@@ -323,14 +324,14 @@ type errorJSON struct {
 // Conclude ends a run and returns its exit code. Under --json it makes sure
 // stdout holds exactly one document: the command's, or, for one that failed
 // before printing it, the error.
-func Conclude(c *Context, err error) int {
+func Conclude(rt *Runtime, err error) int {
 	code := ExitCode(err)
-	if c.JSON && !c.emitted {
+	if rt.JSON && !rt.emitted {
 		var doc any = struct{}{}
 		if err != nil {
 			doc = errorJSON{Error: err.Error(), ExitCode: code}
 		}
-		_ = c.Emit(doc)
+		_ = rt.Emit(doc)
 	}
 	return code
 }
@@ -352,8 +353,8 @@ func WantsJSON(args []string) bool {
 // HelpDocument writes the document --json prints for --help: help, the text
 // printed for people on stderr.
 func HelpDocument(w io.Writer, help string) {
-	c := &Context{JSON: true, Out: w}
-	_ = c.Emit(struct {
+	rt := &Runtime{JSON: true, Out: w}
+	_ = rt.Emit(struct {
 		Help string `json:"help"`
 	}{help})
 }
@@ -361,6 +362,6 @@ func HelpDocument(w io.Writer, help string) {
 // UsageError writes the document --json prints for a command line that
 // didn't parse.
 func UsageError(w io.Writer, err error) {
-	c := &Context{JSON: true, Out: w}
-	_ = c.Emit(errorJSON{Error: err.Error(), ExitCode: ExitCode(err)})
+	rt := &Runtime{JSON: true, Out: w}
+	_ = rt.Emit(errorJSON{Error: err.Error(), ExitCode: ExitCode(err)})
 }

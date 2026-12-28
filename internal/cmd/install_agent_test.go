@@ -56,14 +56,14 @@ func (h *schedulerHost) ran(prefix string) bool {
 	return false
 }
 
-func scheduleContext(t *testing.T) (*Context, *state.State) {
+func scheduleContext(t *testing.T) (*Runtime, *state.State) {
 	t.Helper()
-	ctx := &Context{State: filepath.Join(t.TempDir(), "state.yaml"), Ctx: t.Context()}
-	st, err := ctx.LoadState()
+	rt := testRuntime(t)
+	st, err := rt.LoadState()
 	if err != nil {
 		t.Fatal(err)
 	}
-	return ctx, st
+	return rt, st
 }
 
 func writeJob(t *testing.T, path, content string) {
@@ -108,14 +108,14 @@ func TestInstallAgent_LeavesAnotherToolsSchedule(t *testing.T) {
 			h := newSchedulerHost(t)
 			where := tt.plant(h)
 			crontab := h.crontab
-			ctx, st := scheduleContext(t)
-			cfg, err := ctx.LoadConfig()
+			rt, st := scheduleContext(t)
+			cfg, err := rt.LoadConfig(t.Context())
 			if err != nil {
 				t.Fatal(err)
 			}
 			c := &InstallAgentCmd{Name: scheduler.DefaultName, Kind: string(tt.kind), Interval: 15 * time.Minute, Bin: "/usr/local/bin/gitstead"}
 
-			_, err = c.install(ctx, cfg, st, h.Host)
+			_, err = c.install(t.Context(), rt, cfg, st, h.Host)
 			var refused *unmanagedError
 			if !errors.As(err, &refused) || !strings.Contains(err.Error(), where) || !strings.Contains(err.Error(), "--force replaces it") {
 				t.Fatalf("install = %v, want it refused, naming %s", err, where)
@@ -134,12 +134,12 @@ func TestInstallAgent_LeavesAnotherToolsSchedule(t *testing.T) {
 			}
 
 			c.Print = true
-			_, err = c.install(ctx, cfg, st, h.Host)
+			_, err = c.install(t.Context(), rt, cfg, st, h.Host)
 			if !errors.As(err, &refused) {
 				t.Errorf("install --print = %v, want the same refusal", err)
 			}
 			c.Print, c.Force = false, true
-			_, err = c.install(ctx, cfg, st, h.Host)
+			_, err = c.install(t.Context(), rt, cfg, st, h.Host)
 			if err != nil {
 				t.Fatalf("install --force: %v", err)
 			}
@@ -155,7 +155,7 @@ func TestInstallAgent_LeavesAnotherToolsSchedule(t *testing.T) {
 				t.Errorf("install --force crontab:\n%s", h.crontab)
 			}
 			c.Force = false
-			_, err = c.install(ctx, cfg, st, h.Host)
+			_, err = c.install(t.Context(), rt, cfg, st, h.Host)
 			if err != nil {
 				t.Errorf("reinstalling gitstead's own schedule: %v", err)
 			}
@@ -168,13 +168,13 @@ func TestInstallAgent_LeavesAnotherToolsSchedule(t *testing.T) {
 func TestInstallAgent_ForceRemovesAnotherKind(t *testing.T) {
 	h := newSchedulerHost(t)
 	h.crontab = "0 3 * * * backup.sh\n*/15 * * * * gitstead sync  # com.ashtonian.gitstead\n"
-	ctx, st := scheduleContext(t)
-	cfg, err := ctx.LoadConfig()
+	rt, st := scheduleContext(t)
+	cfg, err := rt.LoadConfig(t.Context())
 	if err != nil {
 		t.Fatal(err)
 	}
 	c := &InstallAgentCmd{Name: scheduler.DefaultName, Kind: string(scheduler.Launchd), Interval: 15 * time.Minute, Bin: "/usr/local/bin/gitstead", Force: true}
-	_, err = c.install(ctx, cfg, st, h.Host)
+	_, err = c.install(t.Context(), rt, cfg, st, h.Host)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -192,14 +192,14 @@ func TestInstallAgent_UninstallLeavesAnotherToolsSchedule(t *testing.T) {
 	h := newSchedulerHost(t)
 	path := filepath.Join(h.Home, "Library", "LaunchAgents", "com.ashtonian.gitstead.plist")
 	writeJob(t, path, "theirs")
-	ctx, st := scheduleContext(t)
-	cfg, err := ctx.LoadConfig()
+	rt, st := scheduleContext(t)
+	cfg, err := rt.LoadConfig(t.Context())
 	if err != nil {
 		t.Fatal(err)
 	}
 	c := &InstallAgentCmd{Name: scheduler.DefaultName, Kind: string(scheduler.Launchd), Uninstall: true}
 	var refused *unmanagedError
-	_, err = c.uninstall(&Context{Ctx: t.Context()}, cfg, st, h.Host)
+	_, err = c.uninstall(t.Context(), cfg, st, h.Host)
 	if !errors.As(err, &refused) || !strings.Contains(err.Error(), "--force removes it") {
 		t.Fatalf("uninstall = %v, want it refused", err)
 	}
@@ -208,7 +208,7 @@ func TestInstallAgent_UninstallLeavesAnotherToolsSchedule(t *testing.T) {
 		t.Fatalf("a refused uninstall removed it: %v, %v", err, h.calls)
 	}
 	c.Force = true
-	_, err = c.uninstall(&Context{Ctx: t.Context()}, cfg, st, h.Host)
+	_, err = c.uninstall(t.Context(), cfg, st, h.Host)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -250,9 +250,9 @@ func TestUnmanagedSchedules(t *testing.T) {
 // background sync missing; it checks nothing of it.
 func TestDoctor_ReportsAnotherToolsSchedule(t *testing.T) {
 	h := newSchedulerHost(t)
-	ctx, st := scheduleContext(t)
+	_, st := scheduleContext(t)
 	d := &doctorReport{}
-	checkSchedules(ctx, st, h.Host, d)
+	checkSchedules(t.Context(), st, h.Host, d)
 	if len(d.checks) != 1 || !strings.Contains(d.checks[0].Message, "no background schedule installed") {
 		t.Errorf("with no schedule anywhere: %+v", d.checks)
 	}
@@ -260,7 +260,7 @@ func TestDoctor_ReportsAnotherToolsSchedule(t *testing.T) {
 	path := filepath.Join(h.Home, "Library", "LaunchAgents", "com.ashtonian.gitstead.plist")
 	writeJob(t, path, "theirs")
 	d = &doctorReport{}
-	checkSchedules(ctx, st, h.Host, d)
+	checkSchedules(t.Context(), st, h.Host, d)
 	want := "background sync com.ashtonian.gitstead is installed by another tool (" + path + "); doctor does not check its environment"
 	if len(d.checks) != 1 || d.checks[0].Level != "info" || d.checks[0].Message != want || d.fails+d.warns != 0 {
 		t.Errorf("checks = %+v, want one info: %s", d.checks, want)

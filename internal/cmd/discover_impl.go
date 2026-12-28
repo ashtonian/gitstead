@@ -1,6 +1,7 @@
 package cmd
 
 import (
+	"context"
 	"fmt"
 	"maps"
 	"slices"
@@ -13,19 +14,19 @@ import (
 	"github.com/ashtonian/gitstead/internal/state"
 )
 
-func (c *DiscoverCmd) Run(ctx *Context) error {
-	cfg, err := ctx.LoadConfig()
+func (c *DiscoverCmd) Run(ctx context.Context, rt *Runtime) error {
+	cfg, err := rt.LoadConfig(ctx)
 	if err != nil {
 		return err
 	}
 
 	// Applying locks the state per change, so this reads it unlocked.
-	st, err := ctx.LoadState()
+	st, err := rt.LoadState()
 	if err != nil {
 		return err
 	}
 
-	results, discovered, err := discovery.RunDiscovery(ctx.GoCtx(), cfg, c.Rule, c.Tag)
+	results, discovered, err := discovery.RunDiscovery(ctx, cfg, c.Rule, c.Tag)
 	if err != nil {
 		return err
 	}
@@ -57,12 +58,12 @@ func (c *DiscoverCmd) Run(ctx *Context) error {
 	// Bring repos in line before judging staleness, so a renamed repo is
 	// rekeyed rather than marked stale under its old name.
 	scope := discovery.StaleScopeOf(results, c.Rule, c.Tag)
-	plan := reconcile.Compute(ctx.GoCtx(), cfg, st, reconcile.Scope{Discovered: discovered, Rules: scope})
+	plan := reconcile.Compute(ctx, cfg, st, reconcile.Scope{Discovered: discovered, Rules: scope})
 	var applyErr error
 	safe := 0
 	if c.Apply {
-		applyErr = changesOutcome(applyAuto(ctx, cfg, st, plan, reconcile.Safe), plan)
-		doc.Changes = &ctx.changes
+		applyErr = changesOutcome(applyAuto(ctx, rt, cfg, st, plan, reconcile.Safe), plan)
+		doc.Changes = &rt.changes
 	} else {
 		safe = printPlan(plan, "safe")
 		doc.Plan = plan
@@ -75,11 +76,11 @@ func (c *DiscoverCmd) Run(ctx *Context) error {
 		fmt.Println("\nSkipping stale detection: one or more discovery rules failed.")
 		doc.Stale.Skipped = true
 	} else {
-		cleanup := staleCleanup(ctx, cfg, st)
+		cleanup := staleCleanup(ctx, rt, cfg, st)
 		var outcome discovery.CleanupResult
 		if c.Apply {
 			var cerr error
-			outcome, cerr = cleanup.Run(ctx.GoCtx(), st, discoveredKeys(discovered), scope)
+			outcome, cerr = cleanup.Run(ctx, st, discoveredKeys(discovered), scope)
 			if cerr != nil {
 				err = fmt.Errorf("recording stale repos: %w", cerr)
 				return err
@@ -108,16 +109,16 @@ func (c *DiscoverCmd) Run(ctx *Context) error {
 	}
 
 	if !c.Apply {
-		others, err := unmanagedHere(ctx, st, "")
+		others, err := unmanagedHere(rt, st, "")
 		printPreviewNext(cfg, st, others, plan, safe)
 		if err != nil {
 			fmt.Printf("(Looking for a background sync another tool installed: %v)\n", err)
 		}
-		err = ctx.finish(doc, nil)
+		err = rt.finish(doc, nil)
 		return err
 	}
 	fmt.Printf("State updated: %d repos tracked.\n", len(st.Repos))
-	err = ctx.finish(doc, applyErr)
+	err = rt.finish(doc, applyErr)
 	return err
 }
 

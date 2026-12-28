@@ -52,12 +52,12 @@ type landJSON struct {
 	Error   string               `json:"error,omitempty"`
 }
 
-func (c *WSLandCmd) Run(ctx *Context) error {
-	cfg, err := ctx.LoadConfig()
+func (c *WSLandCmd) Run(ctx context.Context, rt *Runtime) error {
+	cfg, err := rt.LoadConfig(ctx)
 	if err != nil {
 		return err
 	}
-	spec, st, err := operationalSpec(ctx, c.Name)
+	spec, st, err := operationalSpec(ctx, rt, c.Name)
 	if err != nil {
 		return err
 	}
@@ -78,9 +78,9 @@ func (c *WSLandCmd) Run(ctx *Context) error {
 		if cs != nil {
 			entry.PR = cs.PR
 		}
-		result, status, landErr := c.land(ctx.GoCtx(), hosts, spec, l, entry.PR)
+		result, status, landErr := c.land(ctx, hosts, spec, l, entry.PR)
 		if status != nil {
-			status.Read = ctx.now()
+			status.Read = rt.now()
 			entry.Request = status
 			read = append(read, requestRead{copy: l, label: label, url: entry.PR, status: *status})
 		}
@@ -101,7 +101,7 @@ func (c *WSLandCmd) Run(ctx *Context) error {
 		}
 		doc = append(doc, entry)
 	}
-	err = st.Update(ctx.GoCtx(), cfg.LockTimeout, func(locked *state.State) error {
+	err = st.Update(ctx, cfg.LockTimeout, func(locked *state.State) error {
 		recordRequests(locked, read)
 		return nil
 	})
@@ -110,9 +110,9 @@ func (c *WSLandCmd) Run(ctx *Context) error {
 		return err
 	}
 	summary := fmt.Sprintf("landed=%d failed=%d", landed, failed)
-	logEvent(ctx, "ws_land", c.Name, summary)
+	logEvent(ctx, rt, "ws_land", c.Name, summary)
 	failure := outcome(failed, len(targets), "copies could not be landed")
-	err = ctx.finish(doc, failure)
+	err = rt.finish(doc, failure)
 	return err
 }
 

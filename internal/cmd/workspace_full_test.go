@@ -23,7 +23,7 @@ import (
 // left: agent-1 two days ago, agent-2 five, agent-3 one. reclaim_after is 0,
 // so no claim reclaims one on its own.
 type fullWorld struct {
-	ctx    *Context
+	rt     *Runtime
 	config string
 	root   string
 	now    time.Time
@@ -70,12 +70,14 @@ workspaces:
 	clock := func() time.Time {
 		return w.now
 	}
-	w.ctx = &Context{Config: w.config, State: filepath.Join(tmp, "state.yaml"), Ctx: t.Context(), Quiet: true, Now: clock}
-	err = (&SyncCmd{NoBackup: true, NoMaintain: true}).Run(w.ctx)
+	w.rt = testRuntime(t)
+	w.rt.Config, w.rt.State = w.config, filepath.Join(tmp, "state.yaml")
+	w.rt.Quiet, w.rt.Now = true, clock
+	err = (&SyncCmd{NoBackup: true, NoMaintain: true}).Run(t.Context(), w.rt)
 	if err != nil {
 		t.Fatal(err)
 	}
-	err = (&WSEnsureCmd{}).Run(w.ctx)
+	err = (&WSEnsureCmd{}).Run(t.Context(), w.rt)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -115,7 +117,7 @@ func (w *fullWorld) touch(t *testing.T, agent, file string, at time.Time) {
 // choose picks from what it offers, recording what each offered.
 func (w *fullWorld) answer(t *testing.T, choose ...func(options []string) (int, error)) {
 	t.Helper()
-	w.ctx.Pick = func(_ context.Context, _, _ string, options []string) (int, error) {
+	w.rt.Pick = func(_ context.Context, _, _ string, options []string) (int, error) {
 		w.asked = append(w.asked, options)
 		n := len(w.asked)
 		if n > len(choose) {
@@ -129,16 +131,16 @@ func (w *fullWorld) answer(t *testing.T, choose ...func(options []string) (int, 
 // claim claims a replica of app as ws run does, for this process.
 func (w *fullWorld) claim(t *testing.T) (*workspace.Picked, error) {
 	t.Helper()
-	cfg, err := w.ctx.LoadConfig()
+	cfg, err := w.rt.LoadConfig(t.Context())
 	if err != nil {
 		t.Fatal(err)
 	}
-	st, err := w.ctx.LoadState()
+	st, err := w.rt.LoadState()
 	if err != nil {
 		t.Fatal(err)
 	}
 	holder := agents.Holder{PID: os.Getpid(), Profile: "sh", Started: time.Now()}
-	picked, _, err := claimOrAsk(w.ctx, cfg, st, "app", holder)
+	picked, _, err := claimOrAsk(t.Context(), w.rt, cfg, st, "app", holder)
 	if picked != nil {
 		t.Cleanup(picked.Release)
 	}

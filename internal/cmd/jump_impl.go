@@ -1,6 +1,7 @@
 package cmd
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"os"
@@ -24,8 +25,8 @@ type targetFlags struct {
 
 // resolve finds the one target the query means. When several fit equally
 // well it asks which, on a terminal, else lists them.
-func (f targetFlags) resolve(ctx *Context) (jump.Target, error) {
-	st, err := ctx.LoadState()
+func (f targetFlags) resolve(ctx context.Context, rt *Runtime) (jump.Target, error) {
+	st, err := rt.LoadState()
 	if err != nil {
 		return jump.Target{}, err
 	}
@@ -39,7 +40,7 @@ func (f targetFlags) resolve(ctx *Context) (jump.Target, error) {
 		target := best[0].Target
 		return target, nil
 	}
-	pick := ctx.picker()
+	pick := rt.picker()
 	if pick == nil {
 		var labels []string
 		for _, m := range best {
@@ -53,7 +54,7 @@ func (f targetFlags) resolve(ctx *Context) (jump.Target, error) {
 		option := fmt.Sprintf("%s  %s", m.Label, tildify(m.Path))
 		options = append(options, option)
 	}
-	chosen, err := pick(ctx.GoCtx(), "Which one?", "", options)
+	chosen, err := pick(ctx, "Which one?", "", options)
 	if err != nil {
 		return jump.Target{}, err
 	}
@@ -66,13 +67,13 @@ type PathCmd struct {
 	targetFlags
 }
 
-func (c *PathCmd) Run(ctx *Context) error {
-	t, err := c.resolve(ctx)
+func (c *PathCmd) Run(ctx context.Context, rt *Runtime) error {
+	t, err := c.resolve(ctx, rt)
 	if err != nil {
 		return err
 	}
-	if ctx.JSON {
-		err = ctx.Emit(targetJSON(t))
+	if rt.JSON {
+		err = rt.Emit(targetJSON(t))
 		return err
 	}
 	fmt.Println(t.Path)
@@ -92,13 +93,13 @@ type CdCmd struct {
 	targetFlags
 }
 
-func (c *CdCmd) Run(ctx *Context) error {
-	t, err := c.resolve(ctx)
+func (c *CdCmd) Run(ctx context.Context, rt *Runtime) error {
+	t, err := c.resolve(ctx, rt)
 	if err != nil {
 		return err
 	}
-	if ctx.JSON {
-		err = ctx.Emit(targetJSON(t))
+	if rt.JSON {
+		err = rt.Emit(targetJSON(t))
 		return err
 	}
 	fmt.Println(t.Path)
@@ -116,20 +117,20 @@ type OpenCmd struct {
 	Web bool `help:"Open the repo's page on its host in a browser instead."`
 }
 
-func (c *OpenCmd) Run(ctx *Context) error {
-	if ctx.JSON {
+func (c *OpenCmd) Run(ctx context.Context, rt *Runtime) error {
+	if rt.JSON {
 		err := errNoJSON("open, which hands the folder to your editor or browser,")
 		return err
 	}
-	t, err := c.resolve(ctx)
+	t, err := c.resolve(ctx, rt)
 	if err != nil {
 		return err
 	}
 	if c.Web {
-		err = c.openWeb(ctx, t)
+		err = c.openWeb(rt, t)
 		return err
 	}
-	cfg, err := ctx.LoadConfig()
+	cfg, err := rt.LoadConfig(ctx)
 	if err != nil {
 		return err
 	}
@@ -172,8 +173,8 @@ func runEditor(editor, path, dir string) error {
 	return nil
 }
 
-func (c *OpenCmd) openWeb(ctx *Context, t jump.Target) error {
-	st, err := ctx.LoadState()
+func (c *OpenCmd) openWeb(rt *Runtime, t jump.Target) error {
+	st, err := rt.LoadState()
 	if err != nil {
 		return err
 	}
@@ -206,8 +207,8 @@ type ShellInitCmd struct {
 	Shell string `arg:"" help:"Your shell: bash, zsh or fish." enum:"bash,zsh,fish"`
 }
 
-func (c *ShellInitCmd) Run(ctx *Context) error {
-	if ctx.JSON {
+func (c *ShellInitCmd) Run(ctx context.Context, rt *Runtime) error {
+	if rt.JSON {
 		err := errNoJSON("shell-init, which prints shell code,")
 		return err
 	}

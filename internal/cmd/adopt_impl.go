@@ -1,6 +1,7 @@
 package cmd
 
 import (
+	"context"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -12,27 +13,27 @@ import (
 	"github.com/ashtonian/gitstead/internal/state"
 )
 
-func (c *AdoptCmd) Run(ctx *Context) error {
-	cfg, err := ctx.LoadConfig()
+func (c *AdoptCmd) Run(ctx context.Context, rt *Runtime) error {
+	cfg, err := rt.LoadConfig(ctx)
 	if err != nil {
 		return err
 	}
 
 	// Adopting locks the state per change, so this reads it unlocked.
-	st, err := ctx.LoadState()
+	st, err := rt.LoadState()
 	if err != nil {
 		return err
 	}
 
 	if c.Scan {
-		err = ctx.finishChanges(c.scanAndAdopt(ctx, cfg, st))
+		err = rt.finishChanges(c.scanAndAdopt(ctx, rt, cfg, st))
 		return err
 	}
-	err = ctx.finishChanges(c.adoptSingle(ctx, cfg, st, c.Path))
+	err = rt.finishChanges(c.adoptSingle(ctx, rt, cfg, st, c.Path))
 	return err
 }
 
-func (c *AdoptCmd) adoptSingle(ctx *Context, cfg *config.Config, st *state.State, repoPath string) error {
+func (c *AdoptCmd) adoptSingle(ctx context.Context, rt *Runtime, cfg *config.Config, st *state.State, repoPath string) error {
 	absPath, err := filepath.Abs(repoPath)
 	if err != nil {
 		err = fmt.Errorf("resolving path: %w", err)
@@ -42,7 +43,7 @@ func (c *AdoptCmd) adoptSingle(ctx *Context, cfg *config.Config, st *state.State
 		err = fmt.Errorf("%s is not a git repository", absPath)
 		return err
 	}
-	identity, err := gitops.ParseRemoteURL(ctx.GoCtx(), absPath)
+	identity, err := gitops.ParseRemoteURL(ctx, absPath)
 	if err != nil {
 		err = fmt.Errorf("parsing remote URL: %w", err)
 		return err
@@ -57,11 +58,11 @@ func (c *AdoptCmd) adoptSingle(ctx *Context, cfg *config.Config, st *state.State
 		fmt.Printf("Already tracked: %s\n", identity.Key())
 		return nil
 	}
-	err = addByHand(ctx, cfg, st, reconcile.HandAdded(cfg, identity, absPath, splitTags(c.Tag)), c.DryRun)
+	err = addByHand(ctx, rt, cfg, st, reconcile.HandAdded(cfg, identity, absPath, splitTags(c.Tag)), c.DryRun)
 	return err
 }
 
-func (c *AdoptCmd) scanAndAdopt(ctx *Context, cfg *config.Config, st *state.State) error {
+func (c *AdoptCmd) scanAndAdopt(ctx context.Context, rt *Runtime, cfg *config.Config, st *state.State) error {
 	absPath, err := filepath.Abs(c.Path)
 	if err != nil {
 		err = fmt.Errorf("resolving path: %w", err)
@@ -98,10 +99,10 @@ func (c *AdoptCmd) scanAndAdopt(ctx *Context, cfg *config.Config, st *state.Stat
 	fmt.Printf("Found %d git repos\n", len(found))
 	failed := 0
 	for _, repoPath := range found {
-		err = c.adoptSingle(ctx, cfg, st, repoPath)
+		err = c.adoptSingle(ctx, rt, cfg, st, repoPath)
 		if err != nil {
 			fmt.Fprintf(os.Stderr, "  %s: %v\n", repoPath, err)
-			ctx.noteError(repoPath, err)
+			rt.noteError(repoPath, err)
 			failed++
 		}
 	}

@@ -419,12 +419,12 @@ func copyIdentity(st *state.State, c state.CopyState) repourl.Identity {
 	return repourl.Identity{}
 }
 
-func (c *RemoteSyncCmd) Run(ctx *Context) error {
-	cfg, err := ctx.LoadConfig()
+func (c *RemoteSyncCmd) Run(ctx context.Context, rt *Runtime) error {
+	cfg, err := rt.LoadConfig(ctx)
 	if err != nil {
 		return err
 	}
-	st, err := ctx.LoadState()
+	st, err := rt.LoadState()
 	if err != nil {
 		return err
 	}
@@ -434,10 +434,10 @@ func (c *RemoteSyncCmd) Run(ctx *Context) error {
 		return err
 	}
 	if c.List {
-		err = listOffsite(ctx, cfg, st, pass)
+		err = listOffsite(ctx, rt, cfg, st, pass)
 		return err
 	}
-	machine, err := ensureMachine(ctx.GoCtx(), cfg, st)
+	machine, err := ensureMachine(ctx, cfg, st)
 	if err != nil {
 		return err
 	}
@@ -481,9 +481,9 @@ func (c *RemoteSyncCmd) Run(ctx *Context) error {
 		}
 	}
 
-	outcomes := runCopies(ctx.GoCtx(), ctx.Logger(), jobs, cfg.Concurrency)
+	outcomes := runCopies(ctx, rt.Logger(ctx), jobs, cfg.Concurrency)
 	if !c.DryRun {
-		err = st.Update(ctx.GoCtx(), cfg.LockTimeout, func(st *state.State) error {
+		err = st.Update(ctx, cfg.LockTimeout, func(st *state.State) error {
 			recordCopies(st, outcomes)
 			return nil
 		})
@@ -505,7 +505,7 @@ func (c *RemoteSyncCmd) Run(ctx *Context) error {
 			continue
 		}
 		pushed++
-		if !ctx.Quiet || c.DryRun {
+		if !rt.Quiet || c.DryRun {
 			if !o.offsitePlan.Empty() {
 				fmt.Printf("  %s: %s\n", o.job.label, describeOffsite(o.offsitePlan, c.DryRun))
 			}
@@ -517,14 +517,14 @@ func (c *RemoteSyncCmd) Run(ctx *Context) error {
 			}
 		}
 	}
-	if !ctx.Quiet {
+	if !rt.Quiet {
 		verb := "Updated"
 		if c.DryRun {
 			verb = "Would update"
 		}
 		fmt.Printf("%s offsite copies of %d of %d working copies\n", verb, pushed, len(outcomes))
 	}
-	err = ctx.finish(copiesJSON(outcomes), outcome(failed, len(outcomes), "working copies failed to go offsite"))
+	err = rt.finish(copiesJSON(outcomes), outcome(failed, len(outcomes), "working copies failed to go offsite"))
 	return err
 }
 
@@ -561,7 +561,7 @@ func describeOffsite(p gitops.OffsitePlan, dryRun bool) string {
 
 // listOffsite shows, for each selected repo, what every machine and copy left
 // on its backup remote, and how to get it back.
-func listOffsite(ctx *Context, cfg *config.Config, st *state.State, pass func(string, *state.RepoState) bool) error {
+func listOffsite(ctx context.Context, rt *Runtime, cfg *config.Config, st *state.State, pass func(string, *state.RepoState) bool) error {
 	failed, listed := 0, 0
 	doc := map[string]remoteRefs{}
 	for _, key := range slices.Sorted(maps.Keys(st.Repos)) {
@@ -570,7 +570,7 @@ func listOffsite(ctx *Context, cfg *config.Config, st *state.State, pass func(st
 			continue
 		}
 		policy := cfg.RemoteSyncFor(key, repo.DiscoveredBy)
-		lctx, cancel := context.WithTimeout(ctx.GoCtx(), cfg.ResolveForRepo(key).Sync.TimeoutPerRepo)
+		lctx, cancel := context.WithTimeout(ctx, cfg.ResolveForRepo(key).Sync.TimeoutPerRepo)
 		refs, err := offsiteRefsOf(lctx, repo.LocalPath, policy.Remote, identityOf(repo), cfg.ResolveSSHKey(key, repo.DiscoveredBy))
 		cancel()
 		if err != nil {
@@ -592,7 +592,7 @@ Restore from inside a clone of the repo (a submodule's, from inside it):
   a visible WIP ref:  git fetch <remote> <refs/heads/gitstead/wip/...> && git cherry-pick --no-commit FETCH_HEAD
   unpushed commits:   git fetch <remote> <.../heads/<branch>>:refs/heads/<branch>-recovered`)
 	}
-	err := ctx.finish(doc, outcome(failed, failed+listed, "repos' remotes could not be listed"))
+	err := rt.finish(doc, outcome(failed, failed+listed, "repos' remotes could not be listed"))
 	return err
 }
 

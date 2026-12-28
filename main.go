@@ -64,9 +64,11 @@ func main() {
 	// Shell completion: handles `install-completions` and, when the shell sets
 	// COMP_LINE, prints candidates and exits. Predictors complete repo keys,
 	// tags, sets, and workspace names for fields tagged `predictor:"..."`.
-	kongplete.Complete(parser, cmd.CompletionPredictors()...)
+	// Nothing here has work to wind down, so a signal still ends the process.
+	root := context.Background()
+	kongplete.Complete(parser, cmd.CompletionPredictors(root)...)
 
-	ctx, err := parser.Parse(os.Args[1:])
+	command, err := parser.Parse(os.Args[1:])
 	if err != nil && wantsJSON {
 		cmd.UsageError(os.Stdout, err)
 	}
@@ -74,33 +76,33 @@ func main() {
 
 	// Cancel in-flight git/API operations on Ctrl-C / SIGTERM. The first signal
 	// restores the default behavior, so a second one ends a stuck run.
-	rootCtx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	ctx, stop := signal.NotifyContext(root, os.Interrupt, syscall.SIGTERM)
 	defer stop()
-	context.AfterFunc(rootCtx, stop)
+	context.AfterFunc(ctx, stop)
 
-	run := &cmd.Context{
+	rt := &cmd.Runtime{
 		Config:     cli.Config,
 		State:      cli.State,
 		Verbose:    cli.Verbose,
 		Quiet:      cli.Quiet,
-		Flags:      kongprovider.New(ctx, cmd.ConfigFlags),
+		Flags:      kongprovider.New(command, cmd.ConfigFlags),
 		VersionStr: ver,
-		Ctx:        rootCtx,
 		JSON:       cli.JSON,
 	}
 	if cli.JSON {
 		// stdout carries only the result; what commands print for people
 		// goes to stderr, as quietly as --quiet makes it.
-		run.Out, os.Stdout = os.Stdout, os.Stderr
-		run.Quiet = true
+		rt.Out, os.Stdout = os.Stdout, os.Stderr
+		rt.Quiet = true
 	}
-	run.Logger() // before the command, so everything logs by config's log settings
-	err = ctx.Run(run)
+	rt.Logger(ctx) // before the command, so everything logs by config's log settings
+	command.BindTo(ctx, (*context.Context)(nil))
+	err = command.Run(rt)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "error: %v\n", err)
 	}
-	cmd.SyncMuxyProjects(run)
-	code := cmd.Conclude(run, err)
+	cmd.SyncMuxyProjects(ctx, rt)
+	code := cmd.Conclude(rt, err)
 	if code != 0 {
 		os.Exit(code)
 	}

@@ -1,6 +1,7 @@
 package cmd
 
 import (
+	"context"
 	"fmt"
 	"os"
 	"sort"
@@ -27,7 +28,7 @@ type liveRepo struct {
 // + ahead/behind vs upstream) instead of rendering the cached state. It is
 // read-only and makes no network calls, so it answers "what needs attention
 // right now?" without a sync.
-func (c *StatusCmd) runLive(ctx *Context, st *state.State, pass func(string, *state.RepoState) bool) error {
+func (c *StatusCmd) runLive(ctx context.Context, rt *Runtime, st *state.State, pass func(string, *state.RepoState) bool) error {
 	type cand struct {
 		key  string
 		repo *state.RepoState
@@ -41,14 +42,13 @@ func (c *StatusCmd) runLive(ctx *Context, st *state.State, pass func(string, *st
 	}
 
 	concurrency := 8
-	cfg, cfgErr := ctx.LoadConfig()
+	cfg, cfgErr := rt.LoadConfig(ctx)
 	if cfgErr == nil && cfg.Concurrency > 0 {
 		concurrency = cfg.Concurrency
 	}
 
 	rows := make([]liveRepo, len(cands))
-	goCtx := ctx.GoCtx()
-	g, gctx := errgroup.WithContext(goCtx)
+	g, gctx := errgroup.WithContext(ctx)
 	scans := gitops.ScanConcurrency(concurrency)
 	sem := make(chan struct{}, scans)
 	for i, cd := range cands {
@@ -92,8 +92,8 @@ func (c *StatusCmd) runLive(ctx *Context, st *state.State, pass func(string, *st
 		return before
 	})
 
-	if ctx.JSON {
-		err := ctx.Emit(filtered)
+	if rt.JSON {
+		err := rt.Emit(filtered)
 		return err
 	}
 

@@ -30,12 +30,12 @@ type WSRetireCmd struct {
 	Yes     bool          `help:"Skip confirmation."`
 }
 
-func (c *WSRetireCmd) Run(ctx *Context) error {
-	cfg, err := ctx.LoadConfig()
+func (c *WSRetireCmd) Run(ctx context.Context, rt *Runtime) error {
+	cfg, err := rt.LoadConfig(ctx)
 	if err != nil {
 		return err
 	}
-	st, err := ctx.LoadState()
+	st, err := rt.LoadState()
 	if err != nil {
 		return err
 	}
@@ -72,11 +72,11 @@ func (c *WSRetireCmd) Run(ctx *Context) error {
 		copies = append(copies, workspace.OfAgent(spec.Copies(), a)...)
 	}
 	if c.DryRun {
-		would := wouldRemove(ctx.GoCtx(), spec, copies, c.Force)
-		err = ctx.finish(map[string][]copyRefJSON{"would_remove": would}, nil)
+		would := wouldRemove(ctx, spec, copies, c.Force)
+		err = rt.finish(map[string][]copyRefJSON{"would_remove": would}, nil)
 		return err
 	}
-	if !c.Yes && ctx.JSON {
+	if !c.Yes && rt.JSON {
 		err = errNeedsYes("ws retire")
 		return err
 	}
@@ -86,7 +86,7 @@ func (c *WSRetireCmd) Run(ctx *Context) error {
 		if c.Force {
 			what = "remove their copies, discarding their unique work"
 		}
-		printIgnored(ctx.GoCtx(), spec, copies, c.Force, false)
+		printIgnored(ctx, spec, copies, c.Force, false)
 		question := fmt.Sprintf("Retire %s of %q: %s?", list, c.Name, what)
 		if !confirm(question) {
 			fmt.Println("Cancelled.")
@@ -127,7 +127,7 @@ func (c *WSRetireCmd) Run(ctx *Context) error {
 		}
 		return nil
 	}
-	err = st.Update(ctx.GoCtx(), cfg.LockTimeout, markRetiring)
+	err = st.Update(ctx, cfg.LockTimeout, markRetiring)
 	if err != nil {
 		return err
 	}
@@ -142,17 +142,17 @@ func (c *WSRetireCmd) Run(ctx *Context) error {
 			retired[a] = workspace.Retired{}
 			continue
 		}
-		r := workspace.Retire(ctx.GoCtx(), spec, ws, a, nil, opts)
+		r := workspace.Retire(ctx, spec, ws, a, nil, opts)
 		retired[a] = r
 		kept += len(r.Kept)
 		total += len(r.Kept) + len(r.Removed)
-		reportRetired(spec, r, ctx.Quiet)
+		reportRetired(spec, r, rt.Quiet)
 		doc.add(spec, r)
 	}
 	if spec.Shared() {
 		if c.Stop {
 			for _, a := range names {
-				_, err = agentsStop(ctx.GoCtx(), st.Dir(), c.Name, a, c.Timeout)
+				_, err = agentsStop(ctx, st.Dir(), c.Name, a, c.Timeout)
 				if err != nil {
 					return err
 				}
@@ -168,7 +168,7 @@ func (c *WSRetireCmd) Run(ctx *Context) error {
 			}
 			return nil
 		}
-		err = st.Update(ctx.GoCtx(), cfg.LockTimeout, drop)
+		err = st.Update(ctx, cfg.LockTimeout, drop)
 		if err != nil {
 			return err
 		}
@@ -176,22 +176,22 @@ func (c *WSRetireCmd) Run(ctx *Context) error {
 			workspace.ForgetRuns(st.Dir(), c.Name, a)
 		}
 	} else {
-		err = recordRetired(ctx.GoCtx(), cfg, st, c.Name, retired, false)
+		err = recordRetired(ctx, cfg, st, c.Name, retired, false)
 		if err != nil {
 			return err
 		}
 	}
 	logged := strings.Join(names, ",")
-	logEvent(ctx, "ws_retire", c.Name, logged)
+	logEvent(ctx, rt, "ws_retire", c.Name, logged)
 	if kept > 0 {
 		failure := outcome(kept, total, "copies could not be retired and are still recorded; their agents show as retiring")
-		err = ctx.finish(doc, failure)
+		err = rt.finish(doc, failure)
 		return err
 	}
-	if !ctx.Quiet {
+	if !rt.Quiet {
 		fmt.Printf("Retired %s of %q.\n", list, c.Name)
 	}
-	err = ctx.finish(doc, nil)
+	err = rt.finish(doc, nil)
 	return err
 }
 
@@ -206,12 +206,12 @@ type WSPublishCmd struct {
 	Body   string   `help:"Request body (default: the branch's commits, one per line)."`
 }
 
-func (c *WSPublishCmd) Run(ctx *Context) error {
-	cfg, err := ctx.LoadConfig()
+func (c *WSPublishCmd) Run(ctx context.Context, rt *Runtime) error {
+	cfg, err := rt.LoadConfig(ctx)
 	if err != nil {
 		return err
 	}
-	spec, st, err := operationalSpec(ctx, c.Name)
+	spec, st, err := operationalSpec(ctx, rt, c.Name)
 	if err != nil {
 		return err
 	}
@@ -239,18 +239,18 @@ func (c *WSPublishCmd) Run(ctx *Context) error {
 	failed := 0
 	for _, l := range targets {
 		label := l.Label(spec)
-		branch, branchErr := gitops.Git(ctx.GoCtx(), l.Path, "symbolic-ref", "--short", "HEAD")
+		branch, branchErr := gitops.Git(ctx, l.Path, "symbolic-ref", "--short", "HEAD")
 		if branchErr != nil {
 			failed++
 			fmt.Fprintf(os.Stderr, "  %s: not on a branch; nothing to publish\n", label)
 			doc = append(doc, publishJSON{Copy: label, Path: l.Path, Error: "not on a branch"})
 			continue
 		}
-		rs, statusErr := gitops.GetStatus(ctx.GoCtx(), l.Path)
+		rs, statusErr := gitops.GetStatus(ctx, l.Path)
 		if statusErr == nil && (rs.HasStaged || rs.HasUnstaged || rs.HasUntracked) {
 			fmt.Fprintf(os.Stderr, "  %s: has uncommitted changes, which aren't published\n", label)
 		}
-		_, pushErr := gitops.Push(ctx.GoCtx(), l.Path, l.SSHKey, true)
+		_, pushErr := gitops.Push(ctx, l.Path, l.SSHKey, true)
 		if pushErr != nil {
 			failed++
 			fmt.Fprintf(os.Stderr, "  %s: push failed: %v\n", label, pushErr)
@@ -264,7 +264,7 @@ func (c *WSPublishCmd) Run(ctx *Context) error {
 			doc = append(doc, publishJSON{Copy: label, Path: l.Path, Branch: branch, Pushed: true})
 			continue
 		}
-		url, requestErr := c.openPR(ctx.GoCtx(), hosts, l, branch)
+		url, requestErr := c.openPR(ctx, hosts, l, branch)
 		if requestErr != nil {
 			failed++
 			fmt.Fprintf(os.Stderr, "  %s: pushed %s, but %v\n", label, branch, requestErr)
@@ -293,14 +293,14 @@ func (c *WSPublishCmd) Run(ctx *Context) error {
 		}
 		return nil
 	}
-	err = st.Update(ctx.GoCtx(), cfg.LockTimeout, record)
+	err = st.Update(ctx, cfg.LockTimeout, record)
 	if err != nil {
 		return err
 	}
 	summary := fmt.Sprintf("published=%d failed=%d", len(done), failed)
-	logEvent(ctx, "ws_publish", c.Name, summary)
+	logEvent(ctx, rt, "ws_publish", c.Name, summary)
 	failure := outcome(failed, len(targets), "copies could not be published")
-	err = ctx.finish(doc, failure)
+	err = rt.finish(doc, failure)
 	return err
 }
 
