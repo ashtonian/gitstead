@@ -14,7 +14,8 @@ import (
 // RestoreArchive makes dest a clone holding what the archive at path -- its
 // bundle or its description -- saved: branches, tags and other refs, stashes,
 // HEAD, and the index, working tree and untracked files it had, with its Git
-// LFS objects and its submodules' archives in their places. A complete bundle
+// LFS objects, the ignored files it keeps and its submodules' archives in
+// their places. A complete bundle
 // restores on its own. Any other archive is restored into a clone of base --
 // by default the one it records -- or of its origin remote when the base is
 // gone. dest must not exist, or be an empty directory. The clone is built
@@ -39,7 +40,7 @@ func RestoreArchive(ctx context.Context, path, dest, base string) error {
 		return err
 	}
 	err = staged(dest, func(staging string) error {
-		err := restoreArchiveInto(ctx, meta, id, staging, base)
+		err = restoreArchiveInto(ctx, meta, id, staging, base)
 		return err
 	})
 	if err != nil {
@@ -112,7 +113,11 @@ func restoreArchiveInto(ctx context.Context, meta ArchiveMeta, id, dest, base st
 	}
 
 	refs := archiveRefPrefix + id + "/"
-	err := restoreHead(ctx, dest, meta)
+	err := fetchHead(ctx, dest, meta)
+	if err != nil {
+		return err
+	}
+	err = restoreHead(ctx, dest, meta)
 	if err != nil {
 		return err
 	}
@@ -139,7 +144,44 @@ func restoreArchiveInto(ctx context.Context, meta ArchiveMeta, id, dest, base st
 			return err
 		}
 	}
+	if meta.Ignored != "" {
+		err = restoreIgnored(ctx, meta.Ignored, dest)
+		if err != nil {
+			err = fmt.Errorf("its ignored files, kept in %s: %w", meta.Ignored, err)
+			return err
+		}
+	}
 	return nil
+}
+
+// fetchHead brings into dest the commit the archived repository's HEAD was
+// at when neither its bundle nor the clone dest was made from has it: an
+// archive with no bundle, because every commit was pushed, relies on origin
+// for those its base never fetched.
+func fetchHead(ctx context.Context, dest string, meta ArchiveMeta) error {
+	if meta.Head == "" || commitOf(ctx, dest, meta.Head) != "" {
+		return nil
+	}
+	if meta.Remotes["origin"] == "" {
+		err := fmt.Errorf("it was at commit %s, which its base no longer has, and records no origin to fetch it from%s", meta.Head, keptAt(meta))
+		return err
+	}
+	_, err := Git(ctx, dest, "fetch", "--quiet", "origin", meta.Head)
+	if err != nil {
+		err = fmt.Errorf("fetching commit %s, which it was at, from origin%s: %w", meta.Head, keptAt(meta), err)
+		return err
+	}
+	return nil
+}
+
+// keptAt says where an archive's ignored files are, for whoever can't have
+// the rest of it back.
+func keptAt(meta ArchiveMeta) string {
+	if meta.Ignored == "" {
+		return ""
+	}
+	where := " (the ignored files it keeps are in " + meta.Ignored + ")"
+	return where
 }
 
 // restoreHead points dest's HEAD where the archived repository's was -- its
@@ -147,9 +189,9 @@ func restoreArchiveInto(ctx context.Context, meta ArchiveMeta, id, dest, base st
 func restoreHead(ctx context.Context, dest string, meta ArchiveMeta) error {
 	if meta.Branch != "" {
 		branch := "refs/heads/" + meta.Branch
-		// A bundle leaves out a branch its base already holds.
-		code := GitExitCode(ctx, dest, "rev-parse", "--verify", "-q", branch)
-		if code != 0 && meta.Head != "" {
+		// A bundle leaves out a branch whose commits its base has, and the
+		// clone of base has the branch where base does.
+		if meta.Head != "" {
 			_, err := Git(ctx, dest, "update-ref", branch, meta.Head)
 			if err != nil {
 				err = fmt.Errorf("branch %s: %w", meta.Branch, err)

@@ -54,6 +54,7 @@ func (c *RemoveCmd) Run(ctx *Context) error {
 		switch {
 		case c.Delete:
 			fmt.Printf("  (will also delete from disk; unique work is archived to %s first)\n", cfg.Backup.ArchiveDir)
+			printReposIgnored(ctx.GoCtx(), cfg, st, toRemove)
 		case c.Archive:
 			fmt.Printf("  (will also move each clone into %s)\n", cfg.Backup.ArchiveDir)
 		}
@@ -112,7 +113,13 @@ func (c *RemoveCmd) Run(ctx *Context) error {
 			untrack[key] = repo.LocalPath
 			return nil
 		}
-		opts := gitops.RemoveOptions{KeepHistory: taken.leansOn, Repo: key, Guard: taken.guard}
+		rules := ignoredRules(cfg, key)
+		went, removeErr := ignoredOfRepo(rctx, repo.LocalPath, rules)
+		if removeErr != nil {
+			removeErr = timedOut(removeErr)
+			return removeErr
+		}
+		opts := gitops.RemoveOptions{KeepHistory: taken.leansOn, Repo: key, Guard: taken.guard, Ignored: rules}
 		archived, removeErr := gitops.RemoveClone(rctx, repo.LocalPath, cfg.Backup.ArchiveDir, key, opts)
 		if removeErr != nil {
 			removeErr = timedOut(removeErr)
@@ -123,7 +130,10 @@ func (c *RemoveCmd) Run(ctx *Context) error {
 			entry := archiveEntry(archived, key, repo.LocalPath)
 			archives = append(archives, entry)
 		}
-		fmt.Printf("  Deleted %s\n", repo.LocalPath)
+		if went != "" {
+			went = ", with " + went
+		}
+		fmt.Printf("  Deleted %s%s\n", repo.LocalPath, went)
 		untrack[key] = repo.LocalPath
 		return nil
 	}

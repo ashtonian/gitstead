@@ -26,6 +26,7 @@ import (
 	"path/filepath"
 	"time"
 
+	"github.com/ashtonian/gitstead/internal/config"
 	"github.com/ashtonian/gitstead/internal/hook"
 	"github.com/ashtonian/gitstead/internal/pathutil"
 	"github.com/ashtonian/gitstead/internal/state"
@@ -199,6 +200,10 @@ type Env struct {
 	Hooks hook.Runner
 	// ArchiveDir receives the unique work of anything removed.
 	ArchiveDir string
+	// IgnoredFor is what becomes of a repo's ignored files, by its key
+	// (config.Config.IgnoredFor). Without it an archive keeps those the repo
+	// names itself, whatever their size.
+	IgnoredFor func(repoKey string) config.IgnoredConfig
 	// StateDir is the state file's directory, where agents' runs keep their
 	// leases.
 	StateDir string

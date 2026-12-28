@@ -41,7 +41,8 @@ func bareRemote(t *testing.T, root, name string) string {
 	seed := filepath.Join(root, "seed-"+name)
 	mustGit(t, root, "init", "-q", "--bare", "-b", "main", remote)
 	mustGit(t, root, "init", "-q", "-b", "main", seed)
-	if err := os.WriteFile(filepath.Join(seed, "README"), []byte(name+"\n"), 0o644); err != nil {
+	err := os.WriteFile(filepath.Join(seed, "README"), []byte(name+"\n"), 0o644)
+	if err != nil {
 		t.Fatal(err)
 	}
 	mustGit(t, seed, "add", ".")
@@ -107,6 +108,7 @@ func (w *world) applyIn(scope workspace.Scope, p *reconcile.Plan, include func(r
 		StateDir:    w.st.Dir(),
 		KeepDirs:    []string{w.cfg.BaseDir, w.cfg.WorkspaceDefaults.Root},
 		Hooks:       hook.Runner{LogDir: filepath.Join(w.st.Dir(), "hooks")},
+		IgnoredFor:  w.cfg.IgnoredFor,
 	}
 	results := workspace.Apply(context.Background(), w.cfg, env, p, scope, include)
 	for _, r := range results {
@@ -121,7 +123,8 @@ func (w *world) applyIn(scope workspace.Scope, p *reconcile.Plan, include func(r
 func (w *world) converge() {
 	w.t.Helper()
 	w.apply(w.plan(), reconcile.All)
-	if p := w.plan(); !p.Empty() {
+	p := w.plan()
+	if !p.Empty() {
 		w.t.Fatalf("a second plan should be empty, got %+v", p)
 	}
 }
@@ -140,14 +143,16 @@ func kinds(p *reconcile.Plan) string {
 
 func assertKinds(t *testing.T, p *reconcile.Plan, want ...string) {
 	t.Helper()
-	if got := kinds(p); got != strings.Join(want, ",") {
+	got := kinds(p)
+	if got != strings.Join(want, ",") {
 		t.Fatalf("plan kinds = %s, want %s\nplan: %+v", got, strings.Join(want, ","), p)
 	}
 }
 
 func writeFile(t *testing.T, path, content string) {
 	t.Helper()
-	if err := os.WriteFile(path, []byte(content), 0o644); err != nil {
+	err := os.WriteFile(path, []byte(content), 0o644)
+	if err != nil {
 		t.Fatal(err)
 	}
 }
@@ -167,10 +172,12 @@ func TestApply_WorktreeWorkspaceLifecycle(t *testing.T) {
 		t.Fatalf("workspace state: %+v", ws)
 	}
 	a1 := filepath.Join(dir, "agent-1")
-	if got := mustGit(t, a1, "symbolic-ref", "--short", "HEAD"); got != "agents/app/agent-1" {
+	got := mustGit(t, a1, "symbolic-ref", "--short", "HEAD")
+	if got != "agents/app/agent-1" {
 		t.Errorf("agent-1 is on %s", got)
 	}
-	if c := ws.Replica("agent-1").Copies[0]; c.Repo != "local/remotes/app" || c.Path != a1 || c.Branch != "agents/app/agent-1" || c.CopyID == "" {
+	c := ws.Replica("agent-1").Copies[0]
+	if c.Repo != "local/remotes/app" || c.Path != a1 || c.Branch != "agents/app/agent-1" || c.CopyID == "" {
 		t.Errorf("agent-1's copy: %+v", c)
 	}
 
@@ -190,7 +197,8 @@ func TestApply_WorktreeWorkspaceLifecycle(t *testing.T) {
 	if !strings.Contains(results[0].Info, "archived to") {
 		t.Errorf("removal should report the archive, got %q", results[0].Info)
 	}
-	if _, err := os.Stat(filepath.Join(dir, "agent-2")); !os.IsNotExist(err) {
+	_, err := os.Stat(filepath.Join(dir, "agent-2"))
+	if !os.IsNotExist(err) {
 		t.Fatal("agent-2's copy should be removed")
 	}
 	if w.st.Workspaces["app"].Replica("agent-2") != nil {
@@ -208,7 +216,8 @@ func TestApply_WorktreeWorkspaceLifecycle(t *testing.T) {
 	w.apply(w.plan(), reconcile.All)
 	moved := filepath.Join(root, "agents", "app", "agent-1")
 	mustGit(t, moved, "status", "--short")
-	if _, err := os.Stat(dir); !os.IsNotExist(err) {
+	_, err = os.Stat(dir)
+	if !os.IsNotExist(err) {
 		t.Error("the old workspace directory should be gone")
 	}
 
@@ -216,7 +225,8 @@ func TestApply_WorktreeWorkspaceLifecycle(t *testing.T) {
 	w.cfg.Workspaces = nil
 	assertKinds(t, w.plan(), "remove-workspace!")
 	w.converge()
-	if _, err := os.Stat(filepath.Dir(moved)); !os.IsNotExist(err) {
+	_, err = os.Stat(filepath.Dir(moved))
+	if !os.IsNotExist(err) {
 		t.Error("the workspace directory should be gone")
 	}
 	if w.st.Workspaces["app"] != nil {
@@ -234,12 +244,14 @@ func TestApply_RelatedRepos(t *testing.T) {
 	for _, agent := range []string{"agent-1", "agent-2"} {
 		for _, repo := range []string{"api", "web"} {
 			path := filepath.Join(w.cfg.WorkspaceDefaults.Root, "platform", agent, repo)
-			if got := mustGit(t, path, "symbolic-ref", "--short", "HEAD"); got != "agents/platform/"+agent {
+			got := mustGit(t, path, "symbolic-ref", "--short", "HEAD")
+			if got != "agents/platform/"+agent {
 				t.Errorf("%s is on %s", path, got)
 			}
 		}
 	}
-	if n := len(w.st.Workspaces["platform"].Replica("agent-2").Copies); n != 2 {
+	n := len(w.st.Workspaces["platform"].Replica("agent-2").Copies)
+	if n != 2 {
 		t.Errorf("agent-2 has %d copies", n)
 	}
 }
@@ -257,24 +269,29 @@ func TestApply_CloneIsolation(t *testing.T) {
 
 	copyPath := filepath.Join(w.cfg.WorkspaceDefaults.Root, "app", "agent-1")
 	source := w.st.Repos["local/remotes/app"].LocalPath
-	if got := mustGit(t, copyPath, "remote", "get-url", "origin"); got != remote {
+	got := mustGit(t, copyPath, "remote", "get-url", "origin")
+	if got != remote {
 		t.Errorf("origin = %s", got)
 	}
-	if got := mustGit(t, copyPath, "remote", "get-url", gitops.SourceRemote); got != source {
+	got = mustGit(t, copyPath, "remote", "get-url", gitops.SourceRemote)
+	if got != source {
 		t.Errorf("gitstead remote = %s, want %s", got, source)
 	}
-	if got := mustGit(t, copyPath, "config", "--local", "user.email"); got != "me@work" {
+	got = mustGit(t, copyPath, "config", "--local", "user.email")
+	if got != "me@work" {
 		t.Errorf("user.email = %q", got)
 	}
 
 	w.cfg.Accounts[0].Git.Email = "me@new-work"
 	assertKinds(t, w.plan(), "config", "copy-config")
 	w.converge()
-	if got := mustGit(t, copyPath, "config", "--local", "user.email"); got != "me@new-work" {
+	got = mustGit(t, copyPath, "config", "--local", "user.email")
+	if got != "me@new-work" {
 		t.Errorf("user.email = %q after the account changed", got)
 	}
 	mustGit(t, copyPath, "config", "user.email", "agent@elsewhere")
-	if p := w.plan(); len(p.Drift) != 1 || p.Drift[0].Target != "app/agent-1" || len(p.Actions) != 0 {
+	p := w.plan()
+	if len(p.Drift) != 1 || p.Drift[0].Target != "app/agent-1" || len(p.Actions) != 0 {
 		t.Fatalf("an identity changed by hand in a copy is drift: %+v", p)
 	}
 }
@@ -293,7 +310,8 @@ func TestApply_ReferenceCloneFollowsTheRepo(t *testing.T) {
 	assertKinds(t, w.plan(), "move!")
 	w.converge()
 	mustGit(t, copyPath, "log", "--oneline", "-1", "origin/main")
-	if got := mustGit(t, copyPath, "remote", "get-url", gitops.SourceRemote); got != filepath.Join(w.cfg.BaseDir, "app") {
+	got := mustGit(t, copyPath, "remote", "get-url", gitops.SourceRemote)
+	if got != filepath.Join(w.cfg.BaseDir, "app") {
 		t.Errorf("gitstead remote = %s", got)
 	}
 }
@@ -310,10 +328,12 @@ func TestApply_AdoptsARepoNamedByPath(t *testing.T) {
 
 	assertKinds(t, w.plan(), "adopt", "create-workspace", "create-copy")
 	w.converge()
-	if r := w.st.Repos["local/remotes/app"]; r == nil || r.LocalPath != local || !r.ManuallyAdded {
+	r := w.st.Repos["local/remotes/app"]
+	if r == nil || r.LocalPath != local || !r.ManuallyAdded {
 		t.Fatalf("adopted repo: %+v", r)
 	}
-	if c := w.st.Workspaces["app"].Replicas[0].Copies[0]; c.Repo != "local/remotes/app" {
+	c := w.st.Workspaces["app"].Replicas[0].Copies[0]
+	if c.Repo != "local/remotes/app" {
 		t.Errorf("copy: %+v", c)
 	}
 }
@@ -349,11 +369,13 @@ workgroups:
 	assertKinds(t, w.plan(), "adopt", "workspace", "copy", "copy")
 	w.converge()
 	for _, r := range w.st.Workspaces["app"].Replicas {
-		if c := r.Copies[0]; c.Repo != "local/remotes/app" || c.Branch != "app/"+r.Agent {
+		c := r.Copies[0]
+		if c.Repo != "local/remotes/app" || c.Branch != "app/"+r.Agent {
 			t.Errorf("%s's copy: %+v; want its repo recorded and its branch kept", r.Agent, c)
 		}
 	}
-	if got, _ := os.ReadFile(filepath.Join(wgDir, "agent-1", "wip.txt")); string(got) != "in progress\n" {
+	got, _ := os.ReadFile(filepath.Join(wgDir, "agent-1", "wip.txt"))
+	if string(got) != "in progress\n" {
 		t.Error("the agent's work was touched")
 	}
 }
@@ -372,7 +394,8 @@ func TestApply_RunsOnlyDisruptionsThatWereShown(t *testing.T) {
 	for _, r := range w.apply(shown, reconcile.All) {
 		t.Errorf("unexpected action %s %s", r.Action.Kind, r.Action.Target)
 	}
-	if _, err := os.Stat(filepath.Join(w.cfg.WorkspaceDefaults.Root, "app", "agent-2")); err != nil {
+	_, err := os.Stat(filepath.Join(w.cfg.WorkspaceDefaults.Root, "app", "agent-2"))
+	if err != nil {
 		t.Fatal("a removal that wasn't shown must not run")
 	}
 }
@@ -389,7 +412,8 @@ func TestApply_SharedFolder(t *testing.T) {
 	if ws.Isolation != "shared" || len(ws.Replicas) != 2 || ws.Replicas[1].Path != notes {
 		t.Fatalf("workspace: %+v", ws)
 	}
-	if info, err := os.Stat(notes); err != nil || !info.IsDir() {
+	info, err := os.Stat(notes)
+	if err != nil || !info.IsDir() {
 		t.Errorf("the shared folder should be made: %v", err)
 	}
 	w.cfg.Workspaces[0].Agents = 3
@@ -419,14 +443,16 @@ func TestApply_FlagsWorkspaceKeepsCopiesNotYetMade(t *testing.T) {
 	if len(results) != 2 || results[0].Err != nil || !errors.Is(results[1].Err, gitops.ErrRepoInUse) {
 		t.Fatalf("results = %+v, want the workspace made and its copy not", results)
 	}
-	if err := w.st.CheckRemovable("local/remotes/app"); err != nil {
+	err = w.st.CheckRemovable("local/remotes/app")
+	if err != nil {
 		t.Errorf("a copy not made yet holds nothing of the repo's, so mustn't keep it: %v", err)
 	}
 
 	w.tolerate = false
 	again := workspace.Compute(ctx, w.cfg, w.st, workspace.Scope{})
 	assertKinds(t, again, "create-copy")
-	if note := again.Actions[0].Note; note != "not made yet" {
+	note := again.Actions[0].Note
+	if note != "not made yet" {
 		t.Errorf("note = %q", note)
 	}
 	w.applyIn(workspace.Scope{}, again, reconcile.All)
@@ -434,7 +460,8 @@ func TestApply_FlagsWorkspaceKeepsCopiesNotYetMade(t *testing.T) {
 	if !gitops.HasGitDir(copyPath) || w.st.Workspaces["app"].Replicas[0].Copies[0].CopyID == "" {
 		t.Errorf("the copy at %s wasn't made and recorded: %+v", copyPath, w.st.Workspaces["app"])
 	}
-	if p := workspace.Compute(ctx, w.cfg, w.st, workspace.Scope{}); !p.Empty() {
+	p = workspace.Compute(ctx, w.cfg, w.st, workspace.Scope{})
+	if !p.Empty() {
 		t.Errorf("a further plan should be empty: %+v", p)
 	}
 }
@@ -447,7 +474,8 @@ func TestPlan_BlocksAnOccupiedPath(t *testing.T) {
 	w.cfg.Repos = []config.ManualRepo{{URL: bareRemote(t, root, "app")}}
 	w.converge()
 	occupied := filepath.Join(w.cfg.WorkspaceDefaults.Root, "app", "agent-1")
-	if err := os.MkdirAll(occupied, 0o755); err != nil {
+	err := os.MkdirAll(occupied, 0o755)
+	if err != nil {
 		t.Fatal(err)
 	}
 	writeFile(t, filepath.Join(occupied, "file"), "x")
@@ -510,7 +538,8 @@ func TestApply_KeepsARunningAgentsCopy(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got := workspace.AgentState(w.st.Dir(), "app", w.st.Workspaces["app"].Replica("agent-2")); got != workspace.AgentRunning {
+	got := workspace.AgentState(w.st.Dir(), "app", w.st.Workspaces["app"].Replica("agent-2"))
+	if got != workspace.AgentRunning {
 		t.Errorf("agent-2 is %s, want running", got)
 	}
 	w.cfg.Workspaces[0].Agents = 1
@@ -519,14 +548,16 @@ func TestApply_KeepsARunningAgentsCopy(t *testing.T) {
 	if len(results) != 1 || results[0].Err == nil || !strings.Contains(results[0].Err.Error(), "is running") {
 		t.Fatalf("results = %+v", results)
 	}
-	if _, err := os.Stat(filepath.Join(w.cfg.WorkspaceDefaults.Root, "app", "agent-2", ".git")); err != nil {
+	_, err = os.Stat(filepath.Join(w.cfg.WorkspaceDefaults.Root, "app", "agent-2", ".git"))
+	if err != nil {
 		t.Fatal("a running agent's copy was removed")
 	}
 
 	lease.Release()
 	w.tolerate = false
 	w.converge()
-	if _, err := os.Stat(agents.LeasePath(w.st.Dir(), "app", "agent-2")); !os.IsNotExist(err) {
+	_, err = os.Stat(agents.LeasePath(w.st.Dir(), "app", "agent-2"))
+	if !os.IsNotExist(err) {
 		t.Error("the removed agent's lease file should be gone")
 	}
 }
@@ -550,17 +581,20 @@ func TestRetire(t *testing.T) {
 	if len(r.Kept) != 0 || len(r.Removed) != 1 || len(r.Tombstones) != 1 || len(r.Archives) != 1 {
 		t.Fatalf("retired = %+v", r)
 	}
-	if _, err := os.Stat(a1); !os.IsNotExist(err) {
+	_, err := os.Stat(a1)
+	if !os.IsNotExist(err) {
 		t.Error("the copy wasn't removed")
 	}
 	a := r.Archives[0]
 	if a.Workspace != "app" || a.Agent != "agent-1" || a.Repo != "local/remotes/app" || a.Branch != "agents/app/agent-1" || a.ID == "" || !strings.Contains(a.Work, "untracked") {
 		t.Errorf("catalog entry = %+v", a)
 	}
-	if tomb := r.Tombstones[0]; tomb.Archive != a.ID || tomb.CopyID == "" {
+	tomb := r.Tombstones[0]
+	if tomb.Archive != a.ID || tomb.CopyID == "" {
 		t.Errorf("tombstone = %+v", tomb)
 	}
-	if _, err := os.Stat(a.Path); err != nil {
+	_, err = os.Stat(a.Path)
+	if err != nil {
 		t.Errorf("the archive isn't on disk: %v", err)
 	}
 
@@ -591,7 +625,8 @@ func TestPlan_LeavesAnUnfinishedRetirement(t *testing.T) {
 		t.Fatal(err)
 	}
 	opts := workspace.RetireOptions{StateDir: w.st.Dir(), ArchiveDir: w.cfg.Backup.ArchiveDir}
-	if r := workspace.Retire(context.Background(), workspace.FromState(w.cfg, w.st, ws), ws, "agent-1", nil, opts); len(r.Removed) != 1 {
+	r := workspace.Retire(context.Background(), workspace.FromState(w.cfg, w.st, ws), ws, "agent-1", nil, opts)
+	if len(r.Removed) != 1 {
 		t.Fatalf("retired = %+v", r)
 	}
 
@@ -610,7 +645,8 @@ func TestApply_CopiesTakeTheRepoShape(t *testing.T) {
 	mustGit(t, root, "init", "-q", "--bare", "-b", "main", remote)
 	mustGit(t, root, "init", "-q", "-b", "main", seed)
 	for _, f := range []string{"top.txt", "a/a.txt", "b/b.txt"} {
-		if err := os.MkdirAll(filepath.Dir(filepath.Join(seed, f)), 0o755); err != nil {
+		err := os.MkdirAll(filepath.Dir(filepath.Join(seed, f)), 0o755)
+		if err != nil {
 			t.Fatal(err)
 		}
 		writeFile(t, filepath.Join(seed, f), f+"\n")
@@ -640,11 +676,13 @@ func TestApply_CopiesTakeTheRepoShape(t *testing.T) {
 
 			w.cfg.Clone.LFS = "skip"
 			w.converge()
-			if got := mustGit(t, source, "config", "--local", gitops.LFSFetchExclude); got != "*" {
+			got := mustGit(t, source, "config", "--local", gitops.LFSFetchExclude)
+			if got != "*" {
 				t.Errorf("the repo's clone: %s = %q, want *", gitops.LFSFetchExclude, got)
 			}
 			if isolation == config.IsolationClone {
-				if got := mustGit(t, copyPath, "config", "--local", gitops.LFSFetchExclude); got != "*" {
+				got := mustGit(t, copyPath, "config", "--local", gitops.LFSFetchExclude)
+				if got != "*" {
 					t.Errorf("the copy: %s = %q, want *", gitops.LFSFetchExclude, got)
 				}
 			}
@@ -671,10 +709,12 @@ func TestApply_PostCreateHooks(t *testing.T) {
 
 	for _, agent := range []string{"agent-1", "agent-2"} {
 		copyPath := filepath.Join(w.cfg.WorkspaceDefaults.Root, "app", agent)
-		if got, _ := os.ReadFile(filepath.Join(copyPath, "order")); string(got) != "repo\nworkspace\n" {
+		got, _ := os.ReadFile(filepath.Join(copyPath, "order"))
+		if string(got) != "repo\nworkspace\n" {
 			t.Errorf("%s: hooks ran as %q", agent, got)
 		}
-		if got, _ := os.ReadFile(filepath.Join(copyPath, ".env")); string(got) != "SECRET=1\n" {
+		got, _ = os.ReadFile(filepath.Join(copyPath, ".env"))
+		if string(got) != "SECRET=1\n" {
 			t.Errorf("%s: .env = %q", agent, got)
 		}
 	}

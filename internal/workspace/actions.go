@@ -141,11 +141,10 @@ func createCopy(spec *Spec, r Replica, c Copy, replaces string) reconcile.RunFun
 		err = CreateCopy(cctx, spec.Isolation, spec.BaseRef, c)
 		err = ctxutil.TimedOut(cctx, err, "making the copy", env.CloneTimeout, "sync.clone_timeout")
 		cancel()
-		// A copy missing only some submodules is made: it is recorded, and
-		// the failure reported.
+		// A copy missing only some submodules or ignored files is made: it is
+		// recorded, and the failure reported.
 		var partly error
-		submodules := (*gitops.SubmoduleError)(nil)
-		if errors.As(err, &submodules) {
+		if madeInPart(err) {
 			partly, err = err, nil
 		}
 		if err != nil {
@@ -176,6 +175,15 @@ func createCopy(spec *Spec, r Replica, c Copy, replaces string) reconcile.RunFun
 		return out, partly
 	}
 	return run
+}
+
+// madeInPart reports whether err, from CreateCopy, leaves a copy made but for
+// some of its submodules or of the ignored files it is given.
+func madeInPart(err error) bool {
+	var submodules *gitops.SubmoduleError
+	var carry *gitops.CarryError
+	made := errors.As(err, &submodules) || errors.As(err, &carry)
+	return made
 }
 
 // recordCopy records copy c, found already made.
@@ -395,7 +403,7 @@ func removeCopy(name, agent, path string) reconcile.RunFunc {
 		if err != nil {
 			return reconcile.Outcome{}, err
 		}
-		spec := FromState(nil, env.State, ws)
+		spec := recordedSpec(env, ws)
 		opts := retireOptions(env)
 		paths := []string{path}
 		r := Retire(ctx, spec, ws, agent, paths, opts)
@@ -417,7 +425,7 @@ func removeWorkspace(name, cacheDir string) reconcile.RunFunc {
 		if err != nil {
 			return reconcile.Outcome{}, err
 		}
-		spec := FromState(nil, env.State, ws)
+		spec := recordedSpec(env, ws)
 		opts := retireOptions(env)
 		retired := map[string]Retired{}
 		var errs []error
@@ -454,6 +462,22 @@ func removeWorkspace(name, cacheDir string) reconcile.RunFunc {
 	return run
 }
 
+// recordedSpec is ws as a plan's action retires it: as recorded, with what
+// becomes of each repo's ignored files.
+func recordedSpec(env *reconcile.Env, ws *state.WorkspaceState) *Spec {
+	spec := FromState(nil, env.State, ws)
+	if env.IgnoredFor == nil {
+		return spec
+	}
+	for _, r := range spec.Replicas {
+		for i := range r.Copies {
+			c := &r.Copies[i]
+			c.Ignored = env.IgnoredFor(c.Repo)
+		}
+	}
+	return spec
+}
+
 // retireOptions is how a plan's action retires copies. The guard is made
 // from state as it is when the action runs: the actions before it may have
 // made copies.
@@ -469,8 +493,11 @@ func retiredOutcome(env *reconcile.Env, name string, retired map[string]Retired)
 	var infos []string
 	for _, r := range retired {
 		for _, a := range r.Archives {
-			info := archivedInfo(a.Path)
+			info := archivedInfo(a)
 			infos = append(infos, info)
+		}
+		for path, ignored := range r.Ignored {
+			infos = append(infos, "deleted "+ignored.String()+" in "+path+ignored.Fate())
 		}
 	}
 	slices.Sort(infos)
@@ -516,10 +543,11 @@ func ArchiveName(l Located) string {
 	return name
 }
 
-func archivedInfo(path string) string {
-	if path == "" {
-		return ""
+func archivedInfo(a state.ArchiveEntry) string {
+	saved := a.Work
+	if saved == "" {
+		saved = "unique work"
 	}
-	info := "unique work archived to " + path
+	info := saved + " archived to " + a.Path
 	return info
 }

@@ -188,7 +188,7 @@ func TestPickTakesAReplicaWhoseWorkLanded(t *testing.T) {
 			if picked.Agent != "agent-1" || picked.New {
 				t.Fatalf("Pick = %s (new %v); want agent-1 as it is", picked.Agent, picked.New)
 			}
-			archives, err := spec.StartAfresh(ctx, ws, "agent-1", t.TempDir())
+			archives, err := spec.StartAfresh(ctx, ws, "agent-1", t.TempDir(), true)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -213,7 +213,7 @@ func TestPickTakesAReplicaWhoseWorkLanded(t *testing.T) {
 			// Without the tag, only the archive has them.
 			mustGit(t, a1, "tag", "-d", "kept")
 			mustGit(t, a1, "reset", "-q", "--hard", work)
-			archives, err = spec.StartAfresh(ctx, ws, "agent-1", t.TempDir())
+			archives, err = spec.StartAfresh(ctx, ws, "agent-1", t.TempDir(), true)
 			if err != nil {
 				t.Fatal(err)
 			}

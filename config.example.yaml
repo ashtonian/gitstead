@@ -585,6 +585,27 @@ hooks:
   timeout: "15m"           # each command; 0 = none
 
 # =============================================================================
+# Ignored files
+# =============================================================================
+# What becomes of the files git ignores -- an .env, a local config -- when a
+# workspace copy is made, handed on or deleted, or a repo's clone is deleted.
+# The ones a repo needs are best named in a .worktreeinclude at its top, in
+# gitignore's syntax; the patterns here use the same. Also per repo
+# (overrides[].ignored_files), each key replacing this one's.
+
+ignored_files:
+  # Given to each copy from the repo's clone, besides what .worktreeinclude
+  # names, when it is made or started afresh. A file the copy has is left.
+  carry: []                # e.g. [".envrc.local", "certs/*.pem"]
+  # Saved to the archive when the folder holding them is deleted. Unset, it is
+  # what is carried; [] saves none. Files the repo's clone has alike are not.
+  # keep: [".env*", "*.sqlite"]
+  keep_max_mb: 100         # per archive, smallest files first; 0 = no limit
+  # Delete the ignored files of a replica handed to a new run or subagent,
+  # those kept archived first, and run its post_create hooks again.
+  clean: false
+
+# =============================================================================
 # Notifications
 # =============================================================================
 
@@ -695,7 +716,7 @@ workspace_defaults:
   # Run in each new copy after its repo's post_create hooks, unless a
   # workspace sets its own (hooks: {post_create: [...]}; [] for none).
   hooks:
-    post_create: []                 # e.g. ['cp "$GITSTEAD_SOURCE/.env" .env', "direnv allow"]
+    post_create: []                 # e.g. ["direnv allow"]
 
 workspaces: []
   # One repo, four agents: ~/workspaces/app/agent-1 .. agent-4.

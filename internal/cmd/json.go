@@ -214,6 +214,8 @@ type retiredJSON struct {
 type copyRefJSON struct {
 	Copy string `json:"copy"`
 	Path string `json:"path"`
+	// Ignored are the ignored files that go with it, when it has some.
+	Ignored *gitops.IgnoredFiles `json:"ignored,omitempty"`
 }
 
 func (d *retiredJSON) add(spec *workspace.Spec, r workspace.Retired) {
@@ -221,7 +223,12 @@ func (d *retiredJSON) add(spec *workspace.Spec, r workspace.Retired) {
 		d.Removed = []copyRefJSON{}
 	}
 	for _, l := range r.Removed {
-		d.Removed = append(d.Removed, copyRefJSON{l.Label(spec), l.Path})
+		ref := copyRefJSON{Copy: l.Label(spec), Path: l.Path}
+		found, held := r.Ignored[l.Path]
+		if held {
+			ref.Ignored = &found
+		}
+		d.Removed = append(d.Removed, ref)
 	}
 	for _, k := range r.Kept {
 		d.Kept = append(d.Kept, targetError{k.Label(spec), k.Err.Error()})
@@ -257,7 +264,8 @@ func opsJSON(results []workspace.OpResult) []opJSON {
 // err either way, which sets the exit code.
 func (c *Context) finish(doc any, err error) error {
 	if c.JSON {
-		if eerr := c.Emit(doc); eerr != nil {
+		eerr := c.Emit(doc)
+		if eerr != nil {
 			return eerr
 		}
 	}
@@ -283,7 +291,8 @@ func (c *Context) captured(run func(*Context) error) (json.RawMessage, error) {
 // errNeedsYes is what a command that asks before it changes anything
 // returns under --json without --yes: there is no one to ask.
 func errNeedsYes(what string) error {
-	return fmt.Errorf("%s asks first; with --json, pass --yes", what)
+	err := fmt.Errorf("%s asks first; with --json, pass --yes", what)
+	return err
 }
 
 // targetError is a failure outside any plan, by what it was about.

@@ -37,6 +37,8 @@ type Config struct {
 	Notify     NotifyConfig     `koanf:"notify"        yaml:"notify"`
 	Hooks      HooksConfig      `koanf:"hooks"         yaml:"hooks"`
 	Mirror     MirrorConfig     `koanf:"mirror"        yaml:"mirror"`
+	// IgnoredFiles is what becomes of the files git ignores in a copy.
+	IgnoredFiles IgnoredConfig `koanf:"ignored_files" yaml:"ignored_files"`
 	// Editor is the command `gitstead open` opens a path with; empty for
 	// $VISUAL, then $EDITOR.
 	Editor string    `koanf:"editor" yaml:"editor,omitempty"`
@@ -258,6 +260,7 @@ type Override struct {
 	Clone         *CloneOverride      `koanf:"clone"         yaml:"clone,omitempty"`
 	Hooks         *HooksOverride      `koanf:"hooks"         yaml:"hooks,omitempty"`
 	Mirror        *MirrorOverride     `koanf:"mirror" yaml:"mirror,omitempty"`
+	IgnoredFiles  *IgnoredOverride    `koanf:"ignored_files" yaml:"ignored_files,omitempty"`
 }
 
 // SyncOverride overrides SyncConfig fields per repo. A nil pointer means "not set".

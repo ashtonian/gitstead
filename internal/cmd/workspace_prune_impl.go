@@ -119,17 +119,18 @@ func (c *WSPruneCmd) Run(ctx *Context) error {
 			continue
 		}
 		if c.DryRun {
-			for _, l := range reap {
-				fmt.Printf("  would remove %s\n", l.Label(spec))
-				would = append(would, copyRefJSON{l.Label(spec), l.Path})
-			}
+			refs := wouldRemove(ctx.GoCtx(), spec, reap, false)
+			would = append(would, refs...)
 			reaped += len(reap)
 			continue
 		}
 		question := fmt.Sprintf("Remove %d copies of %q (no unfinished work; merged commits are archived)?", len(reap), name)
-		if !c.Yes && !confirm(question) {
-			fmt.Println("Skipped.")
-			continue
+		if !c.Yes {
+			printIgnored(ctx.GoCtx(), spec, reap, false, false)
+			if !confirm(question) {
+				fmt.Println("Skipped.")
+				continue
+			}
 		}
 
 		byAgent := map[string][]string{}
@@ -159,8 +160,8 @@ func (c *WSPruneCmd) Run(ctx *Context) error {
 		if would == nil {
 			would = []copyRefJSON{}
 		}
-		wouldRemove := map[string][]copyRefJSON{"would_remove": would}
-		err = ctx.finish(wouldRemove, nil)
+		listed := map[string][]copyRefJSON{"would_remove": would}
+		err = ctx.finish(listed, nil)
 		return err
 	}
 	fmt.Printf("Removed %d copies.\n", reaped)

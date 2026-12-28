@@ -4,6 +4,7 @@
 
 - [Clone options](#clone-options)
 - [Hooks](#hooks)
+- [Ignored files](#ignored-files)
 - [Manual repos, excludes, overrides, tags](#manual-repos-excludes-overrides-tags)
 - [Several machines](#several-machines)
   - [Per-machine sections](#per-machine-sections)
@@ -101,7 +102,8 @@ Workspace clones can't be made from a partial clone, so `plan` blocks them.
 
 Hooks are commands gitstead runs in a checkout it has just made: `post_clone`
 in a repo's new clone, `post_create` in a new workspace copy -- install
-dependencies, `direnv allow`, copy a `.env` the repo doesn't track.
+dependencies, `direnv allow`. A copy has the repo's [ignored
+files](#ignored-files), its `.env` say, before they run.
 
 ```yaml
 hooks:
@@ -113,7 +115,7 @@ overrides:
       post_create: ["npm ci"]          # in every copy of web, in any workspace
 workspace_defaults:
   hooks:
-    post_create: ['cp "$GITSTEAD_SOURCE/.env" .env', "direnv allow"]
+    post_create: ["direnv allow"]
 ```
 
 | Key | Default | Meaning |
@@ -147,6 +149,53 @@ run the hooks again with `gitstead hooks post-clone <repos>` or `gitstead hooks
 post-create <workspace> [agents]`. Moving a copy or a repo runs nothing.
 Hooks come only from your config, never from a repository, so cloning
 someone else's repo never runs their code.
+
+## Ignored files
+
+A checkout is more than what git tracks: an `.env`, a local config, a
+certificate. Name the ones a repo needs in a `.worktreeinclude` file at its
+top, in gitignore's syntax, and commit it; Claude Code reads the same file for
+the worktrees it makes itself:
+
+```gitignore
+.env
+.env.local
+config/*.local.yaml
+```
+
+Each workspace copy is then given those files from the repo's clone, when it is
+made and whenever a claim starts it afresh. A copy keeps a file it already has,
+and is given only what git ignores in it, so nothing shows up as a change.
+Links are copied as links, and file contents share their disk blocks where the
+filesystem can. The repo's submodules are treated alike, each by its own
+`.worktreeinclude`. A copy that can't be given a file is kept and the failure
+reported; a claim it happens to fails.
+
+The same files are what gitstead keeps when it deletes a copy, or a repo's
+clone: ignored files aren't work to it
+([Deleting without losing work](ARCHIVES.md#deleting-without-losing-work)), but
+an `.env` an agent edited is worth more than a build folder. Those the copy has
+exactly as the repo's clone does are not saved again.
+
+```yaml
+ignored_files:
+  carry: [".envrc.local"]           # besides what .worktreeinclude names
+overrides:
+  - repos: ["github.com/acme/web"]
+    ignored_files:
+      keep: [".env*", "*.sqlite"]   # archived when a copy goes, in place of what is carried
+      clean: true                   # a replica handed on starts without the last agent's
+```
+
+| Key | Default | Meaning |
+| --- | --- | --- |
+| `ignored_files.carry` | `[]` | Patterns of files copies are given besides those `.worktreeinclude` names; they come after it, so `!.env` here leaves out one it names. |
+| `ignored_files.keep` | what is carried | Patterns of files saved to the archive when the folder holding them is deleted. `[]` saves none. |
+| `ignored_files.keep_max_mb` | `100` | The most one archive keeps, the smallest files first; the rest are deleted and named. `0` is no limit. |
+| `ignored_files.clean` | `false` | Delete the ignored files of a replica handed to a new run or subagent, those `keep` names archived first, then run its `post_create` hooks again. A repository nested in an ignored folder stays. |
+
+`ignored_files` is set at the top or per repo (`overrides[].ignored_files`);
+each key an override sets replaces the one before.
 
 ## Manual repos, excludes, overrides, tags
 
@@ -206,8 +255,8 @@ overrides:
 ```
 
 Everything has a per-repo escape hatch: `base_dir`/`path_template` (destination),
-`ssh_key`/`clone_protocol` (auth/transport), and `sync`/`backup`/`remote_sync`
-behavior. Every setting an override sets is checked as the setting itself is,
+`ssh_key`/`clone_protocol` (auth/transport), and
+`sync`/`backup`/`remote_sync`/`ignored_files` behavior. Every setting an override sets is checked as the setting itself is,
 and when several overrides match a repo the later one wins, for every setting.
 
 Repo patterns -- in `overrides`, `sets`, workspaces' `repos` and `--repos` --

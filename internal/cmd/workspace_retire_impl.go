@@ -28,7 +28,8 @@ type WSRetireCmd struct {
 	All     bool          `help:"Retire every agent of the workspace."`
 	Stop    bool          `help:"Stop running agents first, instead of keeping their copies."`
 	Timeout time.Duration `help:"With --stop, how long to wait for each run to end, and then for what it started to leave the replica." default:"30s"`
-	Force   bool          `help:"Discard the copies' unique work instead of archiving it."`
+	Force   bool          `help:"Discard the copies' unique work instead of archiving it, and every ignored file with it."`
+	DryRun  bool          `name:"dry-run" help:"Show what would be removed, the ignored files in each copy included, without removing it."`
 	Yes     bool          `help:"Skip confirmation."`
 }
 
@@ -68,6 +69,16 @@ func (c *WSRetireCmd) Run(ctx *Context) error {
 		}
 		names = c.Agents
 	}
+	spec := workspace.FromState(cfg, st, ws)
+	var copies []workspace.Located
+	for _, a := range names {
+		copies = append(copies, workspace.OfAgent(spec.Copies(), a)...)
+	}
+	if c.DryRun {
+		would := wouldRemove(ctx.GoCtx(), spec, copies, c.Force)
+		err = ctx.finish(map[string][]copyRefJSON{"would_remove": would}, nil)
+		return err
+	}
 	if !c.Yes && ctx.JSON {
 		err = errNeedsYes("ws retire")
 		return err
@@ -78,6 +89,7 @@ func (c *WSRetireCmd) Run(ctx *Context) error {
 		if c.Force {
 			what = "remove their copies, discarding their unique work"
 		}
+		printIgnored(ctx.GoCtx(), spec, copies, c.Force, false)
 		question := fmt.Sprintf("Retire %s of %q: %s?", list, c.Name, what)
 		if !confirm(question) {
 			fmt.Println("Cancelled.")
@@ -97,7 +109,6 @@ func (c *WSRetireCmd) Run(ctx *Context) error {
 		}
 	}
 
-	spec := workspace.FromState(cfg, st, ws)
 	if spec.Shared() && !c.Stop {
 		for _, a := range names {
 			err = workspace.CheckIdle(st.Dir(), c.Name, a)

@@ -11,6 +11,7 @@ import (
 	"github.com/ashtonian/gitstead/internal/activity"
 	agents "github.com/ashtonian/gitstead/internal/agent"
 	"github.com/ashtonian/gitstead/internal/gitops"
+	"github.com/ashtonian/gitstead/internal/reconcile"
 	"github.com/ashtonian/gitstead/internal/scheduler"
 	"github.com/ashtonian/gitstead/internal/state"
 )
@@ -396,12 +397,16 @@ func Vacant(ctx context.Context, spec *Spec, agent string) (bool, error) {
 
 // StartAfresh puts each copy of agent's replica, which is vacant, back on
 // the agent's own branch at its base with no upstream, as a new copy
-// starts: what a replica handed to a new run or subagent gets. Commits that
-// leaves on no branch, landed ones, are archived in archiveDir first; it
-// returns their archives' catalog entries, for the caller to record even
-// when it fails. Fetching, and forgetting the pull request the last agent
-// published, are the caller's. ws is the workspace as recorded.
-func (s *Spec) StartAfresh(ctx context.Context, ws *state.WorkspaceState, agent, archiveDir string) ([]state.ArchiveEntry, error) {
+// starts: what a replica handed to a new run or subagent gets. With used, the
+// replica had an agent before, and a copy whose Ignored.Clean is set is
+// cleaned of the ignored files that one left. Each is then given the ignored
+// files it lacks (gitops.CarryIgnored). Commits that leaves on no branch,
+// landed ones, and the ignored files to keep of those cleaned, are archived in
+// archiveDir first; it returns their archives' catalog entries, for the caller
+// to record even when it fails. Fetching, forgetting the pull request the last
+// agent published, and running post_create hooks in what was cleaned are the
+// caller's. ws is the workspace as recorded.
+func (s *Spec) StartAfresh(ctx context.Context, ws *state.WorkspaceState, agent, archiveDir string, used bool) ([]state.ArchiveEntry, error) {
 	r := s.Replica(agent)
 	if r == nil {
 		err := fmt.Errorf("%s has no replica %s", s.Name, agent)
@@ -416,11 +421,18 @@ func (s *Spec) StartAfresh(ctx context.Context, ws *state.WorkspaceState, agent,
 			errs = append(errs, fmt.Errorf("%s: its repo names no default branch to start from", l.Label(s)))
 			continue
 		}
-		opts := gitops.FreshStart{Branch: c.Branch, Ref: base, ArchiveDir: archiveDir, ArchiveName: ArchiveName(l), Base: KeeperOf(ctx, c), Repo: c.Repo}
+		rules := reconcile.IgnoredRules(c.Ignored)
+		opts := gitops.FreshStart{
+			Branch: c.Branch, Ref: base, ArchiveDir: archiveDir, ArchiveName: ArchiveName(l), Base: KeeperOf(ctx, c), Repo: c.Repo,
+			Clean: used && c.Ignored.Clean, Ignored: rules,
+		}
 		archived, err := gitops.StartAfresh(ctx, c.Path, opts)
 		if archived != "" {
 			entry := archiveEntry(l, archived, recordedCopyID(ws, l), time.Now())
 			entries = append(entries, entry)
+		}
+		if err == nil && c.Source != "" {
+			_, err = gitops.CarryIgnored(ctx, c.Source, c.Path, rules)
 		}
 		if err != nil {
 			errs = append(errs, fmt.Errorf("%s: %w", l.Label(s), err))

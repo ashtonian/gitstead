@@ -55,6 +55,9 @@ type ArchiveMeta struct {
 	// LFS holds the clone's Git LFS objects, which a bundle carries only
 	// pointers to; copy them into the restored repo's .git/lfs/objects.
 	LFS string `json:"lfs,omitempty"`
+	// Ignored holds the ignored files the archive keeps (see IgnoredRules),
+	// at their paths below the clone.
+	Ignored string `json:"ignored,omitempty"`
 	// Clone is where the whole clone was moved, for an archive that kept
 	// all of it rather than a bundle of its unique work.
 	Clone string `json:"clone,omitempty"`
@@ -102,6 +105,9 @@ type archiveOptions struct {
 	keepHistory bool
 	// repo is recorded as ArchiveMeta.Repo.
 	repo string
+	// ignored names, by path below the repository, the ignored files to keep;
+	// a submodule's are kept in the submodule's own archive.
+	ignored []string
 }
 
 // archive saves the unique work of the repository at repoPath into one
@@ -111,14 +117,15 @@ type archiveOptions struct {
 // and untracked files that `git stash apply --index` restores. A JSON file
 // beside it records the remotes and how to restore it. Each submodule with
 // work of its own gets its own archive, and a clone's Git LFS objects are kept
-// beside the bundle. When only submodules had work, the JSON file's path is
-// returned.
+// beside the bundle, as are the ignored files opts names. When there is no
+// bundle to write -- only submodules had work, or only ignored files are kept
+// -- the JSON file's path is returned.
 func archive(ctx context.Context, repoPath, dir, name string, opts archiveOptions) (string, error) {
 	work, lost, err := workToArchive(ctx, repoPath, opts)
 	if err != nil {
 		return "", err
 	}
-	if !lost && !opts.keepHistory {
+	if !lost && !opts.keepHistory && len(opts.ignored) == 0 {
 		return "", nil
 	}
 
@@ -128,6 +135,15 @@ func archive(ctx context.Context, repoPath, dir, name string, opts archiveOption
 		return "", err
 	}
 	id := newArchiveID(name)
+	described := false
+	defer func() {
+		if !described {
+			// Nothing names what was put beside the bundle, so nothing would
+			// ever delete it.
+			os.RemoveAll(filepath.Join(dir, id+".lfs"))
+			os.RemoveAll(filepath.Join(dir, id+".ignored"))
+		}
+	}()
 	bundle := filepath.Join(dir, id+".bundle")
 	metaPath := filepath.Join(dir, id+".json")
 	meta := ArchiveMeta{Source: repoPath, Remotes: remoteURLs(ctx, repoPath), Work: work.String(), Created: time.Now().UTC(), Repo: opts.repo}
@@ -143,8 +159,15 @@ func archive(ctx context.Context, repoPath, dir, name string, opts archiveOption
 			return "", err
 		}
 	}
-	if !lost {
+	if !lost && opts.keepHistory {
 		meta.Work = "its whole history, which other archives lean on"
+	}
+	if len(opts.ignored) > 0 {
+		kept := countIgnored(len(opts.ignored))
+		if lost || opts.keepHistory {
+			kept = meta.Work + ", " + kept
+		}
+		meta.Work = kept
 	}
 
 	// Each immediate submodule with work, its own or a nested one's, gets an
@@ -154,15 +177,18 @@ func archive(ctx context.Context, repoPath, dir, name string, opts archiveOption
 		return "", err
 	}
 	withWork := slices.Collect(maps.Keys(work.Submodules))
+	ownIgnored := opts.ignored
 	for _, sub := range immediate {
+		var subIgnored []string
+		subIgnored, ownIgnored = splitBelow(ownIgnored, sub)
 		holdsWork := slices.ContainsFunc(withWork, func(p string) bool {
 			within := p == sub || strings.HasPrefix(p, sub+"/")
 			return within
 		})
-		if !holdsWork {
+		if !holdsWork && len(subIgnored) == 0 {
 			continue
 		}
-		subOpts := archiveOptions{scope: scopeClone}
+		subOpts := archiveOptions{scope: scopeClone, ignored: subIgnored}
 		if opts.base != "" {
 			subOpts.base = filepath.Join(opts.base, sub)
 		}
@@ -198,11 +224,22 @@ func archive(ctx context.Context, repoPath, dir, name string, opts archiveOption
 			}
 		}
 	}
+	if len(ownIgnored) > 0 {
+		meta.Ignored = filepath.Join(dir, id+".ignored")
+		err = keepIgnored(ctx, repoPath, meta.Ignored, ownIgnored)
+		if err != nil {
+			err = fmt.Errorf("keeping ignored files: %w", err)
+			return "", err
+		}
+	}
 	if !ownLost {
+		// Restored into a clone of base, or of its remote once base is gone.
+		meta.Base = opts.base
 		err = writeMeta(metaPath, meta)
 		if err != nil {
 			return "", err
 		}
+		described = true
 		return metaPath, nil
 	}
 
@@ -298,6 +335,7 @@ func archive(ctx context.Context, repoPath, dir, name string, opts archiveOption
 		os.Remove(bundle)
 		return "", err
 	}
+	described = true
 	return bundle, nil
 }
 
@@ -481,7 +519,8 @@ func ReadArchive(path string) (ArchiveMeta, string, error) {
 }
 
 // DeleteArchive deletes the archive at path: its bundle or archived clone,
-// its description, its LFS objects and its submodules' archives. What is
+// its description, its LFS objects, the ignored files it keeps and its
+// submodules' archives. What is
 // already gone is skipped. Only files of the archive's own name, beside it,
 // are deleted, whatever its description says, and a directory only when its
 // description names it as the archived clone: a path recorded wrongly can't
@@ -509,7 +548,7 @@ func DeleteArchive(path string) error {
 			return err
 		}
 	}
-	dirs := []string{base + ".lfs"}
+	dirs := []string{base + ".lfs", base + ".ignored"}
 	if path == base {
 		dirs = append(dirs, base) // an archived clone
 	}
@@ -529,11 +568,11 @@ func DeleteArchive(path string) error {
 }
 
 // ArchiveSize is the bytes the archive at path takes on disk: its bundle or
-// archived clone, its description, its LFS objects and its submodules'
-// archives. What is gone counts nothing.
+// archived clone, its description, its LFS objects, the ignored files it keeps
+// and its submodules' archives. What is gone counts nothing.
 func ArchiveSize(path string) int64 {
 	base := archiveBase(path)
-	total := treeSize(base+".bundle") + treeSize(base+".json") + treeSize(base+".lfs")
+	total := treeSize(base+".bundle") + treeSize(base+".json") + treeSize(base+".lfs") + treeSize(base+".ignored")
 	meta, _, err := ReadArchive(path)
 	if err != nil {
 		return total
@@ -662,6 +701,9 @@ type RemoveOptions struct {
 	// gitstead keeps (see pathutil.NewGuard), before anything is archived.
 	// Its zero value refuses only what is never gitstead's to delete.
 	Guard pathutil.Guard
+	// Ignored says which ignored files the archive keeps. They are no unique
+	// work, so an archive is made for them alone only when Base lacks them.
+	Ignored IgnoredRules
 }
 
 // RemoveClone deletes the clone at repoPath. Unless opts.Discard is set it
@@ -706,8 +748,12 @@ func RemoveClone(ctx context.Context, repoPath, archiveDir, name string, opts Re
 	}
 	var archived string
 	if !opts.Discard {
-		var err error
-		aopts := archiveOptions{scope: scopeClone, base: opts.Base, keepHistory: opts.KeepHistory, repo: opts.Repo}
+		ignored, err := ignoredToKeep(ctx, repoPath, opts.Base, opts.Ignored)
+		if err != nil {
+			err = fmt.Errorf("keeping %s: %w", repoPath, err)
+			return "", err
+		}
+		aopts := archiveOptions{scope: scopeClone, base: opts.Base, keepHistory: opts.KeepHistory, repo: opts.Repo, ignored: ignored}
 		archived, err = archive(ctx, repoPath, archiveDir, name, aopts)
 		if err != nil {
 			err = fmt.Errorf("keeping %s: %w", repoPath, err)
@@ -831,8 +877,13 @@ func RemoveWorktree(ctx context.Context, source, path, archiveDir, name string, 
 	copyID := ReadCopyID(ctx, path)
 	var archived string
 	if !opts.Discard {
-		var err error
-		aopts := archiveOptions{scope: scopeWorktree, base: Keeper(ctx, path, source), repo: opts.Repo}
+		keeper := Keeper(ctx, path, source)
+		ignored, err := ignoredToKeep(ctx, path, keeper, opts.Ignored)
+		if err != nil {
+			err = fmt.Errorf("keeping %s: %w", path, err)
+			return "", err
+		}
+		aopts := archiveOptions{scope: scopeWorktree, base: keeper, repo: opts.Repo, ignored: ignored}
 		archived, err = archive(ctx, path, archiveDir, name, aopts)
 		if err != nil {
 			err = fmt.Errorf("keeping %s: %w", path, err)

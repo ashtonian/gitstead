@@ -406,7 +406,7 @@ Stop tracking repos.
 
 | Flag | Description |
 |---|---|
-| `--delete` | Also delete the clone from disk. Unique work -- including commits only a tag or other ref reaches -- is archived to `backup.archive_dir` first, in a bundle of the repo's whole history; a repo workspace copies' archives lean on -- any in `backup.archive_dir`, on record or not, or one whose description can't be read -- is bundled whole even without unique work. A clone that can't be inspected or archived, or that git is busy in (a lock file, a running gc, a rebase or merge under way), is kept and stays tracked, and the command exits non-zero. |
+| `--delete` | Also delete the clone from disk. Unique work -- including commits only a tag or other ref reaches -- is archived to `backup.archive_dir` first, in a bundle of the repo's whole history; a repo workspace copies' archives lean on -- any in `backup.archive_dir`, on record or not, or one whose description can't be read -- is bundled whole even without unique work. The ignored files `ignored_files.keep` names are archived with it, and the rest deleted, after the prompt says how many go. A clone that can't be inspected or archived, or that git is busy in (a lock file, a running gc, a rebase or merge under way), is kept and stays tracked, and the command exits non-zero. |
 | `--archive` | Also move the clone, whole, to `backup.archive_dir/<id>/` and catalog it; `archives restore` puts it back. A clone with linked worktrees is kept and stays tracked, and the command exits non-zero. Exclusive with `--delete`. |
 | `--yes` | Skip confirmation prompt |
 
@@ -426,14 +426,16 @@ Exits non-zero (3) when any hook fails.
 The catalog of archives gitstead made before taking copies and repos away:
 verified bundles of unique work, and whole clones moved by `remove --archive`
 or `cleanup.policy: archive`. Each archive is `<archive_dir>/<id>.bundle`
-or the directory `<archive_dir>/<id>/`, with `<id>.json` describing it.
+or the directory `<archive_dir>/<id>/`, with `<id>.json` describing it and
+`<id>.ignored/` holding the ignored files kept. One of ignored files alone has
+no bundle.
 
 | Subcommand | Description |
 |---|---|
 | `ls [--workspace w] [--repo glob]` | ID, when, where it came from, the repo, what it saved. |
 | `show <id>` | The description -- for a bundle, whether it holds the repo's whole history or leans on a base -- and the restore steps, by hand as well. |
-| `restore <id> [--to path] [--base path]` | Put an archive back where it was (or `--to`). An archived clone is moved back and dropped from the catalog; a bundle is rebuilt into a clone -- branches, tags, remotes, HEAD, stash list, index, working tree, untracked files, LFS objects, submodules' archives -- and stays in the catalog. A bundle that leans on a base is restored into a clone of it (`--base` names another, such as a restored archive of that repo), or of origin when it is gone. A repo's archive is then tracked by hand (`adopt`), so it is never judged stale again; a workspace copy's is not tracked. Refuses an occupied destination and -- without `--to` -- a repo tracked again meanwhile; with `--to` such a repo's archive is restored untracked. |
-| `rm <id>... [--yes]` | Delete archives for good -- bundle or clone, description, LFS objects, submodules' archives -- and drop them from the catalog. Only files named for the archive, beside it, are deleted. Asks first; without a terminal, needs `--yes`. |
+| `restore <id> [--to path] [--base path]` | Put an archive back where it was (or `--to`). An archived clone is moved back and dropped from the catalog; a bundle is rebuilt into a clone -- branches, tags, remotes, HEAD, stash list, index, working tree, untracked files, LFS objects, submodules' archives, ignored files kept -- and stays in the catalog. A bundle that leans on a base is restored into a clone of it (`--base` names another, such as a restored archive of that repo), or of origin when it is gone. A repo's archive is then tracked by hand (`adopt`), so it is never judged stale again; a workspace copy's is not tracked. Refuses an occupied destination and -- without `--to` -- a repo tracked again meanwhile; with `--to` such a repo's archive is restored untracked. |
+| `rm <id>... [--yes]` | Delete archives for good -- bundle or clone, description, LFS objects, ignored files, submodules' archives -- and drop them from the catalog. Only files named for the archive, beside it, are deleted. Asks first; without a terminal, needs `--yes`. |
 | `prune [--dry-run]` | Delete, as `rm` does, every archive -- on record or not -- made more than `backup.archive_retention` ago, and drop it from the catalog; `sync` does this every run. Kept past retention, and listed with why: an archive of a repo's whole history (a complete bundle, or an archived clone) while a thin bundle that may lean on it stays -- one of the same repo (`ArchiveMeta.LeansOn`), or based on its clone or a submodule inside it; every such archive while any description in `archive_dir` can't be read; an archive whose description can't be read or that records no creation time. Thin bundles go first, so a whole-history archive goes in the same run as the last archive leaning on it. With `archive_retention: 0`, nothing. Each deletion is an `archive-prune` event. |
 
 #### `gitstead accounts ls|gitconfig`
@@ -1072,6 +1074,18 @@ hooks:
   post_clone: []                  # in a repo's new clone; never in one adopted
   post_create: []                 # in each new workspace copy, then the workspace's own
   timeout: "15m"                  # each command; 0 = none
+
+# ============================================================================
+# Ignored files
+# ============================================================================
+
+# What becomes of the files git ignores; also overrides[].ignored_files, each
+# key replacing the one before. Patterns are gitignore's.
+ignored_files:
+  carry: []                       # given to workspace copies, besides the repo's .worktreeinclude
+  # keep: []                      # archived when their folder is deleted; unset: what is carried
+  keep_max_mb: 100                # per archive, smallest first; 0 = no limit
+  clean: false                    # clean a replica handed to a new run or subagent
 
 # ============================================================================
 # Notifications
@@ -2272,6 +2286,18 @@ refs and terminal session names.
   `gc.pruneExpire=never` first.
 - **shared** — no copies; agents work in `path`, or the one repo's clone.
 
+A new copy is then given ignored files from its source's checkout
+(`gitops.CarryIgnored`): those that match the patterns of the copy's own
+`.worktreeinclude`, then `ignored_files.carry`, that the source doesn't track,
+that git ignores in the copy (`check-ignore`; anything else would show as a
+change) and that the copy lacks. Whether the source's checkout ignores them
+isn't asked, since it may be of an older commit. Each is written through an
+`os.Root` on the copy, so a symlink the repo tracks leads nothing outside it,
+with `clonefile` on macOS and as a plain copy elsewhere or when that fails. Submodules
+are done one by one, from the same submodule of the source. A failure is a
+`gitops.CarryError`: the copy is recorded and the failure reported, as for
+submodules that can't be checked out.
+
 A new copy's `post_create` hooks -- the repo's (`hooks`, `accounts[].hooks`,
 `overrides[].hooks`, most specific wins), then the workspace's
 (`workspaces[].hooks`, else `workspace_defaults.hooks`) -- run after it is
@@ -2615,14 +2641,19 @@ read for each pass, and again once the lease is held: a replica whose retirement
 has begun is left to it. A vacant one has each copy put back on its agent's
 branch at its base (its landed commits archived and catalogued, `git
 switch --no-track --force-create <branch> <base>`, then `git branch
---unset-upstream` when it has one, then its submodules); its copies' recorded
-`pr` and `published` are cleared. A replica that can't be readied for a reason
+--unset-upstream` when it has one, then its submodules), then given the ignored
+files it lacks, as a new copy is; its copies' recorded
+`pr` and `published` are cleared. With `ignored_files.clean`, a replica an agent
+had before is cleaned first (`git clean -d -X`, in each submodule too, which
+leaves nested repositories), the ignored files to keep archived with the landed
+commits, and its `post_create` hooks run again after. A replica that can't be readied for a reason
 of its own, such as git being busy in it (its index, HEAD or branch is locked,
 the branch is checked out elsewhere, a rebase is under way), is passed over,
 saying why, and the claim goes on to the next. The claim fails, its lease or
 claim given up, when the repo can't be fetched or the state lock taken, which
 every replica needs, when the submodules its base records can't be checked out,
-which would leave each replica tried with changes holding it, and when the
+which would leave each replica tried with changes holding it, when a copy can't
+be given its ignored files or a hook run again in it fails, and when the
 replica it couldn't ready is one it just made. Each repo's fetch and each
 clone's has `sync.timeout_per_repo`.
 
@@ -2903,9 +2934,17 @@ recorded as the copy's `pr`.
    status --recursive`); if anything would be lost, archive it (a verified
    bundle, one per submodule with work, the clone's `lfs/objects` hardlinked
    or copied to `<id>.lfs`, and `<id>.json` describing it all); then `git
-   worktree remove` or delete the clone. Any failure keeps the copy. Files
-   git ignores are not inspected or archived: they are deleted with the
-   folder.
+   worktree remove` or delete the clone. Any failure keeps the copy.
+   Ignored files are not unique work. Those that match `ignored_files.keep`,
+   by default what a copy is given, and that the source hasn't alike, are
+   copied to `<id>.ignored/`, smallest first up to `keep_max_mb` for the
+   copy and its submodules together; without unique work the archive is that
+   folder and `<id>.json`, whose `head` and `base` a restore checks out. A
+   file that can't be copied keeps the copy. The rest are deleted with the
+   folder. `Retired.Ignored` counts them (`gitops.InspectIgnored`), and the
+   commands say what was deleted, kept and over the limit; `ws retire`, `ws
+   rm --delete` and `ws prune` say it before they ask, and `--dry-run` lists
+   them (`would_remove[].ignored` under `--json`). `--force` keeps none.
 4. Return a tombstone per copy removed and a catalog entry per archive; the
    caller drops the copies and records both (`State.Bury`, keeping the newest
    500 tombstones), then removes empty directories and the lease files of

@@ -150,6 +150,12 @@ func (c *ArchivesShowCmd) Run(ctx *Context) error {
 		}
 		fmt.Printf("\nRestore:\n  gitstead archives restore %s --to <dir>\nor by hand:\n  %s\n", a.ID, strings.ReplaceAll(meta.Restore, " && ", " &&\n    "))
 	}
+	if meta.Ignored != "" {
+		fmt.Printf("  ignored files: %s -- restoring puts them back\n", tildify(meta.Ignored))
+	}
+	if meta.Clone == "" && meta.Bundle == "" {
+		fmt.Printf("\nRestore:\n  gitstead archives restore %s --to <dir>\n", a.ID)
+	}
 	for _, sub := range slices.Sorted(maps.Keys(meta.Submodules)) {
 		fmt.Printf("  submodule %s: gitstead archives show %s\n", sub, archiveID(meta.Submodules[sub]))
 	}

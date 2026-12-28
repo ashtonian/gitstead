@@ -330,17 +330,14 @@ retires the ones that are due:
   nor is a replica holding work, one being retired, or one with a linked
   worktree retiring it would remove.
 - **What happens.** It is retired as `ws release` retires a vacant one: its
-  copies removed, its branch's merged commits archived, its seat free for
-  the next claim to make again. The sync's summary names the replicas it
-  retired (`retired_replicas` under `--json`), and one it could not retire
-  is one of the run's failures.
+  copies removed, its branch's merged commits and the ignored files worth
+  keeping archived, its seat free for the next claim to make again. The sync's
+  summary names the replicas it retired (`retired_replicas` under `--json`),
+  and one it could not retire is one of the run's failures.
 - **Keeping one.** `ws release --keep` keeps a vacant replica only until
   `shrink_after` passes without work in it. To keep replicas for good, raise
   `agents`; `shrink_after: 0` never retires one. `sync --no-fetch` retires
   none, since it can't ask the remote what a replica still holds.
-
-Retiring a replica removes its folder, and with it the files git ignores
-there: see [What removal keeps](#what-removal-keeps).
 
 Claude Code's subagents and `--worktree` sessions get claimed replicas through
 its worktree hooks, which replace the worktrees it makes itself. The claim
@@ -530,14 +527,17 @@ When an agent is done, `gitstead ws retire <workspace> <agent...>` (or
    unpushed commits, a detached HEAD, an unfinished rebase or merge, and
    the same inside each submodule -- and what would be lost is written to a
    verified bundle in `backup.archive_dir`, each submodule's to its own; a
-   clone's Git LFS objects, which a bundle only points to, are kept beside it.
+   clone's Git LFS objects, which a bundle only points to, are kept beside it,
+   as are the [ignored files](#what-removal-keeps) worth keeping.
 3. The copy is removed, and a tombstone (where it was, its branch, its pull
    request, its archive) and the archive's catalog entry are kept in state.
 
-`--force` discards the unique work instead. A copy that can't be inspected or
-archived is kept, and its agent shows as `retiring` until a retire finishes;
-meanwhile `ws ensure` and `apply` leave the agent alone and report it, so a
-retire cut short is never undone by making its copies again.
+`--dry-run` lists the copies, and the ignored files that would go with each,
+and removes nothing. `--force` discards the unique work, and every ignored
+file, instead of archiving it. A copy that can't be inspected or archived is
+kept, and its agent shows as `retiring` until a retire finishes; meanwhile `ws
+ensure` and `apply` leave the agent alone and report it, so a retire cut short
+is never undone by making its copies again.
 `ws rm --delete`, `ws prune` and removals on `gitstead apply` retire copies the
 same way. `gitstead archives ls` lists what was saved, from copies and from
 repos `remove --delete`, `remove --archive` or stale cleanup took away;
@@ -549,15 +549,17 @@ Retiring a copy keeps what git can tell is the copy's own: changed and
 untracked files, stashes, commits no remote has, an unfinished rebase or
 merge, and the same in its submodules.
 
-It does not keep the files git ignores. A `.env`, build output, a dependency
-folder, a local database: they are in no archive and no backup, and go with
-the folder. That holds however a copy goes: `ws retire`, `ws rm --delete`,
-`ws prune`, `ws release` of a replica made past `agents`, a claim
-[reclaiming](#reclaiming-idle-replicas) an idle replica, a sync
+Of the files git ignores, it keeps those worth having: the ones the repo's
+`.worktreeinclude`, or [`ignored_files.keep`](CONFIGURATION.md#ignored-files),
+names, unless the repo's clone has them alike. The rest -- build output, a
+dependency folder, a local database nothing names -- go with the folder, and
+no backup has them. That holds however a copy goes: `ws retire`,
+`ws rm --delete`, `ws prune`, `ws release` of a replica made past `agents`, a
+claim [reclaiming](#reclaiming-idle-replicas) an idle replica, a sync
 [shrinking](#shrinking-back) a workspace, and removals on `gitstead apply`.
-Keep such files outside the replica, or have a `post_create` hook make them
-again in each new copy; it can copy them from the repo's clone,
-`$GITSTEAD_SOURCE`.
+Each says how many ignored files it deleted and which it couldn't keep;
+`ws retire`, `ws rm --delete` and `ws prune` say so before they ask, and list
+them with `--dry-run`.
 
 A workspace created from flags or adopted is kept as recorded: `ws ensure`
 makes its missing copies again, including those `ws create` couldn't make
@@ -579,7 +581,7 @@ that act on copies take `--agent` to pick one agent's.
 | `stop <name> [agent]` | End running agents as closing their terminals would; subagents' claims end with them. `--profile` (only that profile's runs), `--timeout`, `--kill`. |
 | `where [dir]` | Print where `ws run` started in a folder would run: the workspace, and the agent whose replica the folder is in (none in the workspace's own folder, where it claims one); exit non-zero where `ws run` needs names, outside every workspace and in a shared folder. For shell functions that start agents: in a workspace's folder, start them with `ws run` so each gets a replica of its own. `--json`. |
 | `publish <name> [agent...]` | Push agents' branches; `--pr` opens a pull request per repo (`--draft`, `--base`, `--title`, `--body`). |
-| `retire <name> <agent...>` | Archive the agents' copies' unique work, remove the copies, keep tombstones. `--all`, `--stop`, `--timeout`, `--force`, `--yes`. |
+| `retire <name> <agent...>` | Archive the agents' copies' unique work, remove the copies, keep tombstones. `--all`, `--dry-run`, `--stop`, `--timeout`, `--force`, `--yes`. |
 | `check <name>` | Exit non-zero when a copy is missing, on the wrong branch, mid-rebase or merge, or behind. `--agent`. |
 | `status <name>` / `overview` | Agents' states and copies' status for one workspace / across all of them (`--json`). `status --idle` also inspects the replicas no run or claim is in: which are free, what the others hold and when a claim may reclaim them. |
 | `fetch <name>` | Fetch each source once, then refresh the clones from it. |
@@ -588,7 +590,7 @@ that act on copies take `--agent` to pick one agent's.
 | `backup <name>` / `restore <name>` | Back up / restore each copy's WIP (`--offsite`; `restore --into`/`--apply`). |
 | `prune <name>` | Remove copies with no unique work: clean, no stash, nothing unpushed but commits whose work has [landed](#claiming-replicas-runs-and-subagents), verified by a full inspection. A clone's landed commits are archived; a worktree's stay on its branch. A copy of a replica the workspace always has needs an upstream it is level with; one made past `agents` doesn't, but needs no commit only its agent branch has, landed ones aside. `--dry-run`, `--all`. |
 | `ls` | List workspaces, created and declared: isolation, agents of the most each may have, how many are in use, copies, status and folder (`--json`). |
-| `rm <name>` | Forget the workspace, leaving its files. `--delete` retires every copy; `--force` discards unique work instead; `--offsite` takes each copy offsite first and keeps any it can't; `--stop` ends running agents first. |
+| `rm <name>` | Forget the workspace, leaving its files. `--delete` retires every copy; `--dry-run` lists them and their ignored files instead; `--force` discards unique work; `--offsite` takes each copy offsite first and keeps any it can't; `--stop` ends running agents first. |
 | `adopt <name> <dir>` | Record a directory of existing checkouts as a workspace, one agent per checkout. |
 
 `gitstead sync` backs up every copy (and, with `remote_sync`, takes it
