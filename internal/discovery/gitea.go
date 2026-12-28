@@ -3,6 +3,7 @@ package discovery
 import (
 	"context"
 	"fmt"
+	"net/http"
 	"strconv"
 	"strings"
 	"time"
@@ -24,19 +25,29 @@ type GiteaProvider struct {
 	host   string
 }
 
-// NewGiteaProvider creates a Gitea/Forgejo provider. The SDK targets the
-// instance base URL and appends /api/v1 itself, so a URL copied from the
-// GitHub-shim style (".../api/v1/") is normalized back to the base.
-func NewGiteaProvider(cfg config.Provider, apiTimeout time.Duration) (*GiteaProvider, error) {
+// GiteaAPI returns the base URL of a Gitea or Forgejo provider and the client
+// to call it with, which retries transient failures. The SDK appends /api/v1
+// to the base URL itself, so a URL copied from the GitHub-shim style
+// (".../api/v1/") is normalized back to it.
+func GiteaAPI(cfg config.Provider, apiTimeout time.Duration) (string, *http.Client, error) {
 	if cfg.URL == "" {
 		err := fmt.Errorf("gitea provider %q requires 'url'", cfg.Name)
-		return nil, err
+		return "", nil, err
 	}
 	base := strings.TrimRight(cfg.URL, "/")
 	base = strings.TrimSuffix(base, "/api/v1")
 	base = strings.TrimRight(base, "/")
+	client := newRetryClient(apiTimeout)
+	return base, client, nil
+}
 
-	opts := []gitea.ClientOption{gitea.SetHTTPClient(newRetryClient(apiTimeout))}
+// NewGiteaProvider creates a Gitea/Forgejo provider.
+func NewGiteaProvider(cfg config.Provider, apiTimeout time.Duration) (*GiteaProvider, error) {
+	base, httpClient, err := GiteaAPI(cfg, apiTimeout)
+	if err != nil {
+		return nil, err
+	}
+	opts := []gitea.ClientOption{gitea.SetHTTPClient(httpClient)}
 	tok, err := ResolveToken(cfg)
 	if err != nil {
 		return nil, err

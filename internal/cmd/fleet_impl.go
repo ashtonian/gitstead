@@ -632,7 +632,7 @@ func (c *FleetStatusCmd) Run(ctx *Context) error {
 			}
 			runs := agentRuns(st, name)
 			probeStatuses(ctx.GoCtx(), cfg, st, name, runs)
-			doc[name] = statusViews(spec, workspace.Health(ctx.GoCtx(), spec, spec.Targets()), runs)
+			doc[name] = statusViews(spec, st, workspace.Health(ctx.GoCtx(), spec, spec.Targets()), runs)
 		}
 		err = ctx.finish(doc, errors.Join(errs...))
 		return err

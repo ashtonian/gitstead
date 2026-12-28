@@ -11,7 +11,7 @@
 | `gitstead setup` (`init`) | Set up gitstead, or change your setup: layout, accounts, what to track (showing what it finds, to keep, pick from or change), features. `--yes`, `--answers`, `--save-answers`, `--dry-run`, `--offline`. |
 | `gitstead bootstrap` | Set up a fresh machine in one command: setup → doctor → discover --apply → sync → install agent. `--profile`, `--no-agent`, `--dry-run`. |
 | `gitstead discover` | Discover repos from providers and show the plan, changing nothing; `--apply` makes the changes that move and delete nothing (clone new repos, update URLs, managed git config, tags). `--rule`, `--tag` to scope. |
-| `gitstead sync` | Discover, apply config changes as far as `reconcile.auto` allows, fetch all repos, back up uncommitted changes and, with `remote_sync.enabled`, take them offsite, clear old temporary packs and run git's maintenance ([Upkeep](CONFIGURATION.md#upkeep)), prune archives past `backup.archive_retention`, and [retire the idle replicas](WORKSPACES.md#shrinking-back) a workspace grew past its `agents` (the cron command). `--no-backup`, `--no-fetch`, `--no-discover`, `--no-maintain`, `--force`. |
+| `gitstead sync` | Discover, apply config changes as far as `reconcile.auto` allows, fetch all repos, back up uncommitted changes and, with `remote_sync.enabled`, take them offsite, clear old temporary packs and run git's maintenance ([Upkeep](CONFIGURATION.md#upkeep)), prune archives past `backup.archive_retention`, [retire the idle replicas](WORKSPACES.md#shrinking-back) a workspace grew past its `agents`, and read where the [requests](WORKSPACES.md#landing-requests) its agents published stand (the cron command). `--no-backup`, `--no-fetch`, `--no-discover`, `--no-maintain`, `--force`. |
 | `gitstead plan` | Show what config would change on disk and in state, without changing anything. `--json`. See [Config changes](RECONCILIATION.md#config-changes-plan-and-apply). |
 | `gitstead apply` | Make repos and workspaces match config, including the moves and removals sync leaves for you. Asks first; `--yes`. |
 | `gitstead backup` | Back up only (no fetch). `--list` to see backups, `--restore <id>` for instructions. |
@@ -63,8 +63,10 @@ Commands that apply changes -- `apply`, `clone`, `adopt`, `discover --apply`,
 `ws create`, `ws ensure`, `manifest import` -- print `changes` (each with its
 `kind`, `target`, `ok`, `info` or `error`), `drift` and `blocked`, the same
 actions `plan --json` shows. `sync` prints those with every repo and copy's
-backup, fetch and offsite push, its mirrors and what went stale; `bootstrap`
-one object of its steps' documents. Commands that would ask first (`remove`,
+backup, fetch and offsite push, its mirrors, what went stale and the
+`requests` it read; `bootstrap` one object of its steps' documents. `ws land`
+prints each copy's `pr`, its `result` (`merged`, `already merged`, `queued` or
+`nothing to land`) or `error`, and the `request` as it then stands. Commands that would ask first (`remove`,
 `apply` with moves, `ws rm`, `ws retire`, `ws prune`, `archives rm`) need
 `--yes` under `--json`, and fail without it. Commands that take the terminal
 or only change your shell -- `ws run`, `open`, `shell-init`, `config --edit`,

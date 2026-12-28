@@ -90,9 +90,11 @@ type CopyState struct {
 	// removed.
 	Pending bool `yaml:"pending,omitempty" json:"pending,omitempty"`
 	// Published is when `ws publish` last pushed the branch; PR is the pull
-	// or merge request it opened or found.
-	Published time.Time `yaml:"published,omitempty" json:"published,omitzero"`
-	PR        string    `yaml:"pr,omitempty" json:"pr,omitempty"`
+	// or merge request it opened or found, and Request what its forge last
+	// said of it, nil when it hasn't been read.
+	Published time.Time      `yaml:"published,omitempty" json:"published,omitzero"`
+	PR        string         `yaml:"pr,omitempty" json:"pr,omitempty"`
+	Request   *RequestStatus `yaml:"request,omitempty" json:"request,omitempty"`
 	// ManagedConfig holds the git config keys gitstead set in a clone, as
 	// RepoState.ManagedConfig does for a repo. Worktrees share their repo's.
 	ManagedConfig map[string]string `yaml:"managed_config,omitempty" json:"managed_config,omitempty"`

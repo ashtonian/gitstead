@@ -1,8 +1,11 @@
 package cmd
 
 import (
+	"os"
+	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 
 	"github.com/ashtonian/gitstead/internal/config"
@@ -10,7 +13,7 @@ import (
 	"github.com/ashtonian/gitstead/internal/state"
 )
 
-func TestForge(t *testing.T) {
+func TestForges_Login(t *testing.T) {
 	t.Setenv("GH_TOKEN", "ambient-personal-token")
 	t.Setenv("GITLAB_TOKEN", "ambient-gitlab-token")
 	t.Setenv("WORK_TOKEN", "work-token")
@@ -60,23 +63,23 @@ func TestForge(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			kind, env, err := forge(cfg, st, tt.key, repourl.Identity{Host: tt.host})
+			login, err := newForges(cfg, st).login(tt.key, repourl.Identity{Host: tt.host})
 			if tt.err != "" {
 				if err == nil || !strings.Contains(err.Error(), tt.err) {
-					t.Fatalf("forge = %v, want an error containing %q", err, tt.err)
+					t.Fatalf("login = %v, want an error containing %q", err, tt.err)
 				}
 				return
 			}
 			if err != nil {
 				t.Fatal(err)
 			}
-			if kind != tt.kind {
-				t.Errorf("kind = %q, want %q", kind, tt.kind)
+			if login.kind != tt.kind {
+				t.Errorf("kind = %q, want %q", login.kind, tt.kind)
 			}
-			if tt.kind != "" && !slices.Equal(tokens(env), tt.tokens) {
-				t.Errorf("tokens = %v, want %v", tokens(env), tt.tokens)
+			if tt.kind != "" && !slices.Equal(tokens(login.env), tt.tokens) {
+				t.Errorf("tokens = %v, want %v", tokens(login.env), tt.tokens)
 			}
-			if tt.hostVar != "" && !slices.Contains(env, tt.hostVar) {
+			if tt.hostVar != "" && !slices.Contains(login.env, tt.hostVar) {
 				t.Errorf("env lacks %s", tt.hostVar)
 			}
 		})
@@ -85,28 +88,40 @@ func TestForge(t *testing.T) {
 
 // Without a provider for the host, gh's own login is used -- unless several
 // accounts cover it, when that login may be another account's.
-func TestForge_NoProvider(t *testing.T) {
+func TestForges_LoginWithoutProvider(t *testing.T) {
 	st := &state.State{Repos: map[string]*state.RepoState{}}
 	one := &config.Config{Accounts: []config.Account{{Name: "me", Hosts: []string{"github.com"}}}}
-	kind, _, err := forge(one, st, "github.com/me/x", repourl.Identity{Host: "github.com"})
-	if err != nil || kind != "github" {
-		t.Errorf("one account: %q, %v", kind, err)
+	login, err := newForges(one, st).login("github.com/me/x", repourl.Identity{Host: "github.com"})
+	if err != nil || login.kind != "github" {
+		t.Errorf("one account: %q, %v", login.kind, err)
 	}
 	two := &config.Config{Accounts: []config.Account{{Name: "me", Hosts: []string{"github.com"}}, {Name: "work", Hosts: []string{"github.com"}}}}
-	_, _, err = forge(two, st, "github.com/me/x", repourl.Identity{Host: "github.com"})
+	_, err = newForges(two, st).login("github.com/me/x", repourl.Identity{Host: "github.com"})
 	if err == nil {
 		t.Error("two accounts on the host and no provider must not fall back to gh's login")
 	}
 }
 
-func TestLastURL(t *testing.T) {
-	out := "a pull request for branch \"x\" into branch \"main\" already exists:\nhttps://github.com/me/app/pull/7"
-	got := lastURL(out)
-	if got != "https://github.com/me/app/pull/7" {
-		t.Errorf("lastURL = %q", got)
+// A provider's token_command may be slow, or ask: a command that works on
+// several copies runs it once.
+func TestForges_TokenOnce(t *testing.T) {
+	runs := filepath.Join(t.TempDir(), "runs")
+	cfg := &config.Config{Providers: []config.Provider{
+		{Name: "lab", Type: "gitlab", URL: "https://gitlab.acme.com", TokenCommand: "echo run >> " + runs + "; echo token"},
+	}}
+	hosts := newForges(cfg, &state.State{})
+	var wg sync.WaitGroup
+	for range 4 {
+		wg.Go(func() {
+			login, err := hosts.login("gitlab.acme.com/acme/lib", repourl.Identity{Host: "gitlab.acme.com"})
+			if err != nil || login.token != "token" {
+				t.Errorf("login = %q, %v", login.token, err)
+			}
+		})
 	}
-	got = lastURL("nothing here")
-	if got != "" {
-		t.Errorf("lastURL = %q", got)
+	wg.Wait()
+	ran, err := os.ReadFile(runs)
+	if err != nil || string(ran) != "run\n" {
+		t.Errorf("token_command ran %q, %v; want it run once", ran, err)
 	}
 }

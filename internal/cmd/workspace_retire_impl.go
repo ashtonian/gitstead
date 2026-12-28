@@ -5,16 +5,13 @@ import (
 	"errors"
 	"fmt"
 	"os"
-	"os/exec"
 	"slices"
 	"strings"
 	"time"
 
 	agents "github.com/ashtonian/gitstead/internal/agent"
-	"github.com/ashtonian/gitstead/internal/config"
-	"github.com/ashtonian/gitstead/internal/discovery"
+	"github.com/ashtonian/gitstead/internal/forge"
 	"github.com/ashtonian/gitstead/internal/gitops"
-	"github.com/ashtonian/gitstead/internal/repourl"
 	"github.com/ashtonian/gitstead/internal/state"
 	"github.com/ashtonian/gitstead/internal/workspace"
 )
@@ -218,18 +215,8 @@ func (c *WSPublishCmd) Run(ctx *Context) error {
 	if err != nil {
 		return err
 	}
-	if spec.Shared() {
-		err = fmt.Errorf("workspace %q is shared: its agents have no branches of their own to publish", c.Name)
-		return err
-	}
-	var targets []workspace.Located
-	for _, l := range spec.Copies() {
-		if len(c.Agents) == 0 || slices.Contains(c.Agents, l.Agent) {
-			targets = append(targets, l)
-		}
-	}
-	if len(targets) == 0 {
-		err = fmt.Errorf("no copies of %v in workspace %q", c.Agents, c.Name)
+	targets, err := branchCopies(spec, c.Agents)
+	if err != nil {
 		return err
 	}
 
@@ -238,6 +225,7 @@ func (c *WSPublishCmd) Run(ctx *Context) error {
 		pr string
 	}
 	var done []published
+	hosts := newForges(cfg, st)
 	// What publishing did to one copy, as --json prints it.
 	type publishJSON struct {
 		Copy   string `json:"copy"`
@@ -276,7 +264,7 @@ func (c *WSPublishCmd) Run(ctx *Context) error {
 			doc = append(doc, publishJSON{Copy: label, Path: l.Path, Branch: branch, Pushed: true})
 			continue
 		}
-		url, requestErr := c.openPR(ctx.GoCtx(), cfg, st, l, branch)
+		url, requestErr := c.openPR(ctx.GoCtx(), hosts, l, branch)
 		if requestErr != nil {
 			failed++
 			fmt.Fprintf(os.Stderr, "  %s: pushed %s, but %v\n", label, branch, requestErr)
@@ -297,6 +285,8 @@ func (c *WSPublishCmd) Run(ctx *Context) error {
 				continue
 			}
 			cs.Published = time.Now()
+			// What was read of its request was of the commits before.
+			cs.Request = nil
 			if p.pr != "" {
 				cs.PR = p.pr
 			}
@@ -314,31 +304,21 @@ func (c *WSPublishCmd) Run(ctx *Context) error {
 	return err
 }
 
-// prTimeout bounds one gh or glab command.
-const prTimeout = 60 * time.Second
-
-// openPR opens the request for a copy's branch with gh or glab, under the
-// token of the provider the repo comes from, or returns the open one.
-func (c *WSPublishCmd) openPR(ctx context.Context, cfg *config.Config, st *state.State, l workspace.Located, branch string) (string, error) {
-	id := copyIdentity(st, state.CopyState{Repo: l.Repo, URL: l.URL})
-	if id.Host == "" {
-		parsed, parseErr := gitops.ParseRemoteURL(ctx, l.Path)
-		if parseErr == nil {
-			id = *parsed
-		}
-	}
-	if id.Host == "" {
-		noURL := errors.New("its origin isn't a URL gitstead can open a request against")
-		return "", noURL
+// openPR opens the request for a copy's branch as the account of the provider
+// the repo comes from, or returns the open one. For a host gitstead can't open
+// requests on it returns the URL of the page that does.
+func (c *WSPublishCmd) openPR(ctx context.Context, hosts *forges, l workspace.Located, branch string) (string, error) {
+	id, err := requestRepo(ctx, hosts.st, l)
+	if err != nil {
+		return "", err
 	}
 	base := c.Base
 	if base == "" {
-		head, headErr := gitops.Git(ctx, l.Path, "symbolic-ref", "--short", "refs/remotes/origin/HEAD")
-		if headErr != nil {
-			noBase := errors.New("the repo has no default branch on record (origin/HEAD); give --base")
-			return "", noBase
+		base, err = defaultBranch(ctx, l.Path)
+		if err != nil {
+			err = fmt.Errorf("%w; give --base", err)
+			return "", err
 		}
-		base = strings.TrimPrefix(head, "origin/")
 	}
 	title := c.Title
 	body := c.Body
@@ -348,166 +328,25 @@ func (c *WSPublishCmd) openPR(ctx context.Context, cfg *config.Config, st *state
 	if body == "" {
 		body, _ = gitops.Git(ctx, l.Path, "log", "--format=- %s", "origin/"+base+".."+branch)
 	}
-
-	kind, env, err := forge(cfg, st, l.Repo, id)
-	if err != nil {
-		return "", err
-	}
-	repo := id.FullName
-	ctx, cancel := context.WithTimeout(ctx, prTimeout)
-	defer cancel()
-	run := func(name string, args ...string) (string, error) {
-		path, lookErr := exec.LookPath(name)
-		if lookErr != nil {
-			missing := fmt.Errorf("%s isn't installed", name)
-			return "", missing
-		}
-		cmd := exec.CommandContext(ctx, path, args...)
-		cmd.Dir = l.Path
-		cmd.Env = env
-		out, runErr := cmd.CombinedOutput()
-		said := strings.TrimSpace(string(out))
-		return said, runErr
-	}
-	switch kind {
-	case "github":
-		if id.Host != "github.com" {
-			repo = id.Host + "/" + repo
-		}
-		args := []string{"pr", "create", "--repo", repo, "--head", branch, "--base", base, "--title", title, "--body", body}
-		if c.Draft {
-			args = append(args, "--draft")
-		}
-		out, createErr := run("gh", args...)
-		if createErr == nil {
-			opened := lastURL(out)
-			return opened, nil
-		}
-		if strings.Contains(out, "already exists") {
-			existing := lastURL(out)
-			if existing != "" {
-				return existing, nil
-			}
-			viewed, viewErr := run("gh", "pr", "view", branch, "--repo", repo, "--json", "url", "--jq", ".url")
-			return viewed, viewErr
-		}
-		err = fmt.Errorf("gh pr create: %v: %s", createErr, out)
-		return "", err
-	case "gitlab":
-		args := []string{"mr", "create", "--repo", repo, "--source-branch", branch, "--target-branch", base, "--title", title, "--description", body, "--yes"}
-		if c.Draft {
-			args = append(args, "--draft")
-		}
-		out, createErr := run("glab", args...)
-		if createErr == nil {
-			opened := lastURL(out)
-			return opened, nil
-		}
-		if strings.Contains(out, "already exists") {
-			view, viewErr := run("glab", "mr", "view", branch, "--repo", repo)
-			existing := lastURL(view)
-			if viewErr == nil && existing != "" {
-				return existing, nil
-			}
-		}
-		err = fmt.Errorf("glab mr create: %v: %s", createErr, out)
-		return "", err
-	default:
+	host, err := hosts.of(l, id)
+	if errors.Is(err, errNoForge) {
 		compare := fmt.Sprintf("https://%s/%s/compare/%s...%s", id.Host, id.FullName, base, branch)
 		return compare, nil
 	}
-}
-
-// forgeTokenVars are the variables gh and glab take a token from. When
-// publishing gives them the repo's provider's token, the caller's are left
-// out, so none of them can stand in for it.
-var forgeTokenVars = []string{
-	"GH_TOKEN", "GITHUB_TOKEN", "GH_ENTERPRISE_TOKEN", "GITHUB_ENTERPRISE_TOKEN",
-	"GITLAB_TOKEN", "GITLAB_ACCESS_TOKEN", "OAUTH_TOKEN",
-}
-
-// forge names the kind of host a repo is on -- github, gitlab, or "" -- and
-// the environment that gives gh or glab the token of the provider that acts
-// for it (see config.ProviderFor), so the request is opened by the right
-// account. Without a provider for the host, gh's or glab's own login is used,
-// unless several accounts cover the host: it may not be the repo's.
-func forge(cfg *config.Config, st *state.State, key string, id repourl.Identity) (string, []string, error) {
-	rule := ""
-	repo := st.Repos[key]
-	if repo != nil {
-		rule = repo.DiscoveredBy
-	}
-	provider, err := cfg.ProviderFor(key, rule)
 	if err != nil {
-		return "", nil, err
+		return "", err
 	}
-	kind := ""
-	switch {
-	case provider != nil:
-		kind = config.NormalizeProviderType(provider.Type)
-	case id.Host == "github.com":
-		kind = "github"
-	case id.Host == "gitlab.com":
-		kind = "gitlab"
+	// Some forges open a request with nothing in it. A base the copy hasn't
+	// fetched is left to the forge to judge.
+	commits, logErr := commitsPast(ctx, l.Path, "refs/remotes/origin/"+base)
+	if logErr == nil && len(commits) == 0 {
+		err = fmt.Errorf("it has no commits %s lacks to open a request for", base)
+		return "", err
 	}
-	if provider == nil && kind != "" {
-		accounts := cfg.AccountsOn(id.Host)
-		if accounts > 1 {
-			cli := map[string]string{"github": "gh", "gitlab": "glab"}[kind]
-			err = fmt.Errorf("%s: %d accounts cover %s and no provider acts for this repo's, so %s's own login may be another account's; add a provider for it", key, accounts, id.Host, cli)
-			return "", nil, err
-		}
-	}
-	token := ""
-	if provider != nil {
-		token, err = discovery.ResolveToken(*provider)
-		if err != nil {
-			err = fmt.Errorf("%s: the token of provider %s, which acts for it: %w", key, provider.Name, err)
-			return "", nil, err
-		}
-	}
-	env := config.Environ()
-	if token != "" {
-		isTokenVar := func(kv string) bool {
-			name, _, _ := strings.Cut(kv, "=")
-			named := slices.Contains(forgeTokenVars, name)
-			return named
-		}
-		env = slices.DeleteFunc(env, isTokenVar)
-	}
-	switch kind {
-	case "github":
-		// gh reads GH_TOKEN for github.com and GHE.com, GH_ENTERPRISE_TOKEN
-		// for GitHub Enterprise Server.
-		if token != "" {
-			name := "GH_ENTERPRISE_TOKEN"
-			if id.Host == "github.com" || strings.HasSuffix(id.Host, ".ghe.com") {
-				name = "GH_TOKEN"
-			}
-			env = append(env, name+"="+token)
-		}
-		if id.Host != "github.com" {
-			env = append(env, "GH_HOST="+id.Host)
-		}
-	case "gitlab":
-		if token != "" {
-			env = append(env, "GITLAB_TOKEN="+token)
-		}
-		env = append(env, "GITLAB_HOST="+id.Host)
-	}
-	return kind, env, nil
-}
-
-// lastURL is the last http(s) URL in text.
-func lastURL(text string) string {
-	fields := strings.Fields(text)
-	for i := len(fields) - 1; i >= 0; i-- {
-		if strings.HasPrefix(fields[i], "https://") || strings.HasPrefix(fields[i], "http://") {
-			url := strings.TrimRight(fields[i], ".,)")
-			return url
-		}
-	}
-	return ""
+	ctx, cancel := context.WithTimeout(ctx, requestTimeout)
+	defer cancel()
+	url, err := host.Open(ctx, forge.New{Branch: branch, Base: base, Title: title, Body: body, Draft: c.Draft})
+	return url, err
 }
 
 // agentsStop ends the agent's runs, if it is running.

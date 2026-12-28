@@ -81,6 +81,7 @@ It **doesn't**:
   opt-in fast-forward of a clone with no local work), or push them (offsite
   copies go to hidden refs; `ws publish` pushes agents' branches when you ask);
 - create, change or delete anything on a forge, beyond the pull requests `ws
-  publish --pr` opens;
+  publish --pr` opens and `ws land` has the forge merge: the merge is the
+  forge's own, under its branch protection, reviews and checks;
 - run as a server or daemon: the host's scheduler runs `gitstead sync`;
 - support Bitbucket or Windows: it runs on macOS and Linux.
