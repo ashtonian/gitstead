@@ -31,9 +31,11 @@ func NewGitLabProvider(cfg config.Provider, apiTimeout time.Duration) (*GitLabPr
 	}
 	client, err := gitlab.NewClient(tok, gitlab.WithBaseURL(baseURL), gitlab.WithHTTPClient(&http.Client{Timeout: apiTimeout}))
 	if err != nil {
-		return nil, fmt.Errorf("creating GitLab client: %w", err)
+		err = fmt.Errorf("creating GitLab client: %w", err)
+		return nil, err
 	}
-	return &GitLabProvider{cfg: cfg, client: client, host: hostFromURL(baseURL, "gitlab.com")}, nil
+	provider := &GitLabProvider{cfg: cfg, client: client, host: hostFromURL(baseURL, "gitlab.com")}
+	return provider, nil
 }
 
 func (g *GitLabProvider) Name() string { return g.cfg.Name }
@@ -57,22 +59,26 @@ func (g *GitLabProvider) Discover(ctx context.Context, rule config.DiscoveryRule
 	if err != nil {
 		return ProviderResult{}, err
 	}
-	return ProviderResult{
+	result := ProviderResult{
 		Repos:        repos,
 		Applied:      applied,
 		Capabilities: Capabilities{CanEnrichLanguages: true},
-	}, nil
+	}
+	return result, nil
 }
 
 // glVisibility maps a rule visibility to a GitLab visibility pointer, or nil.
 func glVisibility(v string) *gitlab.VisibilityValue {
 	switch v {
 	case "public":
-		return gitlab.Ptr(gitlab.PublicVisibility)
+		visibility := gitlab.Ptr(gitlab.PublicVisibility)
+		return visibility
 	case "internal":
-		return gitlab.Ptr(gitlab.InternalVisibility)
+		visibility := gitlab.Ptr(gitlab.InternalVisibility)
+		return visibility
 	case "private":
-		return gitlab.Ptr(gitlab.PrivateVisibility)
+		visibility := gitlab.Ptr(gitlab.PrivateVisibility)
+		return visibility
 	}
 	return nil
 }
@@ -83,7 +89,8 @@ func glVisibility(v string) *gitlab.VisibilityValue {
 // topic is requested (multiple require a client-side ALL-of check on the inline
 // topics list).
 func commonProjectFilters(rule config.DiscoveryRule, applied FilterSet) (vis *gitlab.VisibilityValue, archived *bool, topic *string) {
-	if v := glVisibility(rule.Visibility); v != nil {
+	v := glVisibility(rule.Visibility)
+	if v != nil {
 		vis = v
 		applied[FilterVisibility] = true
 	}
@@ -115,7 +122,8 @@ func (g *GitLabProvider) listByGroup(ctx context.Context, group string, rule con
 	for {
 		projects, resp, err := g.client.Groups.ListGroupProjects(group, opts, gitlab.WithContext(ctx))
 		if err != nil {
-			return nil, fmt.Errorf("listing group %s projects: %w", group, err)
+			err = fmt.Errorf("listing group %s projects: %w", group, err)
+			return nil, err
 		}
 		for _, p := range projects {
 			all = append(all, g.toRepo(p))
@@ -146,7 +154,8 @@ func (g *GitLabProvider) listByUser(ctx context.Context, user string, rule confi
 	for {
 		projects, resp, err := g.client.Projects.ListUserProjects(user, opts, gitlab.WithContext(ctx))
 		if err != nil {
-			return nil, fmt.Errorf("listing user %s projects: %w", user, err)
+			err = fmt.Errorf("listing user %s projects: %w", user, err)
+			return nil, err
 		}
 		for _, p := range projects {
 			all = append(all, g.toRepo(p))
@@ -178,7 +187,8 @@ func (g *GitLabProvider) listMembership(ctx context.Context, rule config.Discove
 	for {
 		projects, resp, err := g.client.Projects.ListProjects(opts, gitlab.WithContext(ctx))
 		if err != nil {
-			return nil, fmt.Errorf("listing membership projects: %w", err)
+			err = fmt.Errorf("listing membership projects: %w", err)
+			return nil, err
 		}
 		for _, p := range projects {
 			all = append(all, g.toRepo(p))
@@ -204,7 +214,7 @@ func (g *GitLabProvider) toRepo(p *gitlab.Project) Repo {
 		visibility = "internal"
 	}
 
-	return Repo{
+	repo := Repo{
 		Host:          g.host,
 		Owner:         owner,
 		Name:          p.Path,
@@ -220,6 +230,7 @@ func (g *GitLabProvider) toRepo(p *gitlab.Project) Repo {
 		Visibility:    visibility,
 		DefaultBranch: p.DefaultBranch,
 	}
+	return repo
 }
 
 // search runs a raw GitLab project search across everything the token can see.
@@ -229,7 +240,8 @@ func (g *GitLabProvider) search(ctx context.Context, query string) ([]Repo, erro
 	for {
 		projects, resp, err := g.client.Search.Projects(query, opts, gitlab.WithContext(ctx))
 		if err != nil {
-			return nil, fmt.Errorf("searching projects: %w", err)
+			err = fmt.Errorf("searching projects: %w", err)
+			return nil, err
 		}
 		for _, p := range projects {
 			all = append(all, g.toRepo(p))
@@ -245,14 +257,16 @@ func (g *GitLabProvider) search(ctx context.Context, query string) ([]Repo, erro
 // EnrichLanguages fills Repo.Languages via the per-project languages endpoint,
 // concurrently and best-effort.
 func (g *GitLabProvider) EnrichLanguages(ctx context.Context, repos []Repo, concurrency int) error {
-	return enrichConcurrent(ctx, repos, concurrency, func(ctx context.Context, r *Repo) error {
+	err := enrichConcurrent(ctx, repos, concurrency, func(ctx context.Context, r *Repo) error {
 		langs, _, err := g.client.Projects.GetProjectLanguages(r.FullName, gitlab.WithContext(ctx))
 		if err != nil {
-			return fmt.Errorf("listing languages: %w", err)
+			err = fmt.Errorf("listing languages: %w", err)
+			return err
 		}
 		r.Languages = mapKeys(*langs)
 		return nil
 	})
+	return err
 }
 
 // EnrichTopics is a no-op for GitLab; topics are returned inline.

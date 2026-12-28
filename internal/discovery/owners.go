@@ -28,34 +28,40 @@ func ListOwners(ctx context.Context, p config.Provider, apiTimeout time.Duration
 		if err != nil {
 			return nil, err
 		}
-		return githubOwners(ctx, gp.core.client)
+		owners, err := githubOwners(ctx, gp.core.client)
+		return owners, err
 	case "gitlab":
 		gp, err := NewGitLabProvider(p, apiTimeout)
 		if err != nil {
 			return nil, err
 		}
-		return gitlabOwners(ctx, gp.client)
+		owners, err := gitlabOwners(ctx, gp.client)
+		return owners, err
 	case "gitea":
 		gp, err := NewGiteaProvider(p, apiTimeout)
 		if err != nil {
 			return nil, err
 		}
-		return giteaOwners(gp.client)
+		owners, err := giteaOwners(gp.client)
+		return owners, err
 	}
-	return nil, fmt.Errorf("provider %q: unknown type %q", p.Name, p.Type)
+	err := fmt.Errorf("provider %q: unknown type %q", p.Name, p.Type)
+	return nil, err
 }
 
 func githubOwners(ctx context.Context, c *github.Client) ([]Owner, error) {
 	me, _, err := c.Users.Get(ctx, "")
 	if err != nil {
-		return nil, fmt.Errorf("reading the token's account: %w", err)
+		err = fmt.Errorf("reading the token's account: %w", err)
+		return nil, err
 	}
 	owners := []Owner{{Login: me.GetLogin(), Kind: "self"}}
 	opts := &github.ListOptions{PerPage: 100}
 	for {
 		orgs, resp, err := c.Organizations.List(ctx, "", opts)
 		if err != nil {
-			return owners, fmt.Errorf("listing organizations: %w", err)
+			err = fmt.Errorf("listing organizations: %w", err)
+			return owners, err
 		}
 		for _, o := range orgs {
 			owners = append(owners, Owner{Login: o.GetLogin(), Kind: "org"})
@@ -70,14 +76,16 @@ func githubOwners(ctx context.Context, c *github.Client) ([]Owner, error) {
 func gitlabOwners(ctx context.Context, c *gitlab.Client) ([]Owner, error) {
 	me, _, err := c.Users.CurrentUser(gitlab.WithContext(ctx))
 	if err != nil {
-		return nil, fmt.Errorf("reading the token's account: %w", err)
+		err = fmt.Errorf("reading the token's account: %w", err)
+		return nil, err
 	}
 	owners := []Owner{{Login: me.Username, Kind: "self"}}
 	opts := &gitlab.ListGroupsOptions{ListOptions: gitlab.ListOptions{PerPage: 100}, TopLevelOnly: gitlab.Ptr(true)}
 	for {
 		groups, resp, err := c.Groups.ListGroups(opts, gitlab.WithContext(ctx))
 		if err != nil {
-			return owners, fmt.Errorf("listing groups: %w", err)
+			err = fmt.Errorf("listing groups: %w", err)
+			return owners, err
 		}
 		for _, g := range groups {
 			owners = append(owners, Owner{Login: g.FullPath, Kind: "group"})
@@ -92,13 +100,15 @@ func gitlabOwners(ctx context.Context, c *gitlab.Client) ([]Owner, error) {
 func giteaOwners(c *gitea.Client) ([]Owner, error) {
 	me, _, err := c.GetMyUserInfo()
 	if err != nil {
-		return nil, fmt.Errorf("reading the token's account: %w", err)
+		err = fmt.Errorf("reading the token's account: %w", err)
+		return nil, err
 	}
 	owners := []Owner{{Login: me.UserName, Kind: "self"}}
 	for page := 1; ; page++ {
 		orgs, _, err := c.ListMyOrgs(gitea.ListOrgsOptions{ListOptions: gitea.ListOptions{Page: page, PageSize: 50}})
 		if err != nil {
-			return owners, fmt.Errorf("listing organizations: %w", err)
+			err = fmt.Errorf("listing organizations: %w", err)
+			return owners, err
 		}
 		for _, o := range orgs {
 			owners = append(owners, Owner{Login: o.Name, Kind: "org"})

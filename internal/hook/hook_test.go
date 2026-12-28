@@ -26,7 +26,8 @@ func TestRun(t *testing.T) {
 		},
 		Env: Env{Repo: "github.com/acme/app", Source: "/src/app", Agent: "agent-1"},
 	}
-	if err := r.Run(context.Background(), h); err != nil {
+	err := r.Run(context.Background(), h)
+	if err != nil {
 		t.Fatal(err)
 	}
 	got, _ := os.ReadFile(filepath.Join(dir, "env.txt"))
@@ -58,10 +59,12 @@ func TestRun_StopsAtTheFirstFailure(t *testing.T) {
 	if hookErr.Command != "seq 1 30; echo boom >&2; exit 3" || !strings.HasSuffix(hookErr.Tail, "30\nboom") || strings.Contains(hookErr.Tail, "\n20\n") {
 		t.Errorf("error = %+v", hookErr)
 	}
-	if _, err := os.Stat(filepath.Join(dir, "never")); err == nil {
+	_, err = os.Stat(filepath.Join(dir, "never"))
+	if err == nil {
 		t.Error("a command after the failure ran")
 	}
-	if log, _ := os.ReadFile(hookErr.Log); !strings.Contains(string(log), "1\n2\n") {
+	log, _ := os.ReadFile(hookErr.Log)
+	if !strings.Contains(string(log), "1\n2\n") {
 		t.Errorf("the log should hold all the output:\n%s", log)
 	}
 }
@@ -85,7 +88,8 @@ func TestRun_Timeout(t *testing.T) {
 func TestRun_NoInput(t *testing.T) {
 	r := Runner{LogDir: t.TempDir(), Timeout: 5 * time.Second}
 	h := Hook{Event: PostClone, Dir: t.TempDir(), Name: "x", Commands: []string{"read line || exit 0; exit 1"}}
-	if err := r.Run(context.Background(), h); err != nil {
+	err := r.Run(context.Background(), h)
+	if err != nil {
 		t.Fatalf("a command reading input should see none: %v", err)
 	}
 }
@@ -95,7 +99,8 @@ func TestTailBuffer(t *testing.T) {
 	for _, s := range []string{"abc", "defgh", "ij"} {
 		tb.Write([]byte(s))
 	}
-	if got := string(tb.buf); !strings.HasSuffix(got, "ghij") || len(got) > 8 {
+	got := string(tb.buf)
+	if !strings.HasSuffix(got, "ghij") || len(got) > 8 {
 		t.Errorf("buf = %q", got)
 	}
 }
@@ -108,10 +113,12 @@ func TestRun_LeavesTheCallersContext(t *testing.T) {
 	dir := t.TempDir()
 	h := Hook{Event: PostClone, Dir: dir, Name: "x", Env: Env{Repo: "github.com/a/b"},
 		Commands: []string{`printf '%s|%s|%s' "$GITSTEAD_PORT" "$GITSTEAD_WORKSPACE" "$GITSTEAD_REPO" > env.txt`}}
-	if err := (Runner{LogDir: t.TempDir()}).Run(context.Background(), h); err != nil {
+	err := (Runner{LogDir: t.TempDir()}).Run(context.Background(), h)
+	if err != nil {
 		t.Fatal(err)
 	}
-	if got, _ := os.ReadFile(filepath.Join(dir, "env.txt")); string(got) != "||github.com/a/b" {
+	got, _ := os.ReadFile(filepath.Join(dir, "env.txt"))
+	if string(got) != "||github.com/a/b" {
 		t.Errorf("env = %q", got)
 	}
 	for _, kv := range h.environ() {

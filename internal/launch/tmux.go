@@ -33,21 +33,27 @@ func (t *Tmux) Open(ctx context.Context, p Plan) error {
 	if err != nil {
 		return err
 	}
-	tmux := func(args ...string) (string, error) { return t.tmux(ctx, p.Host, args...) }
+	tmux := func(args ...string) (string, error) {
+		out, err := t.tmux(ctx, p.Host, args...)
+		return out, err
+	}
 	_, err = tmux("has-session", "-t", "="+session)
 	exists := err == nil
 	if exists && t.Opts.OnExists == "recreate" {
-		if _, err := tmux("kill-session", "-t", "="+session); err != nil {
+		_, err = tmux("kill-session", "-t", "="+session)
+		if err != nil {
 			return err
 		}
 		exists = false
 	}
 	if !exists || t.Opts.OnExists != "attach" {
-		if err := t.build(tmux, session, exists, p); err != nil {
+		err = t.build(tmux, session, exists, p)
+		if err != nil {
 			return err
 		}
 	}
-	return t.attach(ctx, p.Host, session)
+	err = t.attach(ctx, p.Host, session)
+	return err
 }
 
 // Print is the shell script that builds the plan's session from scratch and
@@ -80,9 +86,14 @@ func (t *Tmux) Print(p Plan) (string, error) {
 		default:
 			return "", nil
 		}
-		return fmt.Sprintf("@%d\t%%%d", windows, panes), nil
+		text := fmt.Sprintf("@%d\t%%%d", windows, panes)
+		return text, nil
 	}
-	if err := dry.build(func(args ...string) (string, error) { return dry.tmux(context.Background(), p.Host, args...) }, session, false, p); err != nil {
+	err = dry.build(func(args ...string) (string, error) {
+		out, err := dry.tmux(context.Background(), p.Host, args...)
+		return out, err
+	}, session, false, p)
+	if err != nil {
 		return "", err
 	}
 	attach := []string{"attach-session", "-t", "=" + session}
@@ -91,7 +102,8 @@ func (t *Tmux) Print(p Plan) (string, error) {
 	}
 	argv := runner{host: p.Host}.argv("tmux", attach...)
 	b.WriteString(strings.Join(argv, " ") + "\n")
-	return b.String(), nil
+	text := b.String()
+	return text, nil
 }
 
 func (t *Tmux) session(p Plan) (string, error) {
@@ -100,7 +112,8 @@ func (t *Tmux) session(p Plan) (string, error) {
 		return "", err
 	}
 	// tmux reads '.' and ':' in a target as window and pane separators.
-	return strings.NewReplacer(".", "-", ":", "-").Replace(name), nil
+	session := strings.NewReplacer(".", "-", ":", "-").Replace(name)
+	return session, nil
 }
 
 func (t *Tmux) tmux(ctx context.Context, host string, args ...string) (string, error) {
@@ -108,10 +121,12 @@ func (t *Tmux) tmux(ctx context.Context, host string, args ...string) (string, e
 		args = append([]string{"-L", t.Opts.Socket}, args...)
 	}
 	if t.run != nil {
-		return t.run(ctx, host, args...)
+		out, err := t.run(ctx, host, args...)
+		return out, err
 	}
 	out, err := runner{host: host}.output(ctx, nil, "tmux", args...)
-	return strings.TrimSpace(string(out)), err
+	text := strings.TrimSpace(string(out))
+	return text, err
 }
 
 type tmuxWindow struct {
@@ -158,7 +173,8 @@ func (t *Tmux) build(tmux func(...string) (string, error), session string, exist
 			env := []string{"-e", "GITSTEAD_LAUNCHER=tmux", "-c", a.Dir}
 			format := []string{"-P", "-F", "#{window_id}\t#{pane_id}"}
 			var args []string
-			switch w := windows[name]; {
+			w := windows[name]
+			switch {
 			case !created:
 				args = append(append(append([]string{"new-session", "-d", "-s", session, "-n", name, "-x", "250", "-y", "50"}, env...), format...), a.Command)
 			case w == nil:
@@ -173,9 +189,10 @@ func (t *Tmux) build(tmux func(...string) (string, error), session string, exist
 			created = true
 			windowID, paneID, ok := strings.Cut(out, "\t")
 			if !ok {
-				return fmt.Errorf("tmux %s printed %q, not a window and pane", args[0], out)
+				err = fmt.Errorf("tmux %s printed %q, not a window and pane", args[0], out)
+				return err
 			}
-			if w := windows[name]; w != nil {
+			if w != nil {
 				w.panes++
 			} else {
 				windows[name] = &tmuxWindow{id: windowID, panes: 1}
@@ -192,7 +209,8 @@ func (t *Tmux) build(tmux func(...string) (string, error), session string, exist
 			// the next.
 			steps = append(steps, []string{"select-layout", "-t", windowID, t.Opts.Layout})
 			for _, s := range steps {
-				if _, err := tmux(s...); err != nil {
+				_, err = tmux(s...)
+				if err != nil {
 					return err
 				}
 			}
@@ -208,7 +226,8 @@ func (t *Tmux) build(tmux func(...string) (string, error), session string, exist
 			// Agents set the terminal title; the pane keeps the agent's name.
 			{"set-option", "-w", "-t", id, "allow-set-title", "off"},
 		} {
-			if _, err := tmux(s...); err != nil {
+			_, err := tmux(s...)
+			if err != nil {
 				return err
 			}
 		}
@@ -220,14 +239,16 @@ func (t *Tmux) build(tmux func(...string) (string, error), session string, exist
 // that workspace's next one with room; with WindowPer agent, its own.
 func (t *Tmux) windowFor(windows map[string]*tmuxWindow, workspace, agent string) string {
 	if t.Opts.WindowPer == "agent" {
-		return workspace + "/" + agent
+		text := workspace + "/" + agent
+		return text
 	}
 	for n := 1; ; n++ {
 		name := workspace
 		if n > 1 {
 			name = fmt.Sprintf("%s-%d", workspace, n)
 		}
-		if w := windows[name]; w == nil || w.panes < t.Opts.MaxPanes {
+		w := windows[name]
+		if w == nil || w.panes < t.Opts.MaxPanes {
 			return name
 		}
 	}
@@ -254,5 +275,6 @@ func (t *Tmux) attach(ctx context.Context, host, session string) error {
 	if t.Opts.Socket != "" {
 		args = append([]string{"-L", t.Opts.Socket}, args...)
 	}
-	return t.Env.Exec(runner{host: host}.argv("tmux", args...))
+	err := t.Env.Exec(runner{host: host}.argv("tmux", args...))
+	return err
 }

@@ -72,7 +72,8 @@ func (c Checker) Check(ctx context.Context, cfg *config.Config) []Check {
 
 	keys := sshKeyRefs(cfg)
 	for _, k := range keys {
-		if _, err := os.Stat(k.path); err != nil {
+		_, err := os.Stat(k.path)
+		if err != nil {
 			add(Fail, "%s: ssh_key not found (%s)", k.where, k.path)
 		} else {
 			add(Pass, "%s: ssh_key present (%s)", k.where, k.path)
@@ -91,7 +92,8 @@ func (c Checker) Check(ctx context.Context, cfg *config.Config) []Check {
 		}
 		switch a.Signing.Mode {
 		case "required":
-			if err := gitops.TestSign(ctx, reconcile.AccountConfig(a)); err != nil {
+			err := gitops.TestSign(ctx, reconcile.AccountConfig(a))
+			if err != nil {
 				add(Fail, "account %q: signing is required but a test signature failed: %v", a.Name, err)
 			} else {
 				add(Pass, "account %q: signs commits and tags (%s) without a terminal", a.Name, a.Signing.SigningFormat())
@@ -110,11 +112,14 @@ func (c Checker) probeKey(ctx context.Context, a *config.Account, host string) C
 	m := sshGreeting.FindSubmatch(out)
 	switch {
 	case m == nil:
-		return Check{Warn, fmt.Sprintf("account %q: couldn't confirm %s on %s: %s", a.Name, key, host, firstLine(out))}
+		check := Check{Warn, fmt.Sprintf("account %q: couldn't confirm %s on %s: %s", a.Name, key, host, firstLine(out))}
+		return check
 	case len(a.Owners) > 0 && !strings.EqualFold(string(m[1]), a.Owners[0]):
-		return Check{Warn, fmt.Sprintf("account %q: %s authenticates as %s on %s, not %s", a.Name, key, m[1], host, a.Owners[0])}
+		check := Check{Warn, fmt.Sprintf("account %q: %s authenticates as %s on %s, not %s", a.Name, key, m[1], host, a.Owners[0])}
+		return check
 	default:
-		return Check{Pass, fmt.Sprintf("account %q: %s authenticates as %s on %s", a.Name, key, m[1], host)}
+		check := Check{Pass, fmt.Sprintf("account %q: %s authenticates as %s on %s", a.Name, key, m[1], host)}
+		return check
 	}
 }
 
@@ -168,7 +173,8 @@ func sshKeyRefs(cfg *config.Config) []sshKeyRef {
 
 func firstLine(b []byte) string {
 	s := strings.TrimSpace(string(b))
-	if i := strings.IndexByte(s, '\n'); i >= 0 {
+	i := strings.IndexByte(s, '\n')
+	if i >= 0 {
 		s = s[:i]
 	}
 	if s == "" {

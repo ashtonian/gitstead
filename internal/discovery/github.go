@@ -46,7 +46,8 @@ func newGHClient(token, rawURL string, apiTimeout time.Duration) (*github.Client
 	}
 	client, err := github.NewClient(opts...)
 	if err != nil {
-		return nil, fmt.Errorf("creating github client: %w", err)
+		err = fmt.Errorf("creating github client: %w", err)
+		return nil, err
 	}
 	return client, nil
 }
@@ -58,8 +59,10 @@ func hostFromURL(rawURL, fallback string) string {
 	if rawURL == "" {
 		return fallback
 	}
-	if u, err := url.Parse(rawURL); err == nil && u.Hostname() != "" {
-		return u.Hostname()
+	u, err := url.Parse(rawURL)
+	if err == nil && u.Hostname() != "" {
+		hostname := u.Hostname()
+		return hostname
 	}
 	return fallback
 }
@@ -84,7 +87,8 @@ func (c *ghCore) list(ctx context.Context, scope Scope, rule config.DiscoveryRul
 	switch scope.Kind {
 	case ScopeQuery:
 		repos, incomplete, err := c.searchRepos(ctx, scope.Value)
-		return repos, allFiltersApplied(), incomplete, err
+		applied := allFiltersApplied()
+		return repos, applied, incomplete, err
 	case ScopeOrg:
 		repos, err := c.listByOrg(ctx, scope.Value)
 		return repos, applied, nil, err
@@ -116,7 +120,8 @@ func (c *ghCore) searchRepos(ctx context.Context, query string) ([]*github.Repos
 	for {
 		result, resp, err := c.client.Search.Repositories(ctx, query, opts)
 		if err != nil {
-			return nil, nil, fmt.Errorf("searching repos: %w", err)
+			err = fmt.Errorf("searching repos: %w", err)
+			return nil, nil, err
 		}
 		all = append(all, result.Repositories...)
 		total = result.GetTotal()
@@ -145,7 +150,8 @@ func (c *ghCore) listByOrg(ctx context.Context, org string) ([]*github.Repositor
 	for {
 		repos, resp, err := c.client.Repositories.ListByOrg(ctx, org, opts)
 		if err != nil {
-			return nil, fmt.Errorf("listing repos for org %s: %w", org, err)
+			err = fmt.Errorf("listing repos for org %s: %w", org, err)
+			return nil, err
 		}
 		all = append(all, repos...)
 		if resp.NextPage == 0 {
@@ -162,7 +168,8 @@ func (c *ghCore) listByUser(ctx context.Context, user string) ([]*github.Reposit
 	for {
 		repos, resp, err := c.client.Repositories.ListByUser(ctx, user, opts)
 		if err != nil {
-			return nil, fmt.Errorf("listing repos for user %s: %w", user, err)
+			err = fmt.Errorf("listing repos for user %s: %w", user, err)
+			return nil, err
 		}
 		all = append(all, repos...)
 		if resp.NextPage == 0 {
@@ -183,7 +190,8 @@ func (c *ghCore) listAuthenticated(ctx context.Context, visibility, affiliation 
 	for {
 		repos, resp, err := c.client.Repositories.ListByAuthenticatedUser(ctx, opts)
 		if err != nil {
-			return nil, fmt.Errorf("listing repos for authenticated user: %w", err)
+			err = fmt.Errorf("listing repos for authenticated user: %w", err)
+			return nil, err
 		}
 		all = append(all, repos...)
 		if resp.NextPage == 0 {
@@ -233,14 +241,16 @@ func (c *ghCore) toRepo(r *github.Repository) Repo {
 // enrichLanguages fills Repo.Languages from the per-repo languages endpoint,
 // concurrently and best-effort (per-repo failures are joined, not fatal).
 func (c *ghCore) enrichLanguages(ctx context.Context, repos []Repo, concurrency int) error {
-	return enrichConcurrent(ctx, repos, concurrency, func(ctx context.Context, r *Repo) error {
+	err := enrichConcurrent(ctx, repos, concurrency, func(ctx context.Context, r *Repo) error {
 		langs, _, err := c.client.Repositories.ListLanguages(ctx, r.Owner, r.Name)
 		if err != nil {
-			return fmt.Errorf("listing languages: %w", err)
+			err = fmt.Errorf("listing languages: %w", err)
+			return err
 		}
 		r.Languages = mapKeys(langs)
 		return nil
 	})
+	return err
 }
 
 // GitHubProvider discovers repos from GitHub or GitHub Enterprise.
@@ -258,13 +268,14 @@ func NewGitHubProvider(cfg config.Provider, apiTimeout time.Duration) (*GitHubPr
 	if err != nil {
 		return nil, err
 	}
-	return &GitHubProvider{core: &ghCore{
+	provider := &GitHubProvider{core: &ghCore{
 		name:               cfg.Name,
 		client:             client,
 		host:               hostFromURL(cfg.URL, "github.com"),
 		inlineTopics:       true,
 		pushSelfVisibility: true,
-	}}, nil
+	}}
+	return provider, nil
 }
 
 func (g *GitHubProvider) Name() string { return g.core.name }
@@ -274,18 +285,20 @@ func (g *GitHubProvider) Discover(ctx context.Context, rule config.DiscoveryRule
 	if err != nil {
 		return ProviderResult{}, err
 	}
-	return ProviderResult{
+	result := ProviderResult{
 		Repos:        repos,
 		Applied:      applied,
 		Capabilities: Capabilities{CanEnrichLanguages: true},
 		Incomplete:   incomplete,
-	}, nil
+	}
+	return result, nil
 }
 
 // EnrichLanguages fills in each repo's languages, one API call per repo, at
 // most concurrency at once; only rules that filter on language need it.
 func (g *GitHubProvider) EnrichLanguages(ctx context.Context, repos []Repo, concurrency int) error {
-	return g.core.enrichLanguages(ctx, repos, concurrency)
+	err := g.core.enrichLanguages(ctx, repos, concurrency)
+	return err
 }
 
 // EnrichTopics is a no-op for GitHub; topics are returned inline.
