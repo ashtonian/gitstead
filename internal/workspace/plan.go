@@ -34,9 +34,6 @@ const (
 
 // Scope selects what Compute plans.
 type Scope struct {
-	// Repos plans every tracked repo too, from Discovery.
-	Repos     bool
-	Discovery reconcile.Scope
 	// Only limits the workspaces planned; nil plans all of them.
 	Only func(name string) bool
 	// Extra are workspaces given on the command line, planned as declared
@@ -52,16 +49,15 @@ func (s Scope) covers(name string) bool {
 	return covered
 }
 
-// Compute plans what config asks of workspaces and, with scope.Repos, of
-// tracked repos. Repos a workspace names by path or URL that aren't tracked
-// yet are tracked first, adopted where they are or cloned. Workspace actions
-// are serial, after the repo actions; see Apply.
-func (pl *Planner) Compute(ctx context.Context, cfg *config.Config, scope Scope) *plan.Plan {
+// Compute plans what config asks of the workspaces scope covers and of the
+// repos in wanted; blockedRepos are those config asks for that can't be had
+// (package reconcile works out both). Repos a workspace names by path or URL that
+// aren't tracked yet are tracked first, adopted where they are or cloned.
+// Workspace actions are serial, after the repo actions; see Apply.
+func (pl *Planner) Compute(ctx context.Context, cfg *config.Config, wanted map[string]reconcile.Repo, blockedRepos []plan.Blocked, scope Scope) *plan.Plan {
 	desired := map[string]reconcile.Repo{}
-	var blocked []plan.Blocked
-	if scope.Repos {
-		desired, blocked = reconcile.Repos(cfg, pl.st, scope.Discovery.Discovered, scope.Discovery.Rules)
-	}
+	maps.Copy(desired, wanted)
+	blocked := slices.Clone(blockedRepos)
 	decls := declarations(cfg, scope)
 	blocked = append(blocked, trackReferenced(ctx, cfg, pl.st, desired, decls)...)
 	projected := reconcile.Projected(pl.st, desired)
@@ -90,7 +86,7 @@ func (pl *Planner) Apply(ctx context.Context, cfg *config.Config, p *plan.Plan, 
 		}
 	}
 	results := repos.Apply(ctx, pl.update, cfg.Concurrency, include)
-	_, fresh := pl.Compute(ctx, cfg, Scope{Only: scope.Only, Extra: scope.Extra, Grow: scope.Grow}).Split()
+	_, fresh := pl.Compute(ctx, cfg, nil, nil, scope).Split()
 	applied := fresh.Apply(ctx, pl.update, cfg.Concurrency, func(a plan.Action) bool {
 		applies := include(a) && (!a.Disruptive || shown[a.Identity()])
 		return applies

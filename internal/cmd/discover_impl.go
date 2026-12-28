@@ -65,7 +65,7 @@ func (c *DiscoverCmd) Run(ctx context.Context, rt *Runtime) error {
 	var applyErr error
 	safe := 0
 	if c.Apply {
-		applyErr = changesOutcome(applyAuto(ctx, rt, cfg, st, planned, plan.Safe), planned)
+		applyErr = changesOutcome(applyAuto(ctx, rt, cfg, st, planned, plan.Safe))
 		doc.Changes = &rt.changes
 	} else {
 		safe = printPlan(rt.Out, rt.home(), planned, "safe")

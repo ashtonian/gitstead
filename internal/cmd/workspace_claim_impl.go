@@ -18,7 +18,6 @@ import (
 	"github.com/ashtonian/gitstead/internal/gitops"
 	"github.com/ashtonian/gitstead/internal/hook"
 	"github.com/ashtonian/gitstead/internal/pathutil"
-	"github.com/ashtonian/gitstead/internal/plan"
 	"github.com/ashtonian/gitstead/internal/state"
 	"github.com/ashtonian/gitstead/internal/workspace"
 )
@@ -407,7 +406,8 @@ func failsEveryReplica(ctx context.Context, err error) bool {
 // archives starting afresh made, recorded already, failing or not.
 func readyReplica(ctx context.Context, rt *Runtime, cfg *config.Config, st *state.State, name string, picked *workspace.Picked, reclaimed bool) (bool, []state.ArchiveEntry, error) {
 	if picked.New {
-		err := makeReplica(ctx, rt, cfg, st, name, picked.Agent)
+		made, err := rt.converger(ctx, cfg, st).MakeReplica(ctx, name, picked.Agent)
+		rt.noteChanges(made)
 		if err != nil {
 			return false, nil, err
 		}
@@ -511,55 +511,6 @@ func fetchReplica(ctx context.Context, cfg *config.Config, st *state.State, spec
 	}
 	err := errors.Join(errs...)
 	return err
-}
-
-// makeReplica makes the copies of agent's new replica of workspace name,
-// which a claim holds, as ws ensure makes missing copies, and nothing else
-// of the workspace.
-func makeReplica(ctx context.Context, rt *Runtime, cfg *config.Config, st *state.State, name, agent string) error {
-	decl := cfg.FindWorkspace(name)
-	if decl == nil {
-		err := fmt.Errorf("workspace %q isn't declared in config, so it has no max_agents to grow to", name)
-		return err
-	}
-	scope := workspace.Scope{
-		Only: func(n string) bool {
-			same := n == name
-			return same
-		},
-		Grow: map[string][]string{name: {agent}},
-	}
-	prefix := name + "/" + agent
-	include := func(a plan.Action) bool {
-		mine := a.Target == prefix || strings.HasPrefix(a.Target, prefix+"/")
-		included := mine && plan.Safe(a)
-		return included
-	}
-	planner := rt.workspacePlanner(cfg, st)
-	planned := planner.Compute(ctx, cfg, scope)
-	results := planner.Apply(ctx, cfg, planned, scope, include)
-	rt.noteChanges(ctx, planned, results)
-	var errs []error
-	for _, r := range results {
-		if r.Err != nil && include(r.Action) {
-			errs = append(errs, fmt.Errorf("%s: %w", r.Action.Target, r.Err))
-		}
-	}
-	for _, b := range planned.Blocked {
-		if b.Target == prefix || strings.HasPrefix(b.Target, prefix+"/") {
-			errs = append(errs, fmt.Errorf("%s: %s", b.Target, b.Reason))
-		}
-	}
-	err := errors.Join(errs...)
-	if err != nil {
-		return err
-	}
-	made := st.Workspaces[name].Replica(agent)
-	if made == nil {
-		err = fmt.Errorf("no copy of %s was made", prefix)
-		return err
-	}
-	return nil
 }
 
 // startAfresh puts each copy of agent's replica, fetched, back on the

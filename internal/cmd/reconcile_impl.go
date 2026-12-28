@@ -5,10 +5,9 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"strings"
 
 	"github.com/ashtonian/gitstead/internal/config"
-	"github.com/ashtonian/gitstead/internal/discovery"
+	"github.com/ashtonian/gitstead/internal/converge"
 	"github.com/ashtonian/gitstead/internal/human"
 	"github.com/ashtonian/gitstead/internal/plan"
 	"github.com/ashtonian/gitstead/internal/reconcile"
@@ -35,17 +34,18 @@ func (c *PlanCmd) Run(ctx context.Context, rt *Runtime) error {
 	if err != nil {
 		return err
 	}
-	planned, _, err := fullPlan(ctx, rt.Err, cfg, rt.workspacePlanner(cfg, st))
+	planned, err := rt.converger(ctx, cfg, st).Everything(ctx)
 	if err != nil {
 		return err
 	}
+	warnFailedRules(rt.Err, planned)
 	if rt.JSON {
-		err = rt.Emit(planned)
+		err = rt.Emit(planned.Plan)
 		return err
 	}
-	automatic := printPlan(rt.Out, rt.home(), planned, cfg.Reconcile.Auto)
-	if len(planned.Actions) > 0 {
-		fmt.Fprintf(rt.Out, "\nsync applies %d of %d on its own (reconcile.auto: %s); `gitstead apply` makes them all.\n", automatic, len(planned.Actions), cfg.Reconcile.Auto)
+	automatic := printPlan(rt.Out, rt.home(), planned.Plan, cfg.Reconcile.Auto)
+	if len(planned.Plan.Actions) > 0 {
+		fmt.Fprintf(rt.Out, "\nsync applies %d of %d on its own (reconcile.auto: %s); `gitstead apply` makes them all.\n", automatic, len(planned.Plan.Actions), cfg.Reconcile.Auto)
 	}
 	return nil
 }
@@ -62,18 +62,19 @@ func (c *ApplyCmd) Run(ctx context.Context, rt *Runtime) error {
 		return err
 	}
 
-	planner := rt.workspacePlanner(cfg, st)
-	planned, scope, err := fullPlan(ctx, rt.Err, cfg, planner)
+	planner := rt.converger(ctx, cfg, st)
+	planned, err := planner.Everything(ctx)
 	if err != nil {
 		return err
 	}
-	printPlan(rt.Out, rt.home(), planned, "all")
-	if len(planned.Actions) == 0 {
-		rt.noteChanges(ctx, planned, nil)
-		err = rt.finishChanges(blockedErr(planned))
+	warnFailedRules(rt.Err, planned)
+	printPlan(rt.Out, rt.home(), planned.Plan, "all")
+	if len(planned.Plan.Actions) == 0 {
+		rt.noteChanges(converge.Applied{Plan: planned.Plan})
+		err = rt.finishChanges(blockedErr(planned.Plan))
 		return err
 	}
-	n := planned.Disruptive()
+	n := planned.Plan.Disruptive()
 	if n > 0 && !c.Yes {
 		if rt.JSON {
 			err = fmt.Errorf("%d changes move or remove directories; --json needs --yes to make them", n)
@@ -85,82 +86,45 @@ func (c *ApplyCmd) Run(ctx context.Context, rt *Runtime) error {
 			return nil
 		}
 	}
-	results := planner.Apply(ctx, cfg, planned, scope, plan.All)
-	rt.noteChanges(ctx, planned, results)
-	printResults(rt.Out, rt.Err, rt.home(), results, resultsSummary)
-	err = rt.finishChanges(changesOutcome(results, planned))
+	applied := planner.Apply(ctx, planned, plan.All)
+	rt.noteChanges(applied)
+	printResults(rt.Out, rt.Err, rt.home(), applied.Results, resultsSummary)
+	err = rt.finishChanges(changesOutcome(applied))
 	return err
 }
 
-// fullPlan discovers and plans every repo and workspace.
-func fullPlan(ctx context.Context, errOut io.Writer, cfg *config.Config, planner *workspace.Planner) (*plan.Plan, workspace.Scope, error) {
-	results, discovered, err := discovery.RunDiscovery(ctx, cfg, "", "")
-	if err != nil {
-		return nil, workspace.Scope{}, err
+// warnFailedRules says which discovery rules failed as planned was made.
+func warnFailedRules(errOut io.Writer, planned converge.Plan) {
+	for _, r := range planned.FailedRules {
+		fmt.Fprintf(errOut, "warning: rule %s failed, its repos are left as they are: %v\n", r.Rule, r.Err)
 	}
-	for _, r := range results {
-		if r.Err != nil {
-			fmt.Fprintf(errOut, "warning: rule %s failed, its repos are left as they are: %v\n", r.Rule, r.Err)
-		}
-	}
-	scope := workspace.Scope{
-		Repos:     true,
-		Discovery: reconcile.Scope{Discovered: discovered, Rules: discovery.StaleScopeOf(results, "", "")},
-	}
-	planned := planner.Compute(ctx, cfg, scope)
-	return planned, scope, nil
 }
 
-// applyAuto applies what reconcile.auto allows, prints what happened and
-// what is left, and returns the failures.
-func applyAuto(ctx context.Context, rt *Runtime, cfg *config.Config, st *state.State, planned *plan.Plan, include func(plan.Action) bool) []plan.Result {
-	results := planned.Apply(ctx, stateUpdater(cfg, st), cfg.Concurrency, include)
-	reportApplied(ctx, rt, planned, results, include)
-	return results
+// applyAuto applies what include allows of planned, a plan of repos, and
+// prints what happened and what is left.
+func applyAuto(ctx context.Context, rt *Runtime, cfg *config.Config, st *state.State, planned *plan.Plan, include func(plan.Action) bool) converge.Applied {
+	applied := rt.converger(ctx, cfg, st).Apply(ctx, converge.RepoPlan(planned), include)
+	reportApplied(rt, applied, include)
+	return applied
 }
 
-// reportApplied logs and prints the results of applying what include
-// selects of plan, and what is left.
-func reportApplied(ctx context.Context, rt *Runtime, planned *plan.Plan, results []plan.Result, include func(plan.Action) bool) {
-	rt.noteChanges(ctx, planned, results)
+// reportApplied prints how applying what include selects of a plan went, and
+// what is left of it, and keeps it for --json.
+func reportApplied(rt *Runtime, applied converge.Applied, include func(plan.Action) bool) {
+	rt.noteChanges(applied)
 	if rt.Quiet {
-		printResults(rt.Out, rt.Err, rt.home(), results, resultsQuiet)
+		printResults(rt.Out, rt.Err, rt.home(), applied.Results, resultsQuiet)
 		return
 	}
-	printResults(rt.Out, rt.Err, rt.home(), results, resultsEach)
-	printPending(rt.Out, rt.home(), planned, include)
+	printResults(rt.Out, rt.Err, rt.home(), applied.Results, resultsEach)
+	printPending(rt.Out, rt.home(), applied.Plan, include)
 }
 
 // changesOutcome is the outcome of applying a plan: each failed or blocked
 // change counts against the changes attempted.
-func changesOutcome(results []plan.Result, planned *plan.Plan) error {
-	err := outcomeOf(changeErrors(results, planned), len(results)+len(planned.Blocked), "changes failed or could not be made")
+func changesOutcome(applied converge.Applied) error {
+	err := outcomeOf(applied.Errors(), applied.Attempted(), "changes failed or could not be made")
 	return err
-}
-
-// changeErrors are why changes failed: each failed change's error, a change
-// skipped for an earlier failure of its target taking that failure's, and
-// each blocked change's reason.
-func changeErrors(results []plan.Result, planned *plan.Plan) []error {
-	var errs []error
-	first := map[string]error{}
-	for _, r := range results {
-		if r.Err == nil {
-			continue
-		}
-		err := r.Err
-		cause, ok := first[r.Action.Target]
-		if ok && errors.Is(err, plan.ErrSkipped) {
-			err = cause
-		} else if !ok {
-			first[r.Action.Target] = err
-		}
-		errs = append(errs, err)
-	}
-	for _, b := range planned.Blocked {
-		errs = append(errs, errors.New(b.Reason))
-	}
-	return errs
 }
 
 // confirm asks question on the terminal; false when there is none to ask on.
@@ -279,14 +243,6 @@ func printResults(out, errOut io.Writer, home string, results []plan.Result, sty
 func blockedErr(p *plan.Plan) error {
 	err := outcome(len(p.Blocked), len(p.Blocked), "changes could not be made")
 	return err
-}
-
-func logResults(ctx context.Context, rt *Runtime, results []plan.Result) {
-	for _, r := range results {
-		if r.Err == nil {
-			rt.journal(ctx).Record(ctx, string(r.Action.Kind), r.Action.Target, strings.TrimSpace(r.Action.From+" -> "+r.Action.To))
-		}
-	}
 }
 
 func describeAction(a plan.Action, home string) string {

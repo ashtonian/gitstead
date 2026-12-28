@@ -72,6 +72,8 @@ var purePackages = map[string]string{
 var allowedCalls = map[string]string{
 	"pathutil.OnDisk":     "reads one path",
 	"pathutil.Resolved":   "reads one path's symlinks",
+	"plan.AutoFilter":     "pure",
+	"plan.Safe":           "pure",
 	"scheduler.Kind":      "a conversion to a string type",
 	"workspace.AgentRuns": "reads the leases of a workspace's agents",
 	"workspace.InUse":     "pure",

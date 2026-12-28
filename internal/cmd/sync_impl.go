@@ -89,8 +89,8 @@ func (c *SyncCmd) Run(ctx context.Context, rt *Runtime) error {
 		}
 	}
 	planned := repoPlanner(cfg, st).Compute(ctx, cfg, st, scope)
-	changes := applyAuto(ctx, rt, cfg, st, planned, plan.AutoFilter(cfg.Reconcile.Auto))
-	changeErrs, changesTried := changeErrors(changes, planned), len(changes)+len(planned.Blocked)
+	applied := applyAuto(ctx, rt, cfg, st, planned, plan.AutoFilter(cfg.Reconcile.Auto))
+	changeErrs, changesTried := applied.Errors(), applied.Attempted()
 
 	// Judge staleness only if every rule succeeded. On a partial failure the
 	// discovered set is incomplete, and marking the missing repos stale (or

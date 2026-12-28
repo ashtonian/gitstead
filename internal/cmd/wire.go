@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 
 	"github.com/ashtonian/gitstead/internal/config"
+	"github.com/ashtonian/gitstead/internal/converge"
 	"github.com/ashtonian/gitstead/internal/hook"
 	"github.com/ashtonian/gitstead/internal/logfile"
 	"github.com/ashtonian/gitstead/internal/oplog"
@@ -186,11 +187,11 @@ func repoPlanner(cfg *config.Config, st *state.State) *reconcile.Planner {
 	return planner
 }
 
-// workspacePlanner plans the workspaces st records and cfg declares. Its
-// changes are saved to st one at a time under the state lock, so other
+// converger plans across the repos and workspaces of cfg and st, and applies
+// plans. A change is saved to st one at a time under the state lock, so other
 // gitstead runs keep working while a plan applies: the caller must not hold
 // that lock itself.
-func (rt *Runtime) workspacePlanner(cfg *config.Config, st *state.State) *workspace.Planner {
+func (rt *Runtime) converger(ctx context.Context, cfg *config.Config, st *state.State) *converge.Planner {
 	opts := workspace.PlannerOptions{
 		Hooks:      hookRunner(cfg, st, nil),
 		Timeouts:   planTimeouts(cfg),
@@ -199,7 +200,9 @@ func (rt *Runtime) workspacePlanner(cfg *config.Config, st *state.State) *worksp
 		IgnoredFor: cfg.IgnoredFor,
 		Now:        rt.Now,
 	}
-	planner := workspace.NewPlanner(repoPlanner(cfg, st), st, stateUpdater(cfg, st), opts)
+	update := stateUpdater(cfg, st)
+	workspaces := workspace.NewPlanner(repoPlanner(cfg, st), st, update, opts)
+	planner := converge.NewPlanner(cfg, st, update, workspaces, rt.journal(ctx))
 	return planner
 }
 

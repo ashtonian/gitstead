@@ -88,19 +88,23 @@ func (w *world) update(ctx context.Context, change func(*state.State) error) err
 	return err
 }
 
-func (w *world) scope() workspace.Scope {
+// compute plans every repo discovered and every workspace.
+func (w *world) compute() *plan.Plan {
 	w.t.Helper()
-	results, discovered, err := discovery.RunDiscovery(context.Background(), w.cfg, "", "")
+	ctx := context.Background()
+	results, discovered, err := discovery.RunDiscovery(ctx, w.cfg, "", "")
 	if err != nil {
 		w.t.Fatal(err)
 	}
-	scope := workspace.Scope{Repos: true, Discovery: reconcile.Scope{Discovered: discovered, Rules: discovery.StaleScopeOf(results, "", "")}}
-	return scope
+	rules := discovery.StaleScopeOf(results, "", "")
+	desired, blocked := reconcile.Repos(w.cfg, w.st, discovered, rules)
+	p := w.planner().Compute(ctx, w.cfg, desired, blocked, workspace.Scope{})
+	return p
 }
 
 func (w *world) plan() *plan.Plan {
 	w.t.Helper()
-	p := w.planner().Compute(context.Background(), w.cfg, w.scope())
+	p := w.compute()
 	if len(p.Blocked) > 0 {
 		w.t.Fatalf("blocked: %+v", p.Blocked)
 	}
@@ -109,7 +113,7 @@ func (w *world) plan() *plan.Plan {
 
 func (w *world) apply(p *plan.Plan, include func(plan.Action) bool) []plan.Result {
 	w.t.Helper()
-	results := w.applyIn(w.scope(), p, include)
+	results := w.applyIn(workspace.Scope{}, p, include)
 	return results
 }
 
@@ -437,7 +441,7 @@ func TestApply_FlagsWorkspaceKeepsCopiesNotYetMade(t *testing.T) {
 	w.cfg.Repos = []config.ManualRepo{{URL: bareRemote(t, root, "app")}}
 	w.converge()
 	flags := workspace.Scope{Extra: []config.Workspace{{Name: "app", Repos: []string{"local/remotes/app"}, Agents: 1}}}
-	p := w.planner().Compute(ctx, w.cfg, flags)
+	p := w.planner().Compute(ctx, w.cfg, nil, nil, flags)
 	assertKinds(t, p, "create-workspace", "create-copy")
 
 	release, err := gitops.LockRepo(ctx, w.st.Repos["local/remotes/app"].LocalPath, true, 0)
@@ -456,7 +460,7 @@ func TestApply_FlagsWorkspaceKeepsCopiesNotYetMade(t *testing.T) {
 	}
 
 	w.tolerate = false
-	again := w.planner().Compute(ctx, w.cfg, workspace.Scope{})
+	again := w.planner().Compute(ctx, w.cfg, nil, nil, workspace.Scope{})
 	assertKinds(t, again, "create-copy")
 	note := again.Actions[0].Note
 	if note != "not made yet" {
@@ -467,7 +471,7 @@ func TestApply_FlagsWorkspaceKeepsCopiesNotYetMade(t *testing.T) {
 	if !gitops.HasGitDir(copyPath) || w.st.Workspaces["app"].Replicas[0].Copies[0].CopyID == "" {
 		t.Errorf("the copy at %s wasn't made and recorded: %+v", copyPath, w.st.Workspaces["app"])
 	}
-	p = w.planner().Compute(ctx, w.cfg, workspace.Scope{})
+	p = w.planner().Compute(ctx, w.cfg, nil, nil, workspace.Scope{})
 	if !p.Empty() {
 		t.Errorf("a further plan should be empty: %+v", p)
 	}
@@ -487,7 +491,7 @@ func TestPlan_BlocksAnOccupiedPath(t *testing.T) {
 	}
 	writeFile(t, filepath.Join(occupied, "file"), "x")
 	w.cfg.Workspaces = []config.Workspace{{Name: "app", Repos: []string{"local/remotes/app"}}}
-	p := w.planner().Compute(context.Background(), w.cfg, w.scope())
+	p := w.compute()
 	if len(p.Blocked) != 1 || p.Blocked[0].Target != "app/agent-1" {
 		t.Fatalf("blocked = %+v", p.Blocked)
 	}
@@ -518,7 +522,7 @@ func TestPlan_ClonesOfAPartialRepoAreBlocked(t *testing.T) {
 
 	filter := "blob:none"
 	w.cfg.Overrides = []config.Override{{Repos: []string{"local/remotes/app"}, Clone: &config.CloneOverride{Filter: &filter}}}
-	p := w.planner().Compute(context.Background(), w.cfg, w.scope())
+	p := w.compute()
 	if len(p.Blocked) != 1 || !strings.Contains(p.Blocked[0].Reason, "clone.filter") {
 		t.Fatalf("blocked = %+v", p.Blocked)
 	}
@@ -526,7 +530,7 @@ func TestPlan_ClonesOfAPartialRepoAreBlocked(t *testing.T) {
 	// A clone made partial by hand is caught on disk.
 	w.cfg.Overrides = nil
 	mustGit(t, w.st.Repos["local/remotes/app"].LocalPath, "config", "remote.origin.promisor", "true")
-	p = w.planner().Compute(context.Background(), w.cfg, w.scope())
+	p = w.compute()
 	if len(p.Blocked) != 1 || !strings.Contains(p.Blocked[0].Reason, "is partial") {
 		t.Fatalf("blocked = %+v", p.Blocked)
 	}
@@ -638,7 +642,7 @@ func TestPlan_LeavesAnUnfinishedRetirement(t *testing.T) {
 		t.Fatalf("retired = %+v", r)
 	}
 
-	p := w.planner().Compute(context.Background(), w.cfg, w.scope())
+	p := w.compute()
 	if len(p.Actions) != 0 || len(p.Blocked) != 1 || p.Blocked[0].Target != "app/agent-1" || !strings.Contains(p.Blocked[0].Reason, "ws retire app agent-1") {
 		t.Fatalf("plan = %+v, want agent-1 left to ws retire", p)
 	}

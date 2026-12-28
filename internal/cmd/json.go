@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 
+	"github.com/ashtonian/gitstead/internal/converge"
 	"github.com/ashtonian/gitstead/internal/gitops"
 	"github.com/ashtonian/gitstead/internal/human"
 	"github.com/ashtonian/gitstead/internal/plan"
@@ -37,13 +38,12 @@ type changeJSON struct {
 	Error   string `json:"error,omitempty"`
 }
 
-// noteChanges logs what applying plan did and keeps it for --json.
-func (rt *Runtime) noteChanges(ctx context.Context, planned *plan.Plan, results []plan.Result) {
-	logResults(ctx, rt, results)
+// noteChanges keeps what applying a plan did for --json.
+func (rt *Runtime) noteChanges(applied converge.Applied) {
 	if rt.changes.Changes == nil {
 		rt.changes.Changes = []changeJSON{}
 	}
-	for _, r := range results {
+	for _, r := range applied.Results {
 		ch := changeJSON{Action: r.Action, OK: r.Err == nil, Info: r.Info}
 		switch {
 		case errors.Is(r.Err, plan.ErrSkipped):
@@ -53,10 +53,8 @@ func (rt *Runtime) noteChanges(ctx context.Context, planned *plan.Plan, results 
 		}
 		rt.changes.Changes = append(rt.changes.Changes, ch)
 	}
-	if planned != nil {
-		rt.changes.Drift = append(rt.changes.Drift, planned.Drift...)
-		rt.changes.Blocked = append(rt.changes.Blocked, planned.Blocked...)
-	}
+	rt.changes.Drift = append(rt.changes.Drift, applied.Plan.Drift...)
+	rt.changes.Blocked = append(rt.changes.Blocked, applied.Plan.Blocked...)
 }
 
 // noteError keeps a failure outside any plan for --json.

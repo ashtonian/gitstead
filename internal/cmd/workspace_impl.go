@@ -192,9 +192,8 @@ func (c *WSEnsureCmd) Run(ctx context.Context, rt *Runtime) error {
 }
 
 // ensureWorkspaces makes what is missing of the named workspace, or of all of
-// them: workspaces declared in config or given in extra, agents and repos
-// added to them, copies gone from disk, and the repos they name that aren't
-// tracked yet. Moves and removals wait for `gitstead apply`.
+// them, those in extra included (see converge.Planner.Ensure), and prints what
+// was made.
 func ensureWorkspaces(ctx context.Context, rt *Runtime, cfg *config.Config, st *state.State, name string, extra []config.Workspace, sayIfNothing bool) error {
 	scope := workspace.Scope{Extra: extra}
 	if name != "" {
@@ -203,17 +202,15 @@ func ensureWorkspaces(ctx context.Context, rt *Runtime, cfg *config.Config, st *
 			return ok
 		}
 	}
-	planner := rt.workspacePlanner(cfg, st)
-	planned := planner.Compute(ctx, cfg, scope)
-	if planned.Empty() {
+	applied := rt.converger(ctx, cfg, st).Ensure(ctx, scope)
+	if applied.Plan.Empty() {
 		if sayIfNothing && !rt.Quiet {
 			fmt.Fprintln(rt.Out, "Workspaces match config.")
 		}
 		return nil
 	}
-	results := planner.Apply(ctx, cfg, planned, scope, plan.Safe)
-	reportApplied(ctx, rt, planned, results, plan.Safe)
-	err := changesOutcome(results, planned)
+	reportApplied(rt, applied, plan.Safe)
+	err := changesOutcome(applied)
 	return err
 }
 

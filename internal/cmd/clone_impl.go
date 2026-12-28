@@ -14,6 +14,7 @@ import (
 	"charm.land/huh/v2"
 
 	"github.com/ashtonian/gitstead/internal/config"
+	"github.com/ashtonian/gitstead/internal/converge"
 	"github.com/ashtonian/gitstead/internal/discovery"
 	"github.com/ashtonian/gitstead/internal/human"
 	"github.com/ashtonian/gitstead/internal/plan"
@@ -97,10 +98,10 @@ func addByHand(ctx context.Context, rt *Runtime, cfg *config.Config, st *state.S
 		return err
 	}
 	printDriftAndBlocked(rt.Out, rt.home(), planned)
-	results := planned.Apply(ctx, stateUpdater(cfg, st), cfg.Concurrency, plan.All)
-	rt.noteChanges(ctx, planned, results)
-	printResults(rt.Out, rt.Err, rt.home(), results, resultsEach)
-	err := errors.Join(changesOutcome(results, planned), recordInManifest(ctx, cfg, st, d.Key))
+	applied := rt.converger(ctx, cfg, st).Apply(ctx, converge.RepoPlan(planned), plan.All)
+	rt.noteChanges(applied)
+	printResults(rt.Out, rt.Err, rt.home(), applied.Results, resultsEach)
+	err := errors.Join(changesOutcome(applied), recordInManifest(ctx, cfg, st, d.Key))
 	return err
 }
 
@@ -247,10 +248,10 @@ func (c *CloneCmd) cloneSelection(ctx context.Context, rt *Runtime) error {
 	planned := repoPlanner(cfg, st).PlanRepos(desired, st, seen, false)
 	planned.Blocked = append(planned.Blocked, blocked...)
 	printDriftAndBlocked(rt.Out, rt.home(), planned)
-	applied := planned.Apply(ctx, stateUpdater(cfg, st), cfg.Concurrency, plan.Safe)
-	rt.noteChanges(ctx, planned, applied)
-	printResults(rt.Out, rt.Err, rt.home(), applied, resultsEach)
-	errs := []error{changesOutcome(applied, planned)}
+	applied := rt.converger(ctx, cfg, st).Apply(ctx, converge.RepoPlan(planned), plan.Safe)
+	rt.noteChanges(applied)
+	printResults(rt.Out, rt.Err, rt.home(), applied.Results, resultsEach)
+	errs := []error{changesOutcome(applied)}
 	if !save {
 		for _, key := range found {
 			errs = append(errs, recordInManifest(ctx, cfg, st, key))
