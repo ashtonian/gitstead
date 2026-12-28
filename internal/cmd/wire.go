@@ -13,6 +13,7 @@ import (
 	"github.com/ashtonian/gitstead/internal/converge"
 	"github.com/ashtonian/gitstead/internal/copies"
 	"github.com/ashtonian/gitstead/internal/hook"
+	"github.com/ashtonian/gitstead/internal/inventory"
 	"github.com/ashtonian/gitstead/internal/logfile"
 	"github.com/ashtonian/gitstead/internal/mirror"
 	"github.com/ashtonian/gitstead/internal/oplog"
@@ -78,10 +79,15 @@ func (s *session) needConfig(ctx context.Context, rt *Runtime) {
 	s.loadConfig(ctx, rt)
 }
 
-// loadConfig loads the config as it is now. The logger stays the one the
-// first config set up.
+// loadConfig loads the config as it is now.
 func (s *session) loadConfig(ctx context.Context, rt *Runtime) {
 	s.cfg, s.cfgErr = rt.configFile().Load(ctx)
+	s.follow(rt)
+}
+
+// follow makes the logger and the journal what the config's log settings ask
+// for. The logger stays the one the first config set up.
+func (s *session) follow(rt *Runtime) {
 	settings := s.logSettings()
 	if s.log == nil {
 		s.log = newLogger(rt, settings)
@@ -106,6 +112,14 @@ func (rt *Runtime) configFile() config.File {
 	}
 	file := config.NewFile(rt.ConfigPath(), opts...)
 	return file
+}
+
+// useConfig makes cfg the session's config, after a use case changed the
+// config file.
+func (rt *Runtime) useConfig(cfg *config.Config) {
+	s := rt.ownSession()
+	s.cfg, s.cfgErr = cfg, nil
+	s.follow(rt)
 }
 
 // logSettings are the config's. A config that doesn't load is the command's
@@ -228,6 +242,17 @@ func (rt *Runtime) copies(ctx context.Context, cfg *config.Config, st *state.Sta
 // archives keeps the archives cfg and st catalog.
 func (rt *Runtime) archives(ctx context.Context, cfg *config.Config, st *state.State) *archives.Service {
 	service := archives.New(cfg, st, rt.journal(ctx), rt.Logger(ctx), rt.Now)
+	return service
+}
+
+// inventory keeps the repos of cfg and st.
+func (rt *Runtime) inventory(ctx context.Context, cfg *config.Config, st *state.State) *inventory.Service {
+	service := inventory.New(
+		cfg, rt.configFile(), st,
+		rt.repoPlanner(cfg, st), rt.converger(ctx, cfg, st),
+		rt.archives(ctx, cfg, st), rt.hookRunner(cfg, st, nil),
+		rt.journal(ctx), rt.Now,
+	)
 	return service
 }
 

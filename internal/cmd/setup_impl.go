@@ -22,6 +22,7 @@ import (
 	"github.com/ashtonian/gitstead/internal/config"
 	"github.com/ashtonian/gitstead/internal/discovery"
 	"github.com/ashtonian/gitstead/internal/human"
+	"github.com/ashtonian/gitstead/internal/inventory"
 	"github.com/ashtonian/gitstead/internal/scheduler"
 	"github.com/ashtonian/gitstead/internal/schedules"
 	"github.com/ashtonian/gitstead/internal/setup"
@@ -245,9 +246,11 @@ func afterSetup(ctx context.Context, rt *Runtime, cfg *config.Config, a setup.An
 			if err != nil {
 				return err
 			}
+			service := rt.inventory(ctx, cfg, st)
 			failed := 0
 			for _, path := range a.Adopt {
-				err = (&AdoptCmd{}).adoptSingle(ctx, rt, cfg, st, path)
+				added, adoptErr := service.Adopt(ctx, path, inventory.AdoptOptions{}, addReporter{rt})
+				err = addedOutcome(added, adoptErr)
 				if err != nil {
 					fmt.Fprintf(rt.Err, "  %s: %v\n", rt.tildify(path), err)
 					failed++

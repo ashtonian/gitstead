@@ -40,36 +40,15 @@ func (c *HooksPostCloneCmd) Run(ctx context.Context, rt *Runtime) error {
 		err = errors.New("specify a repo pattern, --tag, or --set")
 		return err
 	}
-	keys, err := sel.Keys(cfg, st)
+	results, err := rt.inventory(ctx, cfg, st).RunPostClone(ctx, sel, rt.Out, hookReporter{rt})
 	if err != nil {
 		return err
 	}
-	runner := rt.hookRunner(cfg, st, rt.Out)
-	ran, failed := 0, 0
-	doc := []hookRunJSON{}
-	for _, key := range keys {
-		repo := st.Repos[key]
-		commands := cfg.HooksFor(key, repo.DiscoveredBy).PostClone
-		if len(commands) == 0 {
-			continue
-		}
-		if !pathutil.OnDisk(repo.LocalPath) {
-			fmt.Fprintf(rt.Err, "%s: not cloned at %s; skipped\n", key, rt.tildify(repo.LocalPath))
-			continue
-		}
-		ran++
-		fmt.Fprintf(rt.Out, "== %s\n", key)
-		err = runner.Run(ctx, reconcile.PostCloneHook(key, repo.LocalPath, commands))
-		doc = append(doc, hookResult(key, repo.LocalPath, err))
-		if err != nil {
-			fmt.Fprintf(rt.Err, "%s: %v\n", key, err)
-			failed++
-		}
-	}
-	if ran == 0 {
+	if len(results) == 0 {
 		fmt.Fprintln(rt.Out, "No post_clone hooks to run for these repos.")
 	}
-	err = rt.finish(doc, outcome(failed, ran, "post_clone hooks failed in %d of %d repos", failed, ran))
+	doc, failed := hookResults(results)
+	err = rt.finish(doc, outcome(failed, len(results), "post_clone hooks failed in %d of %d repos", failed, len(results)))
 	return err
 }
 
@@ -91,6 +70,36 @@ func hookResult(target, path string, err error) hookRunJSON {
 		r.Command, r.Log = hookErr.Command, hookErr.Log
 	}
 	return r
+}
+
+// hookReporter prints what running hooks again does.
+type hookReporter struct{ rt *Runtime }
+
+func (r hookReporter) NotCloned(key, path string) {
+	fmt.Fprintf(r.rt.Err, "%s: not cloned at %s; skipped\n", key, r.rt.tildify(path))
+}
+
+func (r hookReporter) HooksStarting(target string) {
+	fmt.Fprintf(r.rt.Out, "== %s\n", target)
+}
+
+func (r hookReporter) HooksRan(result hook.Result) {
+	if result.Err != nil {
+		fmt.Fprintf(r.rt.Err, "%s: %v\n", result.Target, result.Err)
+	}
+}
+
+// hookResults are results as hooks --json prints them, and how many failed.
+func hookResults(results []hook.Result) (docs []hookRunJSON, failed int) {
+	docs = make([]hookRunJSON, 0, len(results))
+	for _, r := range results {
+		doc := hookResult(r.Target, r.Path, r.Err)
+		docs = append(docs, doc)
+		if r.Err != nil {
+			failed++
+		}
+	}
+	return docs, failed
 }
 
 // HooksPostCreateCmd runs a workspace's post_create hooks.

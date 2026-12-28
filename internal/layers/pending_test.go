@@ -16,32 +16,8 @@ var pending = map[string][]string{
 		"reconcile.AccountFolders",
 		"reconcile.AccountGitConfig",
 	},
-	"internal/cmd/adopt_impl.go": {
-		"gitops.HasGitDir",
-		"gitops.IsStaging",
-		"gitops.ParseRemoteURL",
-		"reconcile.HandAdded",
-	},
 	"internal/cmd/bootstrap_impl.go": {
 		"config.FilesFor",
-	},
-	"internal/cmd/clone_impl.go": {
-		".Save",
-		"config.Check",
-		"config.Named",
-		"config.NormalizeProviderType",
-		"config.OpenDocument",
-		"discovery.RunDiscovery",
-		"reconcile.HandAdded",
-		"reconcile.Observe",
-		"reconcile.RepoPaths",
-		"reconcile.Repos",
-		"reconcile.TemplatePath",
-	},
-	"internal/cmd/discover_impl.go": {
-		"discovery.AnyFailed",
-		"discovery.RunDiscovery",
-		"discovery.StaleScopeOf",
 	},
 	"internal/cmd/doctor_impl.go": {
 		".ReleaseLock",
@@ -54,10 +30,6 @@ var pending = map[string][]string{
 		"os.CreateTemp",
 		"os.Getenv",
 		"os.Remove",
-		"os/exec",
-	},
-	"internal/cmd/exec_impl.go": {
-		"gitops.HasGitDir",
 		"os/exec",
 	},
 	"internal/cmd/fleet_impl.go": {
@@ -75,7 +47,6 @@ var pending = map[string][]string{
 		"workspace.SettingsFor",
 	},
 	"internal/cmd/hooks_impl.go": {
-		"reconcile.PostCloneHook",
 		"workspace.PostCreateHook",
 	},
 	"internal/cmd/ignored.go": {
@@ -85,26 +56,12 @@ var pending = map[string][]string{
 	"internal/cmd/jump_impl.go": {
 		"os/exec",
 	},
-	"internal/cmd/manifest_impl.go": {
-		".Save",
-		"config.OpenDocument",
-		"config.PortablePath",
-		"config.UpdateManifest",
-		"os.WriteFile",
-		"reconcile.HandAdded",
-		"reconcile.TemplatePath",
-	},
 	"internal/cmd/muxy_projects.go": {
 		".Reload",
 		".Update",
 		".WaitRunLock",
 		"launch.ProcessEnv",
 		"launch.ProjectsInStep",
-	},
-	"internal/cmd/remaining_impl.go": {
-		".Update",
-		"config.Defaults",
-		"os/exec",
 	},
 	"internal/cmd/root.go": {
 		"config.DefaultConfigPath",
@@ -135,9 +92,6 @@ var pending = map[string][]string{
 		".Reload",
 		".RunLock",
 		".Update",
-		"discovery.AnyFailed",
-		"discovery.RunDiscovery",
-		"discovery.StaleScopeOf",
 		"notify.Send",
 		"workspace.HookName",
 	},

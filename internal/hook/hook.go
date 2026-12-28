@@ -84,6 +84,15 @@ type Runner struct {
 	Now func() time.Time
 }
 
+// Result is how running a checkout's hooks again went.
+type Result struct {
+	// Target names the checkout, as people know it: a repo key, or a
+	// workspace copy's label.
+	Target string
+	Path   string
+	Err    error
+}
+
 // Error reports a hook command that failed.
 type Error struct {
 	Event, Command string

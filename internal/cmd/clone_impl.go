@@ -1,27 +1,17 @@
 package cmd
 
 import (
-	"cmp"
 	"context"
 	"errors"
 	"fmt"
-	"maps"
-	"path/filepath"
-	"regexp"
-	"slices"
+	"io"
 	"strings"
 
 	"charm.land/huh/v2"
 
 	"github.com/ashtonian/gitstead/internal/config"
-	"github.com/ashtonian/gitstead/internal/converge"
-	"github.com/ashtonian/gitstead/internal/discovery"
 	"github.com/ashtonian/gitstead/internal/human"
-	"github.com/ashtonian/gitstead/internal/plan"
-	"github.com/ashtonian/gitstead/internal/reconcile"
-	"github.com/ashtonian/gitstead/internal/repourl"
-	"github.com/ashtonian/gitstead/internal/shellutil"
-	"github.com/ashtonian/gitstead/internal/state"
+	"github.com/ashtonian/gitstead/internal/inventory"
 )
 
 func (c *CloneCmd) Run(ctx context.Context, rt *Runtime) error {
@@ -56,52 +46,12 @@ func (c *CloneCmd) Run(ctx context.Context, rt *Runtime) error {
 		return err
 	}
 
-	err = repourl.CheckNoCredentials(c.URL)
+	req := inventory.CloneRequest{URL: c.URL, Path: c.Path, Tags: splitTags(c.Tag)}
+	added, err := rt.inventory(ctx, cfg, st).Clone(ctx, req, addReporter{rt})
 	if err != nil {
 		return err
 	}
-	id, err := repourl.Parse(c.URL)
-	if err != nil {
-		err = fmt.Errorf("parsing URL: %w", err)
-		return err
-	}
-	_, tracked := st.Repos[id.Key()]
-	if tracked {
-		err = fmt.Errorf("repo %s is already tracked", id.Key())
-		return err
-	}
-
-	var dest string
-	if c.Path == "" {
-		dest, err = reconcile.TemplatePath(cfg, id.Key(), id.Host, id.Owner, id.Name, id.FullName)
-	} else {
-		dest, err = filepath.Abs(config.ExpandHome(c.Path))
-	}
-	if err != nil {
-		return err
-	}
-	err = rt.finishChanges(addByHand(ctx, rt, cfg, st, reconcile.HandAdded(cfg, id, dest, splitTags(c.Tag)), false))
-	return err
-}
-
-// addByHand plans tracking one repo added by hand -- cloning it, or adopting
-// the clone already at its path -- and applies the plan unless dryRun. A repo
-// it tracks goes in the shared manifest, if config names one, so every
-// machine reading it has the repo too.
-func addByHand(ctx context.Context, rt *Runtime, cfg *config.Config, st *state.State, d reconcile.Repo, dryRun bool) error {
-	desired := map[string]reconcile.Repo{d.Key: d}
-	seen := reconcile.Observe(ctx, reconcile.RepoPaths(desired, st), 1, cfg.Sync.InspectTimeout)
-	planned := rt.repoPlanner(cfg, st).PlanRepos(desired, st, seen, false)
-	if dryRun {
-		printPlan(rt.Out, rt.home(), planned, "all")
-		err := blockedErr(planned)
-		return err
-	}
-	printDriftAndBlocked(rt.Out, rt.home(), planned)
-	applied := rt.converger(ctx, cfg, st).Apply(ctx, converge.RepoPlan(planned), plan.All)
-	rt.noteChanges(applied)
-	printResults(rt.Out, rt.Err, rt.home(), applied.Results, resultsEach)
-	err := errors.Join(changesOutcome(applied), recordInManifest(ctx, cfg, st, d.Key))
+	err = rt.finishChanges(addedOutcome(added, nil))
 	return err
 }
 
@@ -127,29 +77,16 @@ func (c *CloneCmd) cloneSelection(ctx context.Context, rt *Runtime) error {
 	if err != nil {
 		return err
 	}
-	provider, inConfig, err := c.provider(ctx, rt, cfg)
+	service := rt.inventory(ctx, cfg, st)
+	selection, err := service.Select(ctx, c.request(rt))
 	if err != nil {
 		return err
 	}
-	rule := c.rule(cfg, provider)
-	trial := withRule(cfg, provider, inConfig, rule)
-	err = config.Check(trial)
-	if err != nil {
-		err = fmt.Errorf("the selection: %w", err)
-		return err
-	}
-
 	if !rt.Quiet {
-		fmt.Fprintf(rt.Out, "Searching %s on %s...\n", c.what(), provider.Host())
+		fmt.Fprintf(rt.Out, "Searching %s on %s...\n", c.what(), selection.Provider.Host())
 	}
-	results, discovered, err := discovery.RunDiscovery(ctx, trial, rule.Name, "")
-	if err != nil {
-		return err
-	}
+	results, err := service.Search(ctx, selection)
 	for _, r := range results {
-		if r.Err != nil {
-			return r.Err
-		}
 		for _, w := range r.Warnings {
 			fmt.Fprintf(rt.Err, "warning: %s\n", w)
 		}
@@ -157,108 +94,100 @@ func (c *CloneCmd) cloneSelection(ctx context.Context, rt *Runtime) error {
 			fmt.Fprintf(rt.Err, "warning: the search may be missing repos: %s\n", why)
 		}
 	}
-	var found, tracked []string
-	for _, key := range slices.Sorted(maps.Keys(discovered)) {
-		if st.Repos[key] != nil {
-			tracked = append(tracked, key)
-		} else {
-			found = append(found, key)
-		}
+	if err != nil {
+		return err
 	}
-	fmt.Fprintf(rt.Out, "%d %s match", len(discovered), human.Plural(len(discovered), "repo", "repos"))
-	if len(tracked) > 0 {
-		fmt.Fprintf(rt.Out, ", %d tracked already", len(tracked))
-	}
-	fmt.Fprintln(rt.Out, ":")
-	for _, key := range found {
-		fmt.Fprintf(rt.Out, "  + %s\n", key)
-	}
+	printSelection(rt.Out, selection)
 	if c.DryRun {
-		err = rt.finish(map[string]any{"rule": rule.Name, "provider": provider.Name, "new": nonNil(found), "tracked": nonNil(tracked)}, nil)
+		doc := map[string]any{
+			"rule": selection.Rule.Name, "provider": selection.Provider.Name,
+			"new": nonNil(selection.New), "tracked": nonNil(selection.Tracked),
+		}
+		err = rt.finish(doc, nil)
 		return err
 	}
 
-	interactive := !rt.JSON && isTerminal(rt.In)
-	if interactive && len(found) > 0 {
-		kept, chooseErr := chooseClones(rt, found)
-		if errors.Is(chooseErr, huh.ErrUserAborted) || chooseErr == nil && len(kept) == 0 {
-			fmt.Fprintln(rt.Out, "Cancelled; nothing cloned.")
-			return nil
-		}
-		if chooseErr != nil {
-			return chooseErr
-		}
-		// What was picked off stays off: the rule, if kept, skips it.
-		for _, key := range found {
-			if !slices.Contains(kept, key) {
-				rule.Skip = append(rule.Skip, discovered[key].Name)
-				delete(discovered, key)
-			}
-		}
-		found = kept
+	save, err := c.decide(rt, selection)
+	if errors.Is(err, huh.ErrUserAborted) {
+		fmt.Fprintln(rt.Out, "Cancelled; nothing cloned.")
+		return nil
 	}
-
-	save := c.Save != ""
-	if !save && !c.NoSave && interactive {
-		save = true
-		err = rt.runField(huh.NewConfirm().
-			Title(fmt.Sprintf("Keep this selection, as discovery rule %q?", rule.Name)).
-			Description("Every sync then clones what newly matches. Without it, these repos are tracked as cloned by hand.").
-			Value(&save))
-		if err != nil && !errors.Is(err, huh.ErrUserAborted) {
-			return err
-		}
-		if errors.Is(err, huh.ErrUserAborted) {
-			fmt.Fprintln(rt.Out, "Cancelled; nothing cloned.")
-			return nil
-		}
+	if err != nil {
+		return err
 	}
 	if save {
-		err = saveRule(ctx, rt, provider, inConfig, rule)
+		cfg, err = service.SaveRule(ctx, selection)
 		if err != nil {
 			return err
 		}
-		fmt.Fprintf(rt.Out, "Saved discovery rule %q in %s\n", rule.Name, rt.tildify(rt.ConfigPath()))
-		cfg, err = rt.ReloadConfig(ctx)
-		if err != nil {
-			return err
-		}
-		trial = cfg
+		fmt.Fprintf(rt.Out, "Saved discovery rule %q in %s\n", selection.Rule.Name, rt.tildify(rt.ConfigPath()))
+		rt.useConfig(cfg)
+		service = rt.inventory(ctx, cfg, st)
 	}
-	if len(found) == 0 {
+	if len(selection.New) == 0 {
 		fmt.Fprintln(rt.Out, "Nothing new to clone.")
 		err = rt.finishChanges(nil)
 		return err
 	}
-
-	desired, blocked := reconcile.Repos(trial, st, discovered, discovery.StaleScope{})
-	for key, d := range desired {
-		if !slices.Contains(found, key) {
-			delete(desired, key)
-			continue
-		}
-		if !save {
-			// Added by hand: the rule goes with this run, so its tags become
-			// the repo's own and its path and URL the recorded ones.
-			d.Pinned, d.Rule, d.UserTags = true, "", rule.Tags
-			desired[key] = d
-		}
-	}
-	seen := reconcile.Observe(ctx, reconcile.RepoPaths(desired, st), cfg.Concurrency, cfg.Sync.InspectTimeout)
-	planned := rt.repoPlanner(cfg, st).PlanRepos(desired, st, seen, false)
-	planned.Blocked = append(planned.Blocked, blocked...)
-	printDriftAndBlocked(rt.Out, rt.home(), planned)
-	applied := rt.converger(ctx, cfg, st).Apply(ctx, converge.RepoPlan(planned), plan.Safe)
-	rt.noteChanges(applied)
-	printResults(rt.Out, rt.Err, rt.home(), applied.Results, resultsEach)
-	errs := []error{changesOutcome(applied)}
-	if !save {
-		for _, key := range found {
-			errs = append(errs, recordInManifest(ctx, cfg, st, key))
-		}
-	}
-	err = rt.finishChanges(errors.Join(errs...))
+	added := service.CloneSelected(ctx, selection, addReporter{rt})
+	err = rt.finishChanges(addedOutcome(added, nil))
 	return err
+}
+
+// request is the selection the flags describe.
+func (c *CloneCmd) request(rt *Runtime) inventory.SelectRequest {
+	rule := config.DiscoveryRule{
+		Name: c.Save, Provider: c.Provider, Org: c.Org, User: c.User, Group: c.Group, Query: c.Query,
+		Languages: c.Language, Topics: c.Topic, Names: c.Name, NamePattern: c.NamePattern, Visibility: c.Visibility,
+		IncludeForks: c.Forks, IncludeArchived: c.Archived, Tags: splitTags(c.Tag),
+	}
+	hasToken := rt.Getenv("GITHUB_TOKEN") != ""
+	req := inventory.SelectRequest{Rule: rule, Mine: c.Mine, GitHubToken: hasToken}
+	return req
+}
+
+// printSelection says how many repos the selection found and lists the new
+// ones.
+func printSelection(out io.Writer, selection *inventory.Selection) {
+	found := len(selection.New) + len(selection.Tracked)
+	fmt.Fprintf(out, "%d %s match", found, human.Plural(found, "repo", "repos"))
+	if len(selection.Tracked) > 0 {
+		fmt.Fprintf(out, ", %d tracked already", len(selection.Tracked))
+	}
+	fmt.Fprintln(out, ":")
+	for _, key := range selection.New {
+		fmt.Fprintf(out, "  + %s\n", key)
+	}
+}
+
+// decide asks, on a terminal, which of the new repos to clone, and whether to
+// save the selection as a discovery rule, which --save and --no-save answer.
+// huh.ErrUserAborted is choosing none.
+func (c *CloneCmd) decide(rt *Runtime, selection *inventory.Selection) (save bool, err error) {
+	save = c.Save != ""
+	interactive := !rt.JSON && isTerminal(rt.In)
+	if !interactive {
+		return save, nil
+	}
+	if len(selection.New) > 0 {
+		kept, chooseErr := chooseClones(rt, selection.New)
+		if chooseErr != nil {
+			return false, chooseErr
+		}
+		if len(kept) == 0 {
+			return false, huh.ErrUserAborted
+		}
+		selection.Keep(kept)
+	}
+	if save || c.NoSave {
+		return save, nil
+	}
+	save = true
+	err = rt.runField(huh.NewConfirm().
+		Title(fmt.Sprintf("Keep this selection, as discovery rule %q?", selection.Rule.Name)).
+		Description("Every sync then clones what newly matches. Without it, these repos are tracked as cloned by hand.").
+		Value(&save))
+	return save, err
 }
 
 // what names what the selection searches: acme's repos, your own, or a
@@ -303,128 +232,6 @@ func chooseClones(rt *Runtime, keys []string) ([]string, error) {
 		return picked, pickErr
 	}
 	return nil, nil
-}
-
-// provider is the provider a selection searches: --provider's, the only
-// configured one, or, with none configured, github.com, reading its token
-// from gh when gh is logged in there and GITHUB_TOKEN isn't set. inConfig
-// reports whether config has it already.
-func (c *CloneCmd) provider(ctx context.Context, rt *Runtime, cfg *config.Config) (p config.Provider, inConfig bool, err error) {
-	names := make([]string, len(cfg.Providers))
-	for i, p := range cfg.Providers {
-		if p.Name == c.Provider {
-			return p, true, nil
-		}
-		names[i] = p.Name
-	}
-	switch {
-	case c.Provider != "":
-		err = fmt.Errorf("no provider %q in config (it has: %s)", c.Provider, cmp.Or(strings.Join(names, ", "), "none"))
-		return p, false, err
-	case len(cfg.Providers) == 1:
-		return cfg.Providers[0], true, nil
-	case len(cfg.Providers) > 1:
-		err = fmt.Errorf("config has several providers (%s); pick one with --provider", strings.Join(names, ", "))
-		return p, false, err
-	}
-	p = config.Provider{Name: "github.com", Type: "github"}
-	if rt.Getenv("GITHUB_TOKEN") == "" {
-		login, ok := detectGitHubCLI(ctx, rt)
-		if ok {
-			p.TokenCommand = "gh auth token --hostname github.com --user " + shellutil.Quote(login)
-		}
-	}
-	return p, false, nil
-}
-
-// rule is the discovery rule the selection describes, named by --save or
-// after what it selects.
-func (c *CloneCmd) rule(cfg *config.Config, provider config.Provider) config.DiscoveryRule {
-	r := config.DiscoveryRule{
-		Provider: provider.Name, Org: c.Org, User: c.User, Group: c.Group, Query: c.Query,
-		Languages: c.Language, Topics: c.Topic, Names: c.Name, NamePattern: c.NamePattern, Visibility: c.Visibility,
-		IncludeForks: c.Forks, IncludeArchived: c.Archived, Tags: splitTags(c.Tag),
-	}
-	if c.Mine && config.NormalizeProviderType(provider.Type) == "github" {
-		r.Affiliation = []string{"owner"}
-	}
-	r.Name = c.Save
-	if r.Name == "" {
-		r.Name = ruleName(cfg, r, c.Mine)
-	}
-	return r
-}
-
-// ruleName names a selection after what it selects -- acme-go-service,
-// acme-billing-payments -- unique among config's rules.
-func ruleName(cfg *config.Config, r config.DiscoveryRule, mine bool) string {
-	var parts []string
-	switch {
-	case r.Org != "":
-		parts = append(parts, r.Org)
-	case r.User != "":
-		parts = append(parts, r.User)
-	case r.Group != "":
-		parts = append(parts, r.Group)
-	case mine:
-		parts = append(parts, "mine")
-	default:
-		parts = append(parts, "search")
-	}
-	parts = append(append(append(parts, r.Languages...), r.Topics...), r.Names...)
-	base := strings.Trim(nonSlug.ReplaceAllString(strings.ToLower(strings.Join(parts, "-")), "-"), "-")
-	taken := func(name string) bool {
-		taken := slices.ContainsFunc(cfg.Discovery, func(d config.DiscoveryRule) bool {
-			same := d.Name == name
-			return same
-		})
-		return taken
-	}
-	name := base
-	for i := 2; taken(name); i++ {
-		name = fmt.Sprintf("%s-%d", base, i)
-	}
-	return name
-}
-
-var nonSlug = regexp.MustCompile(`[^a-z0-9/]+`)
-
-// withRule is cfg with rule, and its provider when config lacks it.
-func withRule(cfg *config.Config, provider config.Provider, inConfig bool, rule config.DiscoveryRule) *config.Config {
-	trial := *cfg
-	if !inConfig {
-		trial.Providers = append(slices.Clone(cfg.Providers), provider)
-	}
-	trial.Discovery = append(slices.Clone(cfg.Discovery), rule)
-	updated := &trial
-	return updated
-}
-
-// saveRule writes rule, and its provider when config lacks it, into the
-// config file, editing it in place as setup does; Save checks the result
-// loads, with the file's fragments, before writing it.
-func saveRule(ctx context.Context, rt *Runtime, provider config.Provider, inConfig bool, rule config.DiscoveryRule) error {
-	doc, err := config.OpenDocument(rt.ConfigPath())
-	if err != nil {
-		err = fmt.Errorf("saving discovery rule %q: %w", rule.Name, err)
-		return err
-	}
-	if !inConfig {
-		err = doc.Upsert("providers", config.Named(provider.Name), provider)
-		if err != nil {
-			return err
-		}
-	}
-	err = doc.Upsert("discovery", config.Named(rule.Name), rule)
-	if err != nil {
-		return err
-	}
-	err = doc.Save(ctx)
-	if err != nil {
-		err = fmt.Errorf("saving discovery rule %q in %s (clone without saving with --no-save): %w", rule.Name, rt.ConfigPath(), err)
-		return err
-	}
-	return nil
 }
 
 func nonNil(s []string) []string {
