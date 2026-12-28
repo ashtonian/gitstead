@@ -15,6 +15,7 @@ import (
 	"github.com/ashtonian/gitstead/internal/filelock"
 	"github.com/ashtonian/gitstead/internal/fleet"
 	"github.com/ashtonian/gitstead/internal/gitops"
+	"github.com/ashtonian/gitstead/internal/health"
 	"github.com/ashtonian/gitstead/internal/hook"
 	"github.com/ashtonian/gitstead/internal/human"
 	"github.com/ashtonian/gitstead/internal/inventory"
@@ -383,7 +384,7 @@ func hookLogNames(st *state.State) []string {
 
 // notifySync sends the notifications notify asks for of a sync: its
 // failures, naming what failed and what has failed longest (see
-// failureNote), the repos it found gone upstream, and its summary.
+// health.FailureNote), the repos it found gone upstream, and its summary.
 func notifySync(ctx context.Context, n config.NotifyConfig, st *state.State, failures []syncError, fetched, backedUp int, stale *staleJSON) {
 	send := func(title, msg string) { notify.Send(ctx, n.Timeout, title, msg) }
 	failed := len(failures)
@@ -392,7 +393,8 @@ func notifySync(ctx context.Context, n config.NotifyConfig, st *state.State, fai
 		for _, f := range failures {
 			labels = append(labels, f.repo)
 		}
-		note := failureNote(labels, failingCopies(st))
+		failing := health.FailingCopies(st)
+		note := health.FailureNote(labels, failing)
 		send("gitstead sync errors", note)
 	}
 	if n.OnStale && stale != nil && stale.NewlyStale > 0 {

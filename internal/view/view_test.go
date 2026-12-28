@@ -5,6 +5,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -113,6 +114,43 @@ func TestCollectAndRender(t *testing.T) {
 		if n > 40 {
 			t.Errorf("line of %d columns at width 40: %q", n, line)
 		}
+	}
+}
+
+// Repos reads the repos selected and nothing of the workspaces.
+func TestRepos(t *testing.T) {
+	root := t.TempDir()
+	dirty := repo(t, filepath.Join(root, "dirty"))
+	err := os.WriteFile(filepath.Join(dirty, "wip"), []byte("x"), 0o644)
+	if err != nil {
+		t.Fatal(err)
+	}
+	broken := filepath.Join(root, "broken")
+	err = os.MkdirAll(filepath.Join(broken, ".git"), 0o755)
+	if err != nil {
+		t.Fatal(err)
+	}
+	st := &state.State{Repos: map[string]*state.RepoState{
+		"h/o/gone":     {LocalPath: filepath.Join(root, "gone"), Cloned: true},
+		"h/o/broken":   {LocalPath: broken, Cloned: true},
+		"h/o/dirty":    {LocalPath: dirty, Cloned: true},
+		"h/o/hidden":   {LocalPath: dirty, Cloned: true},
+		"h/o/uncloned": {LocalPath: filepath.Join(root, "x")},
+	}}
+	shown := func(key string, _ *state.RepoState) bool {
+		selected := key != "h/o/hidden"
+		return selected
+	}
+
+	rows := Repos(t.Context(), st, Options{Repos: shown, Concurrency: 2})
+
+	var got []string
+	for _, r := range rows {
+		got = append(got, r.Key+" "+r.State+" "+r.Branch)
+	}
+	want := []string{"h/o/broken error ", "h/o/dirty dirty main", "h/o/gone missing "}
+	if !slices.Equal(got, want) {
+		t.Errorf("rows = %q, want %q", got, want)
 	}
 }
 

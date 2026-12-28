@@ -468,6 +468,7 @@ The ones that shape the code most:
 | `internal/requests` | The pull and merge requests of workspace copies: publishing branches, opening, reading and merging requests as the account of the provider each repo comes from. |
 | `internal/retirement` | Taking agents' copies away without losing work: retiring agents, pruning copies that are finished with, removing and forgetting workspaces. |
 | `internal/runs` | An agent's run in its replica: its environment, lease and record, the test signature before it, watching whether it waits for you, its status probe, and ending it. |
+| `internal/health` | `gitstead doctor`'s checks, whether the background sync has stopped, and which repos and copies keep failing. |
 | `internal/schedules` | This machine's background syncs: installing, moving, removing and recording them, telling them from another tool's, and rotating their logs. |
 | `internal/reconcile` | Desired vs recorded vs on-disk for tracked repos, and the actions that close the gap. |
 | `internal/plan` | The plan engine: a plan's actions, drift and blocked changes, and applying them, several repos at once, then serial ones. |
@@ -479,7 +480,7 @@ The ones that shape the code most:
 | `internal/agent` | Running agents: profile commands, the lease that marks an agent running, subagents' claims, and `ws run` itself. |
 | `internal/launch` | Fleets' terminals: the launch plan, and the tmux, iTerm, Muxy and plugin launchers; Muxy projects kept in step with workspaces (`sync_projects`). |
 | `internal/activity` | Reading agents' terminal activity (tmux panes, Muxy), and watching a pane for an agent waiting. |
-| `internal/view` | `gitstead top`: collecting every repo and copy's state and terminal activity, and laying it out. |
+| `internal/view` | `gitstead top` and `gitstead status --live`: collecting every repo and copy's state and terminal activity, and laying it out. |
 | `internal/jump` | Matching a short query to a repo, workspace, agent or copy, for `cd`, `path` and `open`. |
 | `internal/setup` | `gitstead setup`'s logic: detecting what the machine has, proposing answers, rendering them into config, checking it, and the shell's startup-file line. |
 | `internal/repourl` | Parsing remote URLs into host/owner/name keys. |

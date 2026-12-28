@@ -34,6 +34,7 @@ var layerOf = map[string]layer{
 	"internal/archives":   useCases,
 	"internal/copies":     useCases,
 	"internal/fleet":      useCases,
+	"internal/health":     useCases,
 	"internal/inventory":  useCases,
 	"internal/jump":       useCases,
 	"internal/mirror":     useCases,

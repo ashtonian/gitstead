@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/ashtonian/gitstead/internal/config"
+	"github.com/ashtonian/gitstead/internal/health"
 	"github.com/ashtonian/gitstead/internal/human"
 	"github.com/ashtonian/gitstead/internal/reconcile"
 	"github.com/ashtonian/gitstead/internal/state"
@@ -88,7 +89,7 @@ func (c *StatusCmd) Run(ctx context.Context, rt *Runtime) error {
 	}
 
 	if c.Live {
-		err = c.runLive(ctx, rt, st, pass)
+		err = c.runLive(ctx, rt, cfg, st, pass)
 		return err
 	}
 	if rt.JSON {
@@ -216,14 +217,14 @@ func (c *StatusCmd) runTable(ctx context.Context, rt *Runtime, cfg *config.Confi
 func printSyncHealth(ctx context.Context, rt *Runtime, cfg *config.Config, st *state.State, now time.Time) {
 	if !st.LastSync.IsZero() {
 		line := "Last sync " + human.Ago(now.Sub(st.LastSync))
-		limit := syncStoppedAfter(cfg, st)
-		if syncStopped(st, syncScheduled(ctx, rt, st), limit, now) {
+		checkup := rt.health(ctx, cfg, st)
+		if checkup.SyncStopped(ctx) {
 			line += ", though a background sync is installed: it has stopped; `gitstead doctor` says more"
 		}
 		fmt.Fprintln(rt.Out, line)
 	}
-	var repeated []failingCopy
-	for _, f := range failingCopies(st) {
+	var repeated []health.FailingCopy
+	for _, f := range health.FailingCopies(st) {
 		if f.FailedRuns > 1 {
 			repeated = append(repeated, f)
 		}

@@ -148,10 +148,10 @@ func (c *SetupCmd) Run(ctx context.Context, rt *Runtime) error {
 	failed := printChecks(rt.Out, rt.home(), checks)
 	// What setup did, as --json prints it: the config it wrote, or would.
 	result := struct {
-		Config  string        `json:"config"`
-		Written bool          `json:"written"`
-		Text    string        `json:"text"`
-		Checks  []doctorCheck `json:"checks"`
+		Config  string      `json:"config"`
+		Written bool        `json:"written"`
+		Text    string      `json:"text"`
+		Checks  []checkJSON `json:"checks"`
 		// Schedule is install-agent's result, when setup installed or
 		// removed the background sync; Steps are the results of the other
 		// steps after the config was written, by name.
@@ -160,10 +160,7 @@ func (c *SetupCmd) Run(ctx context.Context, rt *Runtime) error {
 		// OtherSchedule is the background sync another tool installed,
 		// which setup left alone.
 		OtherSchedule string `json:"other_schedule,omitempty"`
-	}{Config: configPath, Text: string(after), Checks: []doctorCheck{}, OtherSchedule: det.OtherSchedule}
-	for _, ch := range checks {
-		result.Checks = append(result.Checks, doctorCheck{Level: string(ch.Status), Message: ch.Message})
-	}
+	}{Config: configPath, Text: string(after), Checks: newChecksJSON(checks), OtherSchedule: det.OtherSchedule}
 	if c.DryRun {
 		fmt.Fprintln(rt.Out, "\nDry run: nothing written.")
 		err = rt.finish(result, nil)
@@ -423,8 +420,7 @@ func printChecks(out io.Writer, home string, checks []setup.Check) (failed int) 
 	}
 	fmt.Fprintln(out, "\nChecks:")
 	for _, c := range checks {
-		label := map[setup.Status]string{setup.Pass: "ok  ", setup.Info: "--  ", setup.Warn: "WARN", setup.Fail: "FAIL"}[c.Status]
-		fmt.Fprintf(out, "  %s %s\n", label, human.Tildify(c.Message, home))
+		fmt.Fprintf(out, "  %s %s\n", checkTags[c.Status], human.Tildify(c.Message, home))
 		if c.Status == setup.Fail {
 			failed++
 		}

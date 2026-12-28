@@ -7,19 +7,6 @@ var pending = map[string][]string{
 	"internal/cmd/bootstrap_impl.go": {
 		"config.FilesFor",
 	},
-	"internal/cmd/doctor_impl.go": {
-		".ReleaseLock",
-		".RunLock",
-		"gitops.ArchiveSize",
-		"gitops.Git",
-		"gitops.HasGitDir",
-		"gitops.ParseRemoteURL",
-		"gitops.ParseVersion",
-		"os.CreateTemp",
-		"os.Getenv",
-		"os.Remove",
-		"os/exec",
-	},
 	"internal/cmd/helpers.go": {
 		".Update",
 	},
@@ -45,11 +32,6 @@ var pending = map[string][]string{
 		"os.RemoveAll",
 		"os.WriteFile",
 		"os/exec",
-	},
-	"internal/cmd/status_live_impl.go": {
-		"gitops.GetStatus",
-		"gitops.HasGitDir",
-		"gitops.ScanConcurrency",
 	},
 	"internal/cmd/sync_impl.go": {
 		".Reload",

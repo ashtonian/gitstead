@@ -14,6 +14,7 @@ import (
 	"github.com/ashtonian/gitstead/internal/converge"
 	"github.com/ashtonian/gitstead/internal/copies"
 	"github.com/ashtonian/gitstead/internal/fleet"
+	"github.com/ashtonian/gitstead/internal/health"
 	"github.com/ashtonian/gitstead/internal/hook"
 	"github.com/ashtonian/gitstead/internal/inventory"
 	"github.com/ashtonian/gitstead/internal/logfile"
@@ -285,6 +286,22 @@ func (rt *Runtime) schedules(st *state.State) (*schedules.Service, error) {
 	}
 	service := schedules.New(host, st, rt.Now)
 	return service, nil
+}
+
+// health checks what cfg and st describe on this machine.
+func (rt *Runtime) health(ctx context.Context, cfg *config.Config, st *state.State) *health.Service {
+	machine := func() (*schedules.Service, error) {
+		service, err := rt.schedules(st)
+		return service, err
+	}
+	login := health.Login{
+		Home:        rt.home(),
+		User:        rt.Getenv("USER"),
+		Logname:     rt.Getenv("LOGNAME"),
+		SSHAuthSock: rt.Getenv("SSH_AUTH_SOCK"),
+	}
+	service := health.New(cfg, rt.configFile(), st, machine, rt.archives(ctx, cfg, st), login, rt.Now)
+	return service
 }
 
 // requests works with the requests of the workspaces of cfg and st.
