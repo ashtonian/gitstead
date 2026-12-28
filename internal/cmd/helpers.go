@@ -4,7 +4,6 @@ import (
 	"context"
 
 	"github.com/ashtonian/gitstead/internal/config"
-	"github.com/ashtonian/gitstead/internal/pathutil"
 	"github.com/ashtonian/gitstead/internal/state"
 )
 
@@ -19,13 +18,4 @@ func stateUpdater(cfg *config.Config, st *state.State) func(ctx context.Context,
 		return err
 	}
 	return update
-}
-
-// deletionGuard refuses the deletion of a folder that is, or holds, a
-// configured one (config.Config.KeepDirs) or one st records, as st is now.
-func deletionGuard(cfg *config.Config, st *state.State) pathutil.Guard {
-	keep := cfg.KeepDirs(st.Dir())
-	recorded := st.Paths()
-	guard := pathutil.NewGuard(keep, recorded)
-	return guard
 }

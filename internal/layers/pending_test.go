@@ -30,7 +30,6 @@ var pending = map[string][]string{
 	},
 	"internal/cmd/helpers.go": {
 		".Update",
-		"pathutil.NewGuard",
 	},
 	"internal/cmd/jump_impl.go": {
 		"os/exec",
@@ -86,29 +85,15 @@ var pending = map[string][]string{
 		"pathutil.Below",
 		"workspace.OfAgent",
 		"workspace.Pick",
-		"workspace.Retire",
 		"workspace.Vacant",
 	},
 	"internal/cmd/workspace_full_impl.go": {
 		".Reload",
 		"workspace.TakeHeld",
 	},
-	"internal/cmd/workspace_impl.go": {
-		".Update",
-		"gitops.HasGitDir",
-		"pathutil.RemoveEmptyParents",
-		"workspace.DropCopies",
-		"workspace.ForgetRuns",
-		"workspace.OfAgent",
-		"workspace.RemoveCache",
-		"workspace.Retire",
-	},
 	"internal/cmd/workspace_open_impl.go": {
 		"launch.New",
 		"launch.ProcessEnv",
-	},
-	"internal/cmd/workspace_prune_impl.go": {
-		"workspace.Retire",
 	},
 	"internal/cmd/workspace_reclaim_impl.go": {
 		".Reload",
@@ -116,17 +101,7 @@ var pending = map[string][]string{
 		"notify.Send",
 		"workspace.Occupied",
 		"workspace.Reclaimable",
-		"workspace.Retire",
 		"workspace.TakeHeld",
-	},
-	"internal/cmd/workspace_retire_impl.go": {
-		".Update",
-		"agent.LeasePath",
-		"agent.StopAll",
-		"workspace.CheckIdle",
-		"workspace.ForgetRuns",
-		"workspace.OfAgent",
-		"workspace.Retire",
 	},
 	"internal/cmd/workspace_shrink.go": {
 		"workspace.AgentState",

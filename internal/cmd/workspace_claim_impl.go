@@ -569,12 +569,8 @@ func reapOnDemand(ctx context.Context, rt *Runtime, cfg *config.Config, st *stat
 	if !vacant {
 		return false, nil
 	}
-	guard := deletionGuard(cfg, st)
-	opts := workspace.RetireOptions{StateDir: st.Dir(), ArchiveDir: cfg.Backup.ArchiveDir, Timeout: cfg.Sync.CloneTimeout, Guard: guard, Now: rt.Now}
-	retired := workspace.Retire(ctx, spec, ws, agent, nil, opts)
+	retired, err := rt.retirement(ctx, cfg, st).RetireReplica(ctx, spec, agent, false)
 	reportIgnoredDeleted(rt, spec, retired)
-	byAgent := map[string]workspace.Retired{agent: retired}
-	err = recordRetired(ctx, cfg, st, name, byAgent, false)
 	if err != nil {
 		err = fmt.Errorf("recording %s/%s's removal: %w", name, agent, err)
 		return false, err

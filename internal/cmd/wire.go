@@ -19,6 +19,7 @@ import (
 	"github.com/ashtonian/gitstead/internal/oplog"
 	"github.com/ashtonian/gitstead/internal/reconcile"
 	"github.com/ashtonian/gitstead/internal/requests"
+	"github.com/ashtonian/gitstead/internal/retirement"
 	"github.com/ashtonian/gitstead/internal/runs"
 	"github.com/ashtonian/gitstead/internal/schedules"
 	"github.com/ashtonian/gitstead/internal/state"
@@ -287,6 +288,12 @@ func (rt *Runtime) schedules(st *state.State) (*schedules.Service, error) {
 // requests works with the requests of the workspaces of cfg and st.
 func (rt *Runtime) requests(ctx context.Context, cfg *config.Config, st *state.State) *requests.Service {
 	service := requests.New(cfg, st, rt.journal(ctx), rt.Now)
+	return service
+}
+
+// retirement takes away copies of the workspaces of cfg and st.
+func (rt *Runtime) retirement(ctx context.Context, cfg *config.Config, st *state.State) *retirement.Service {
+	service := retirement.New(cfg, st, rt.copies(ctx, cfg, st), rt.journal(ctx), rt.Logger(ctx), rt.Now)
 	return service
 }
 

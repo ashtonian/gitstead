@@ -464,6 +464,7 @@ The ones that shape the code most:
 | `internal/inventory` | The repos tracked: cloning, adopting, importing and selecting them, bringing them in line with config and cleaning up what discovery no longer finds, untracking them, running a command or their hooks in each, and git config files for the accounts they belong to. |
 | `internal/mirror` | Making and updating the full mirrors of repos' upstreams (`mirror:`). |
 | `internal/requests` | The pull and merge requests of workspace copies: publishing branches, opening, reading and merging requests as the account of the provider each repo comes from. |
+| `internal/retirement` | Taking agents' copies away without losing work: retiring agents, pruning copies that are finished with, removing and forgetting workspaces. |
 | `internal/runs` | An agent's run in its replica: its environment, lease and record, the test signature before it, watching whether it waits for you, its status probe, and ending it. |
 | `internal/schedules` | This machine's background syncs: installing, moving, removing and recording them, telling them from another tool's, and rotating their logs. |
 | `internal/reconcile` | Desired vs recorded vs on-disk for tracked repos, and the actions that close the gap. |
