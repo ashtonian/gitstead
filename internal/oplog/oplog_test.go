@@ -19,7 +19,8 @@ import (
 func TestTrim(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "e.jsonl")
 	for i := 0; i < 100; i++ {
-		if err := Append(t.Context(), path, Event{Time: time.Now(), Action: "x", Detail: fmt.Sprint(i)}); err != nil {
+		err := Append(t.Context(), path, Event{Time: time.Now(), Action: "x", Detail: fmt.Sprint(i)})
+		if err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -41,7 +42,8 @@ func TestAppendRead(t *testing.T) {
 		{Time: t0.Add(-30 * time.Minute), Action: "backup", Repo: "b", Detail: "ref"},
 		{Time: t0, Action: "sync", Detail: "fetched=3"},
 	} {
-		if err := Append(t.Context(), path, ev); err != nil {
+		err := Append(t.Context(), path, ev)
+		if err != nil {
 			t.Fatalf("append: %v", err)
 		}
 	}
@@ -62,14 +64,16 @@ func TestAppendRead(t *testing.T) {
 		t.Errorf("since filter: got %d, want 2", len(recent))
 	}
 
-	if evs, err := Read(filepath.Join(t.TempDir(), "none.jsonl"), time.Time{}); err != nil || evs != nil {
+	evs, err := Read(filepath.Join(t.TempDir(), "none.jsonl"), time.Time{})
+	if err != nil || evs != nil {
 		t.Errorf("missing file should be empty/no-error: got %v, %v", evs, err)
 	}
 }
 
 func TestAppend_RedactsURLCredentials(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "e.jsonl")
-	if err := Append(t.Context(), path, Event{Time: time.Now(), Action: "clone", Detail: "https://me:s3cret@github.com/acme/api.git"}); err != nil {
+	err := Append(t.Context(), path, Event{Time: time.Now(), Action: "clone", Detail: "https://me:s3cret@github.com/acme/api.git"})
+	if err != nil {
 		t.Fatal(err)
 	}
 	data, _ := os.ReadFile(path)
@@ -92,7 +96,8 @@ func TestAppend_ConcurrentWithTrims(t *testing.T) {
 	if prefill.Len() <= maxBytes {
 		t.Fatalf("fixture: %d bytes doesn't pass the bound", prefill.Len())
 	}
-	if err := os.WriteFile(path, []byte(prefill.String()), 0o600); err != nil {
+	err := os.WriteFile(path, []byte(prefill.String()), 0o600)
+	if err != nil {
 		t.Fatal(err)
 	}
 
@@ -101,7 +106,8 @@ func TestAppend_ConcurrentWithTrims(t *testing.T) {
 	for w := 0; w < writers; w++ {
 		wg.Go(func() {
 			for i := 0; i < each; i++ {
-				if err := Append(t.Context(), path, Event{Time: time.Now(), Action: "new", Detail: fmt.Sprintf("%d-%d", w, i)}); err != nil {
+				err := Append(t.Context(), path, Event{Time: time.Now(), Action: "new", Detail: fmt.Sprintf("%d-%d", w, i)})
+				if err != nil {
 					t.Error(err)
 				}
 			}
@@ -122,7 +128,8 @@ func TestAppend_ConcurrentWithTrims(t *testing.T) {
 	if len(seen) != writers*each {
 		t.Errorf("%d of %d appended events survived", len(seen), writers*each)
 	}
-	if info, err := os.Stat(path); err != nil || info.Size() > maxBytes {
+	info, err := os.Stat(path)
+	if err != nil || info.Size() > maxBytes {
 		t.Errorf("the log was never trimmed: %v, %v", info.Size(), err)
 	}
 }
