@@ -5,18 +5,11 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
-	"maps"
-	"os"
-	"slices"
 
+	"github.com/ashtonian/gitstead/internal/fleet"
 	"github.com/ashtonian/gitstead/internal/human"
 	"github.com/ashtonian/gitstead/internal/launch"
-	"github.com/ashtonian/gitstead/internal/state"
 )
-
-// muxyProjectsLock is the run lock that keeps two commands from syncing
-// Muxy projects at once.
-const muxyProjectsLock = "muxy-projects"
 
 // SyncMuxyProjects keeps a project on this machine's Muxy server for every
 // workspace here when launchers.muxy.sync_projects is on. main runs it after
@@ -38,85 +31,21 @@ func SyncMuxyProjects(ctx context.Context, rt *Runtime) {
 	if interrupted != nil {
 		return
 	}
-	cfg, st, log := s.cfg, s.st, s.log
-
-	// The command recorded what it did through st, so it shows whether
-	// the command changed any workspace; most didn't, and stop here.
-	want, active, _ := muxyProjectPlan(st)
-	inStep := launch.ProjectsInStep(want, active)
-	if inStep && !rt.verifyMuxyProjects {
-		return
-	}
-	release, err := st.WaitRunLock(ctx, muxyProjectsLock, cfg.LockTimeout)
-	if err != nil {
-		noteMuxyProjects(ctx, rt, "waiting for another gitstead syncing them", err)
-		return
-	}
-	defer release()
-	// The latest state, now that no other sync can change its projects.
-	err = st.Reload()
-	if err != nil {
-		noteMuxyProjects(ctx, rt, "reading state", err)
-		return
-	}
-	var held []state.MuxyProject
-	want, active, held = muxyProjectPlan(st)
-	inStep = launch.ProjectsInStep(want, active)
-	if inStep && !rt.verifyMuxyProjects {
-		// Another command synced them meanwhile.
-		return
-	}
-	m := &launch.Muxy{Opts: cfg.Launchers.Muxy, Env: launch.ProcessEnv(rt.Getenv, rt.In, rt.Out, rt.Err, nil)}
-	kept, changes, err := m.SyncProjects(ctx, want, active)
-	if errors.Is(err, launch.ErrNoMuxyServer) {
-		log.Info("muxy projects not synced", slog.String("reason", "no muxy server runs here"), slog.Any("error", err))
-		if !rt.Quiet && !inStep {
-			fmt.Fprintln(rt.Err, "note: no Muxy server runs here, so workspace projects sync the next time one does.")
+	terminal := rt.terminal()
+	terminal.Confirm = nil // the command has ended: no question belongs here
+	synced, err := fleet.NewProjects(s.cfg, s.st, terminal).Sync(ctx, rt.verifyMuxyProjects)
+	var failed *fleet.ProjectsError
+	if errors.As(err, &failed) {
+		if errors.Is(failed, launch.ErrNoMuxyServer) {
+			s.log.Info("muxy projects not synced", slog.String("reason", "no muxy server runs here"), slog.Any("error", failed.Err))
+			if !rt.Quiet && !synced.InStep {
+				fmt.Fprintln(rt.Err, "note: no Muxy server runs here, so workspace projects sync the next time one does.")
+			}
+			return
 		}
-		return
+		noteMuxyProjects(ctx, rt, failed)
 	}
-	if err != nil {
-		noteMuxyProjects(ctx, rt, "reading Muxy's projects", err)
-		return
-	}
-
-	kept = append(kept, held...)
-	err = st.Update(ctx, cfg.LockTimeout, func(fresh *state.State) error {
-		fresh.MuxyProjects = kept
-		return nil
-	})
-	if err != nil {
-		noteMuxyProjects(ctx, rt, "recording them", err)
-	}
-	reportMuxyProjects(ctx, rt, changes)
-}
-
-// muxyProjectPlan reads what SyncProjects works from out of st: the
-// workspaces whose directories are here, which should have a project, and
-// the projects recorded so far. A project whose workspace is still recorded
-// but whose directory is missing, such as on a drive not mounted, is held
-// as it is, neither replaced nor removed, so an unmounted drive never costs
-// a workspace its project.
-func muxyProjectPlan(st *state.State) (want []launch.ProjectWant, active, held []state.MuxyProject) {
-	present := map[string]bool{}
-	for _, name := range slices.Sorted(maps.Keys(st.Workspaces)) {
-		dir := st.Workspaces[name].Dir
-		info, err := os.Stat(dir)
-		if err != nil || !info.IsDir() {
-			continue
-		}
-		present[name] = true
-		want = append(want, launch.ProjectWant{Workspace: name, Dir: dir})
-	}
-	for _, p := range st.MuxyProjects {
-		_, recorded := st.Workspaces[p.Workspace]
-		if recorded && !present[p.Workspace] {
-			held = append(held, p)
-			continue
-		}
-		active = append(active, p)
-	}
-	return want, active, held
+	reportMuxyProjects(ctx, rt, synced.Changes)
 }
 
 // reportMuxyProjects logs each change SyncProjects made and prints those
@@ -175,9 +104,9 @@ func muxyProjectLine(ch launch.ProjectChange, home string) string {
 
 // noteMuxyProjects reports a step of SyncMuxyProjects that failed, which
 // leaves Muxy's projects as they were.
-func noteMuxyProjects(ctx context.Context, rt *Runtime, step string, err error) {
-	rt.Logger(ctx).Warn("syncing muxy projects", slog.String("step", step), slog.Any("error", err))
+func noteMuxyProjects(ctx context.Context, rt *Runtime, failed *fleet.ProjectsError) {
+	rt.Logger(ctx).Warn("syncing muxy projects", slog.String("step", failed.Step), slog.Any("error", failed.Err))
 	if !rt.Quiet {
-		fmt.Fprintf(rt.Err, "note: Muxy projects not synced: %s: %v\n", step, err)
+		fmt.Fprintf(rt.Err, "note: Muxy projects not synced: %v\n", failed)
 	}
 }

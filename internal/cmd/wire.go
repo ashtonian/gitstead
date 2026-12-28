@@ -13,6 +13,7 @@ import (
 	"github.com/ashtonian/gitstead/internal/config"
 	"github.com/ashtonian/gitstead/internal/converge"
 	"github.com/ashtonian/gitstead/internal/copies"
+	"github.com/ashtonian/gitstead/internal/fleet"
 	"github.com/ashtonian/gitstead/internal/hook"
 	"github.com/ashtonian/gitstead/internal/inventory"
 	"github.com/ashtonian/gitstead/internal/logfile"
@@ -312,6 +313,23 @@ func (rt *Runtime) claims(ctx context.Context, cfg *config.Config, st *state.Sta
 func (rt *Runtime) runs(cfg *config.Config, st *state.State) *runs.Service {
 	service := runs.New(cfg, st, rt.Now)
 	return service
+}
+
+// fleets opens the fleets and workspaces of cfg and st.
+func (rt *Runtime) fleets(ctx context.Context, cfg *config.Config, st *state.State) *fleet.Service {
+	files := fleet.Files{Config: rt.Config, State: rt.State}
+	service := fleet.New(
+		cfg, st, files,
+		rt.converger(ctx, cfg, st), rt.runs(cfg, st), rt.journal(ctx),
+		rt.terminal(), rt.Now,
+	)
+	return service
+}
+
+// terminal is the terminal this run has, for what takes it over.
+func (rt *Runtime) terminal() fleet.Terminal {
+	terminal := fleet.Terminal{In: rt.In, Out: rt.Out, Err: rt.Err, Getenv: rt.Getenv, Confirm: rt.confirm}
+	return terminal
 }
 
 // latestState reads the state as it is now, beside any session: top looks

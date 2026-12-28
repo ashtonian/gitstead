@@ -20,26 +20,11 @@ var pending = map[string][]string{
 		"os.Remove",
 		"os/exec",
 	},
-	"internal/cmd/fleet_impl.go": {
-		".Update",
-		"launch.Build",
-		"launch.New",
-		"launch.ProcessEnv",
-		"launch.RemotePlan",
-		"os/exec",
-	},
 	"internal/cmd/helpers.go": {
 		".Update",
 	},
 	"internal/cmd/jump_impl.go": {
 		"os/exec",
-	},
-	"internal/cmd/muxy_projects.go": {
-		".Reload",
-		".Update",
-		".WaitRunLock",
-		"launch.ProcessEnv",
-		"launch.ProjectsInStep",
 	},
 	"internal/cmd/root.go": {
 		"config.DefaultConfigPath",
@@ -75,9 +60,5 @@ var pending = map[string][]string{
 	},
 	"internal/cmd/top_impl.go": {
 		"activity.NewTracker",
-	},
-	"internal/cmd/workspace_open_impl.go": {
-		"launch.New",
-		"launch.ProcessEnv",
 	},
 }

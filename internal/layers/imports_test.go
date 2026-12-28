@@ -33,6 +33,7 @@ var layerOf = map[string]layer{
 	"internal/converge":   useCases,
 	"internal/archives":   useCases,
 	"internal/copies":     useCases,
+	"internal/fleet":      useCases,
 	"internal/inventory":  useCases,
 	"internal/jump":       useCases,
 	"internal/mirror":     useCases,

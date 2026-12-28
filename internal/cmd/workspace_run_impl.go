@@ -8,7 +8,6 @@ import (
 	"strings"
 	"time"
 
-	"github.com/ashtonian/gitstead/internal/config"
 	"github.com/ashtonian/gitstead/internal/human"
 	"github.com/ashtonian/gitstead/internal/runs"
 	"github.com/ashtonian/gitstead/internal/state"
@@ -161,15 +160,17 @@ func (c *WSStopCmd) Run(ctx context.Context, rt *Runtime) error {
 	if err != nil {
 		return err
 	}
-	doc, err := c.stop(ctx, rt, cfg, st)
+	opts := runs.StopOptions{Agent: c.Agent, Profile: c.Profile, Timeout: c.Timeout, Kill: c.Kill}
+	stopped, err := rt.runs(cfg, st).Stop(ctx, c.Name, opts, runReporter{rt})
+	doc, err := c.conclude(rt, stopped, err)
 	err = rt.finish(doc, err)
 	return err
 }
 
-// stop ends the runs the command names, saying of each how that went.
-func (c *WSStopCmd) stop(ctx context.Context, rt *Runtime, cfg *config.Config, st *state.State) ([]stopJSON, error) {
-	opts := runs.StopOptions{Agent: c.Agent, Profile: c.Profile, Timeout: c.Timeout, Kill: c.Kill}
-	stopped, err := rt.runs(cfg, st).Stop(ctx, c.Name, opts, runReporter{rt})
+// conclude is what stopping the runs the command names came to: the document
+// of those that were asked to end, and the command's outcome, err when they
+// couldn't be. It says when there were none.
+func (c *WSStopCmd) conclude(rt *Runtime, stopped []runs.StoppedRun, err error) ([]stopJSON, error) {
 	if stopped == nil {
 		return nil, err
 	}

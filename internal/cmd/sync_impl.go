@@ -13,6 +13,7 @@ import (
 	"github.com/ashtonian/gitstead/internal/converge"
 	"github.com/ashtonian/gitstead/internal/copies"
 	"github.com/ashtonian/gitstead/internal/filelock"
+	"github.com/ashtonian/gitstead/internal/fleet"
 	"github.com/ashtonian/gitstead/internal/gitops"
 	"github.com/ashtonian/gitstead/internal/hook"
 	"github.com/ashtonian/gitstead/internal/human"
@@ -116,7 +117,7 @@ func (c *SyncCmd) Run(ctx context.Context, rt *Runtime) error {
 	outcomes, skippedRecent := synced.Outcomes, synced.SkippedRecent
 	err = st.Update(ctx, cfg.LockTimeout, func(st *state.State) error {
 		copies.Record(st, outcomes)
-		forgetFleets(cfg, st)
+		fleet.Forget(cfg, st)
 		st.LastSync = rt.Now()
 		return nil
 	})
@@ -345,30 +346,6 @@ func streakNote(st *state.State, key string) string {
 	since := repo.FailingSince.Local().Format("2006-01-02 15:04")
 	note := fmt.Sprintf(" (failed %d runs in a row, since %s)", repo.FailedRuns, since)
 	return note
-}
-
-// forgetFleets drops what opening left of a fleet that can't be opened
-// again: one that is no longer in config, or the one ws open keeps for a
-// workspace that is gone. Nothing else removes such a record, and while it
-// stays the Muxy projects it names count as in use, so no other fleet's open
-// prunes them.
-func forgetFleets(cfg *config.Config, st *state.State) {
-	openable := make(map[string]bool)
-	for i := range cfg.Fleets {
-		fleet := &cfg.Fleets[i]
-		for _, part := range fleet.Parts() {
-			name := fleet.PlanName(part)
-			openable[name] = true
-		}
-	}
-	for name := range st.Workspaces {
-		openable[name] = true
-	}
-	for name := range st.Fleets {
-		if !openable[name] {
-			delete(st.Fleets, name)
-		}
-	}
 }
 
 // pruneHookLogs removes the hook logs of checkouts state doesn't record,

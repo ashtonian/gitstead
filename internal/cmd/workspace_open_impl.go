@@ -3,7 +3,7 @@ package cmd
 import (
 	"context"
 
-	"github.com/ashtonian/gitstead/internal/launch"
+	"github.com/ashtonian/gitstead/internal/fleet"
 )
 
 // WSOpenCmd opens a workspace's agents with a launcher, as a fleet of one:
@@ -24,26 +24,24 @@ func (c *WSOpenCmd) Run(ctx context.Context, rt *Runtime) error {
 	if err != nil {
 		return err
 	}
-	names := []string{c.Name}
+	service := rt.fleets(ctx, cfg, st)
 	if !c.NoEnsure && !c.Print && cfg.FindWorkspace(c.Name) != nil {
-		err = ensureFleet(ctx, rt, cfg, st, names)
+		err = ensureFleet(ctx, rt, service, []string{c.Name})
 		if err != nil {
 			return err
 		}
 	}
-	plan, err := fleetPlan(ctx, rt, cfg, st, c.Name, names, c.Agent, c.Cmd, c.Fresh)
-	if err != nil {
-		return err
-	}
-	l, err := launch.New(c.Launcher, cfg.Launchers, launch.ProcessEnv(rt.Getenv, rt.In, rt.Out, rt.Err, rt.confirm))
+	alone := fleet.OfWorkspace(c.Name)
+	openings, err := service.Openings(ctx, alone, alone.Parts(), c.options())
 	if err != nil {
 		return err
 	}
 	if c.Print {
-		err = printOpenings(ctx, rt, []opening{{plan: plan, launcher: l}})
+		err = printOpenings(ctx, rt, openings)
 		return err
 	}
-	opened, err := openPlan(ctx, rt, cfg, st, plan, l, c.launchFlags)
-	err = rt.finish(opened, err)
+	// Under --json stdout isn't a terminal to attach.
+	opened, err := service.Open(ctx, openings[0], c.NoAttach || rt.JSON)
+	err = rt.finish(newOpenedJSON(opened), err)
 	return err
 }
