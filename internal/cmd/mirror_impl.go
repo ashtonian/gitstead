@@ -16,6 +16,7 @@ import (
 	"github.com/ashtonian/gitstead/internal/ctxutil"
 	"github.com/ashtonian/gitstead/internal/gitops"
 	"github.com/ashtonian/gitstead/internal/pathutil"
+	"github.com/ashtonian/gitstead/internal/reconcile"
 	"github.com/ashtonian/gitstead/internal/repourl"
 	"github.com/ashtonian/gitstead/internal/state"
 )
@@ -37,7 +38,7 @@ func (c *MirrorCmd) Run(ctx context.Context, rt *Runtime) error {
 	if err != nil {
 		return err
 	}
-	pass, err := selection{c.Repos, c.Tag, c.Set}.predicate(cfg)
+	pass, err := reconcile.Selection{Repos: c.Repos, Tag: c.Tag, Set: c.Set}.Predicate(cfg)
 	if err != nil {
 		return err
 	}

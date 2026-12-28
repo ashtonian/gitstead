@@ -8,6 +8,7 @@ import (
 
 	"github.com/ashtonian/gitstead/internal/gitops"
 	"github.com/ashtonian/gitstead/internal/human"
+	"github.com/ashtonian/gitstead/internal/reconcile"
 	"golang.org/x/sync/errgroup"
 )
 
@@ -28,7 +29,7 @@ func (c *ExecCmd) Run(ctx context.Context, rt *Runtime) error {
 	if err != nil {
 		return err
 	}
-	keys, err := selectRepos(cfg, st, selection{c.Repos, c.Tag, c.Set})
+	keys, err := reconcile.Selection{Repos: c.Repos, Tag: c.Tag, Set: c.Set}.Keys(cfg, st)
 	if err != nil {
 		return err
 	}

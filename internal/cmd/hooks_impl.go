@@ -36,12 +36,12 @@ func (c *HooksPostCloneCmd) Run(ctx context.Context, rt *Runtime) error {
 	if err != nil {
 		return err
 	}
-	sel := selection{repos: c.Pattern, tag: c.Tag, set: c.Set}
-	if sel.empty() {
+	sel := reconcile.Selection{Repos: c.Pattern, Tag: c.Tag, Set: c.Set}
+	if sel.Empty() {
 		err = errors.New("specify a repo pattern, --tag, or --set")
 		return err
 	}
-	keys, err := selectRepos(cfg, st, sel)
+	keys, err := sel.Keys(cfg, st)
 	if err != nil {
 		return err
 	}

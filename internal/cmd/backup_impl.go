@@ -9,6 +9,7 @@ import (
 
 	"github.com/ashtonian/gitstead/internal/config"
 	"github.com/ashtonian/gitstead/internal/gitops"
+	"github.com/ashtonian/gitstead/internal/reconcile"
 	"github.com/ashtonian/gitstead/internal/state"
 )
 
@@ -90,7 +91,7 @@ func (c *BackupCmd) Run(ctx context.Context, rt *Runtime) error {
 	if err != nil {
 		return err
 	}
-	pass, err := selection{c.Repos, c.Tag, c.Set}.predicate(cfg)
+	pass, err := reconcile.Selection{Repos: c.Repos, Tag: c.Tag, Set: c.Set}.Predicate(cfg)
 	if err != nil {
 		return err
 	}
@@ -141,7 +142,7 @@ func (c *BackupCmd) Run(ctx context.Context, rt *Runtime) error {
 }
 
 func (c *BackupCmd) runList(ctx context.Context, rt *Runtime, cfg *config.Config, st *state.State) error {
-	pass, err := selection{c.Repos, c.Tag, c.Set}.predicate(cfg)
+	pass, err := reconcile.Selection{Repos: c.Repos, Tag: c.Tag, Set: c.Set}.Predicate(cfg)
 	if err != nil {
 		return err
 	}
@@ -188,7 +189,7 @@ func backupKinds(b gitops.BackupInfo) string {
 }
 
 func (c *BackupCmd) runRestore(ctx context.Context, rt *Runtime, cfg *config.Config, st *state.State) error {
-	pass, err := selection{c.Repos, c.Tag, c.Set}.predicate(cfg)
+	pass, err := reconcile.Selection{Repos: c.Repos, Tag: c.Tag, Set: c.Set}.Predicate(cfg)
 	if err != nil {
 		return err
 	}

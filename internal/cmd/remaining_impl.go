@@ -12,6 +12,7 @@ import (
 	"github.com/ashtonian/gitstead/internal/config"
 	"github.com/ashtonian/gitstead/internal/ctxutil"
 	"github.com/ashtonian/gitstead/internal/gitops"
+	"github.com/ashtonian/gitstead/internal/reconcile"
 	"github.com/ashtonian/gitstead/internal/state"
 	"gopkg.in/yaml.v3"
 )
@@ -21,8 +22,8 @@ func (c *RemoveCmd) Run(ctx context.Context, rt *Runtime) error {
 	if err != nil {
 		return err
 	}
-	sel := selection{repos: c.Pattern, tag: c.Tag, set: c.Set}
-	if sel.empty() {
+	sel := reconcile.Selection{Repos: c.Pattern, Tag: c.Tag, Set: c.Set}
+	if sel.Empty() {
 		err = fmt.Errorf("specify a repo pattern, --tag, or --set")
 		return err
 	}
@@ -34,7 +35,7 @@ func (c *RemoveCmd) Run(ctx context.Context, rt *Runtime) error {
 		return err
 	}
 
-	toRemove, err := selectRepos(cfg, st, sel)
+	toRemove, err := sel.Keys(cfg, st)
 	if err != nil {
 		return err
 	}

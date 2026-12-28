@@ -34,7 +34,7 @@ func (c *SyncCmd) Run(ctx context.Context, rt *Runtime) error {
 	if err != nil {
 		return err
 	}
-	pass, err := selection{c.Repos, c.Tag, c.Set}.predicate(cfg)
+	pass, err := reconcile.Selection{Repos: c.Repos, Tag: c.Tag, Set: c.Set}.Predicate(cfg)
 	if err != nil {
 		return err
 	}
@@ -481,7 +481,7 @@ func (c *SyncCmd) jobs(cfg *config.Config, st *state.State, pass func(string, *s
 	// Agents' copies never show up as tracked repos; without this their
 	// uncommitted work -- what workspaces exist to keep -- would be
 	// unprotected by the scheduled run.
-	jobs = addCopyJobs(jobs, st, selection{c.Repos, c.Tag, c.Set}, pass, func(ws *state.WorkspaceState, agent string, cs state.CopyState) *copyJob {
+	jobs = addCopyJobs(jobs, st, reconcile.Selection{Repos: c.Repos, Tag: c.Tag, Set: c.Set}, pass, func(ws *state.WorkspaceState, agent string, cs state.CopyState) *copyJob {
 		job := copyJobFor(cfg, st, ws, agent, cs, !c.NoBackup)
 		policy := copyRemoteSync(cfg, st, ws.Name, cs)
 		if policy.Enabled && machine != "" {

@@ -13,6 +13,7 @@ import (
 
 	"github.com/ashtonian/gitstead/internal/config"
 	"github.com/ashtonian/gitstead/internal/gitops"
+	"github.com/ashtonian/gitstead/internal/reconcile"
 	"github.com/ashtonian/gitstead/internal/state"
 	"github.com/ashtonian/gitstead/internal/workspace"
 )
@@ -167,7 +168,7 @@ func TestSyncJobs(t *testing.T) {
 		},
 	}
 	labels := func(c *SyncCmd) []string {
-		pass, err := selection{c.Repos, c.Tag, c.Set}.predicate(cfg)
+		pass, err := reconcile.Selection{Repos: c.Repos, Tag: c.Tag, Set: c.Set}.Predicate(cfg)
 		if err != nil {
 			t.Fatal(err)
 		}

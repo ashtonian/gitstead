@@ -17,6 +17,7 @@ import (
 	"github.com/ashtonian/gitstead/internal/discovery"
 	"github.com/ashtonian/gitstead/internal/forge"
 	"github.com/ashtonian/gitstead/internal/gitops"
+	"github.com/ashtonian/gitstead/internal/reconcile"
 	"github.com/ashtonian/gitstead/internal/repourl"
 	"github.com/ashtonian/gitstead/internal/state"
 	"github.com/ashtonian/gitstead/internal/workspace"
@@ -268,8 +269,8 @@ func publishedCopies(cfg *config.Config, st *state.State, ws *state.WorkspaceSta
 // requestsDue are the requests a sync reads: those of the copies the selection
 // covers that weren't read within the least time between fetches.
 func (c *SyncCmd) requestsDue(cfg *config.Config, st *state.State, pass func(string, *state.RepoState) bool, now time.Time) []requestRead {
-	sel := selection{c.Repos, c.Tag, c.Set}
-	all := sel.empty()
+	sel := reconcile.Selection{Repos: c.Repos, Tag: c.Tag, Set: c.Set}
+	all := sel.Empty()
 	var due []requestRead
 	for _, name := range slices.Sorted(maps.Keys(st.Workspaces)) {
 		for _, r := range publishedCopies(cfg, st, st.Workspaces[name]) {

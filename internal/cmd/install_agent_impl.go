@@ -18,6 +18,7 @@ import (
 
 	"github.com/ashtonian/gitstead/internal/config"
 	"github.com/ashtonian/gitstead/internal/human"
+	"github.com/ashtonian/gitstead/internal/reconcile"
 	"github.com/ashtonian/gitstead/internal/scheduler"
 	"github.com/ashtonian/gitstead/internal/state"
 )
@@ -93,7 +94,7 @@ func scheduleList(st *state.State) []*state.ScheduleState {
 
 func (c *InstallAgentCmd) install(ctx context.Context, rt *Runtime, cfg *config.Config, st *state.State, host scheduler.Host) (scheduleJSON, error) {
 	doc := scheduleJSON{Name: c.Name, Planned: c.Print, Actions: []string{}}
-	_, err := (selection{c.Repos, c.Tag, c.Set}).predicate(cfg)
+	_, err := reconcile.Selection{Repos: c.Repos, Tag: c.Tag, Set: c.Set}.Predicate(cfg)
 	if err != nil {
 		return doc, err
 	}

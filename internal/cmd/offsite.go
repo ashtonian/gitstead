@@ -18,6 +18,7 @@ import (
 	"github.com/ashtonian/gitstead/internal/config"
 	"github.com/ashtonian/gitstead/internal/gitops"
 	"github.com/ashtonian/gitstead/internal/human"
+	"github.com/ashtonian/gitstead/internal/reconcile"
 	"github.com/ashtonian/gitstead/internal/repourl"
 	"github.com/ashtonian/gitstead/internal/state"
 	"github.com/ashtonian/gitstead/internal/workspace"
@@ -338,12 +339,12 @@ func identityOf(r *state.RepoState) repourl.Identity {
 // -- skipping a working copy jobs already has: a copy adopted from a tracked
 // repo's directory is that repo, and two jobs on one copy at once would race
 // on its refs. build returns nil to leave a copy out.
-func addCopyJobs(jobs []copyJob, st *state.State, sel selection, pass func(string, *state.RepoState) bool, build func(ws *state.WorkspaceState, agent string, c state.CopyState) *copyJob) []copyJob {
+func addCopyJobs(jobs []copyJob, st *state.State, sel reconcile.Selection, pass func(string, *state.RepoState) bool, build func(ws *state.WorkspaceState, agent string, c state.CopyState) *copyJob) []copyJob {
 	queued := make(map[string]bool, len(jobs))
 	for _, j := range jobs {
 		queued[j.path] = true
 	}
-	all := sel.empty()
+	all := sel.Empty()
 	for _, name := range slices.Sorted(maps.Keys(st.Workspaces)) {
 		ws := st.Workspaces[name]
 		for _, r := range ws.Replicas {
@@ -430,8 +431,8 @@ func (c *RemoteSyncCmd) Run(ctx context.Context, rt *Runtime) error {
 	if err != nil {
 		return err
 	}
-	sel := selection{c.Repos, c.Tag, c.Set}
-	pass, err := sel.predicate(cfg)
+	sel := reconcile.Selection{Repos: c.Repos, Tag: c.Tag, Set: c.Set}
+	pass, err := sel.Predicate(cfg)
 	if err != nil {
 		return err
 	}

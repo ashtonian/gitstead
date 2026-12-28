@@ -10,6 +10,7 @@ import (
 
 	"github.com/ashtonian/gitstead/internal/gitops"
 	"github.com/ashtonian/gitstead/internal/human"
+	"github.com/ashtonian/gitstead/internal/reconcile"
 	"github.com/ashtonian/gitstead/internal/state"
 	"github.com/ashtonian/gitstead/internal/workspace"
 )
@@ -32,8 +33,8 @@ func (c *MaintainCmd) Run(ctx context.Context, rt *Runtime) error {
 	if err != nil {
 		return err
 	}
-	sel := selection{c.Repos, c.Tag, c.Set}
-	pass, err := sel.predicate(cfg)
+	sel := reconcile.Selection{Repos: c.Repos, Tag: c.Tag, Set: c.Set}
+	pass, err := sel.Predicate(cfg)
 	if err != nil {
 		return err
 	}
