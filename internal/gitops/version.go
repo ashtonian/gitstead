@@ -23,10 +23,11 @@ func (v Version) String() string {
 
 // Before reports whether v is an older release than other.
 func (v Version) Before(other Version) bool {
-	if v.Major != other.Major {
-		return v.Major < other.Major
+	older := v.Major < other.Major
+	if v.Major == other.Major {
+		older = v.Minor < other.Minor
 	}
-	return v.Minor < other.Minor
+	return older
 }
 
 // ParseVersion reads the release out of what `git --version` prints, such as

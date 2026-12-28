@@ -23,14 +23,16 @@ func TestMain(m *testing.M) {
 func git(t *testing.T, dir string, args ...string) {
 	t.Helper()
 	cmd := exec.Command("git", append([]string{"-C", dir}, args...)...)
-	if out, err := cmd.CombinedOutput(); err != nil {
+	out, err := cmd.CombinedOutput()
+	if err != nil {
 		t.Fatalf("git %v: %v\n%s", args, err, out)
 	}
 }
 
 func repo(t *testing.T, dir string) string {
 	t.Helper()
-	if err := os.MkdirAll(dir, 0o755); err != nil {
+	err := os.MkdirAll(dir, 0o755)
+	if err != nil {
 		t.Fatal(err)
 	}
 	git(t, dir, "init", "-q", "-b", "main")
@@ -41,7 +43,8 @@ func repo(t *testing.T, dir string) string {
 func TestCollectAndRender(t *testing.T) {
 	root := t.TempDir()
 	clean, dirty := repo(t, filepath.Join(root, "clean")), repo(t, filepath.Join(root, "dirty"))
-	if err := os.WriteFile(filepath.Join(dirty, "wip"), []byte("x"), 0o644); err != nil {
+	err := os.WriteFile(filepath.Join(dirty, "wip"), []byte("x"), 0o644)
+	if err != nil {
 		t.Fatal(err)
 	}
 	copyPath := repo(t, filepath.Join(root, "ws", "agent-1"))
@@ -69,7 +72,8 @@ func TestCollectAndRender(t *testing.T) {
 	snap := Collect(context.Background(), &config.Config{}, st, Options{
 		Concurrency: 4, Now: func() time.Time { return now },
 		Activity: func(_ context.Context, hs []agents.Holder) map[string]activity.Activity {
-			return map[string]activity.Activity{activity.Key(hs[0]): {Text: "printed 5m ago", Idle: 5 * time.Minute}}
+			shown := map[string]activity.Activity{activity.Key(hs[0]): {Text: "printed 5m ago", Idle: 5 * time.Minute}}
+			return shown
 		},
 	})
 	if len(snap.Repos) != 3 {
@@ -99,11 +103,14 @@ func TestCollectAndRender(t *testing.T) {
 	if strings.Contains(out, "\x1b[") {
 		t.Error("escape codes without Color")
 	}
-	if all := Render(snap, RenderOptions{All: true}); !strings.Contains(all, "h/o/clean") {
+	all := Render(snap, RenderOptions{All: true})
+	if !strings.Contains(all, "h/o/clean") {
 		t.Errorf("All doesn't show the clean repo:\n%s", all)
 	}
-	for _, line := range strings.Split(Render(snap, RenderOptions{Width: 40, Color: true}), "\n") {
-		if n := len([]rune(stripANSI(line))); n > 40 {
+	narrow := Render(snap, RenderOptions{Width: 40, Color: true})
+	for _, line := range strings.Split(narrow, "\n") {
+		n := len([]rune(stripANSI(line)))
+		if n > 40 {
 			t.Errorf("line of %d columns at width 40: %q", n, line)
 		}
 	}
@@ -120,7 +127,8 @@ func stripANSI(s string) string {
 		}
 		b.WriteByte(s[i])
 	}
-	return b.String()
+	plain := b.String()
+	return plain
 }
 
 // A running agent waiting for you says so, and what for.
