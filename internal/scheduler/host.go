@@ -36,14 +36,17 @@ func (h Host) Files(s Schedule) []string {
 	switch {
 	case s.Kind == Launchd && s.Daemon:
 		plist := filepath.Join(h.daemonDir(), s.Label()+".plist")
-		return []string{plist}
+		files := []string{plist}
+		return files
 	case s.Kind == Launchd:
 		plist := filepath.Join(h.agentDir(), s.Label()+".plist")
-		return []string{plist}
+		files := []string{plist}
+		return files
 	case s.Kind == Systemd:
 		service := filepath.Join(h.unitDir(), s.unit()+".service")
 		timer := filepath.Join(h.unitDir(), s.unit()+".timer")
-		return []string{service, timer}
+		files := []string{service, timer}
+		return files
 	}
 	return nil
 }
