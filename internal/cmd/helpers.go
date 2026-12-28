@@ -3,7 +3,6 @@ package cmd
 import (
 	"context"
 	"errors"
-	"io"
 	"log/slog"
 	"path/filepath"
 	"time"
@@ -12,31 +11,10 @@ import (
 	"github.com/ashtonian/gitstead/internal/ctxutil"
 	"github.com/ashtonian/gitstead/internal/discovery"
 	"github.com/ashtonian/gitstead/internal/gitops"
-	"github.com/ashtonian/gitstead/internal/hook"
-	"github.com/ashtonian/gitstead/internal/oplog"
 	"github.com/ashtonian/gitstead/internal/pathutil"
 	"github.com/ashtonian/gitstead/internal/state"
 	"github.com/ashtonian/gitstead/internal/workspace"
 )
-
-// eventsPath is the operation-log file, kept next to the state file so it
-// follows GITSTEAD_STATE / --state.
-func eventsPath(rt *Runtime) string {
-	dir := filepath.Dir(rt.StatePath())
-	path := filepath.Join(dir, "events.jsonl")
-	return path
-}
-
-// logEvent appends a best-effort entry to the operation log (never fails the
-// caller). Honors log.events: false as an off-switch.
-func logEvent(ctx context.Context, rt *Runtime, action, repo, detail string) {
-	cfg, err := rt.LoadConfig(ctx)
-	if err == nil && !cfg.Log.Events {
-		return
-	}
-	event := oplog.Event{Time: rt.Now(), Action: action, Repo: repo, Detail: detail}
-	_ = oplog.Append(ctx, eventsPath(rt), event)
-}
 
 // stateUpdater returns a func that applies a change to st under the state
 // lock: it waits up to lock_timeout for the lock, re-reads the file, applies
@@ -80,14 +58,6 @@ func deletionGuard(cfg *config.Config, st *state.State) pathutil.Guard {
 	recorded := st.Paths()
 	guard := pathutil.NewGuard(roots, recorded)
 	return guard
-}
-
-// hookRunner runs hooks within hooks.timeout, logging each checkout's last
-// run of each event under <state dir>/hooks; echo also gets the output.
-func hookRunner(cfg *config.Config, st *state.State, echo io.Writer) hook.Runner {
-	logDir := filepath.Join(st.Dir(), "hooks")
-	runner := hook.Runner{LogDir: logDir, Timeout: cfg.Hooks.Timeout, Echo: echo}
-	return runner
 }
 
 // agentEnv is the environment of agent's commands in workspace ws, giving

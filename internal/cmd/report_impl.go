@@ -14,7 +14,7 @@ import (
 // removes, and workspace ops happened, plus aggregate sync totals.
 func (c *ReportCmd) Run(ctx context.Context, rt *Runtime) error {
 	since := rt.Now().Add(-c.Since)
-	evs, err := oplog.Read(eventsPath(rt), since)
+	evs, err := rt.journal(ctx).Since(since)
 	if err != nil {
 		return err
 	}
@@ -70,7 +70,7 @@ func (c *ReportCmd) Run(ctx context.Context, rt *Runtime) error {
 
 // Run prints the most recent raw operation-log events.
 func (c *LogCmd) Run(ctx context.Context, rt *Runtime) error {
-	evs, err := oplog.Read(eventsPath(rt), time.Time{})
+	evs, err := rt.journal(ctx).Since(time.Time{})
 	if err != nil {
 		return err
 	}

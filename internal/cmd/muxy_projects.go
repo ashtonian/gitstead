@@ -29,37 +29,37 @@ const muxyProjectsLock = "muxy-projects"
 // It never fails the command. What goes wrong is logged, noted on stderr
 // unless --quiet, and tried again by the next command.
 func SyncMuxyProjects(ctx context.Context, rt *Runtime) {
-	if rt.cfg == nil || rt.st == nil || !rt.cfg.Launchers.Muxy.SyncProjects {
+	s := rt.openedSession()
+	if s == nil || !s.cfg.Launchers.Muxy.SyncProjects {
 		return
 	}
 	interrupted := ctx.Err()
 	if interrupted != nil {
 		return
 	}
-	cfg := rt.cfg
-	log := rt.Logger(ctx)
+	cfg, st, log := s.cfg, s.st, s.log
 
-	// The command recorded what it did through c.st, so it shows whether
+	// The command recorded what it did through st, so it shows whether
 	// the command changed any workspace; most didn't, and stop here.
-	want, active, _ := muxyProjectPlan(rt.st)
+	want, active, _ := muxyProjectPlan(st)
 	inStep := launch.ProjectsInStep(want, active)
 	if inStep && !rt.verifyMuxyProjects {
 		return
 	}
-	release, err := rt.st.WaitRunLock(ctx, muxyProjectsLock, cfg.LockTimeout)
+	release, err := st.WaitRunLock(ctx, muxyProjectsLock, cfg.LockTimeout)
 	if err != nil {
 		noteMuxyProjects(ctx, rt, "waiting for another gitstead syncing them", err)
 		return
 	}
 	defer release()
 	// The latest state, now that no other sync can change its projects.
-	err = rt.st.Reload()
+	err = st.Reload()
 	if err != nil {
 		noteMuxyProjects(ctx, rt, "reading state", err)
 		return
 	}
 	var held []state.MuxyProject
-	want, active, held = muxyProjectPlan(rt.st)
+	want, active, held = muxyProjectPlan(st)
 	inStep = launch.ProjectsInStep(want, active)
 	if inStep && !rt.verifyMuxyProjects {
 		// Another command synced them meanwhile.
@@ -80,8 +80,8 @@ func SyncMuxyProjects(ctx context.Context, rt *Runtime) {
 	}
 
 	kept = append(kept, held...)
-	err = rt.st.Update(ctx, cfg.LockTimeout, func(st *state.State) error {
-		st.MuxyProjects = kept
+	err = st.Update(ctx, cfg.LockTimeout, func(fresh *state.State) error {
+		fresh.MuxyProjects = kept
 		return nil
 	})
 	if err != nil {

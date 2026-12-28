@@ -283,11 +283,10 @@ func (rt *Runtime) captured(ctx context.Context, run func(context.Context, *Runt
 		return nil, err
 	}
 	var buf bytes.Buffer
+	rt.ownSession() // made first, so what the step loads is the outer command's too
 	step := *rt
 	step.Doc, step.changes = &buf, changesJSON{}
 	err := run(ctx, &step)
-	// A config or state loaded by the step is the outer command's too.
-	rt.cfg, rt.st = step.cfg, step.st
 	document := json.RawMessage(bytes.TrimSpace(buf.Bytes()))
 	return document, err
 }

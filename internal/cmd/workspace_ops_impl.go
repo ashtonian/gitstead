@@ -91,15 +91,16 @@ func (c *WSStatusCmd) Run(ctx context.Context, rt *Runtime) error {
 type WSOverviewCmd struct{}
 
 func (c *WSOverviewCmd) Run(ctx context.Context, rt *Runtime) error {
-	st, err := rt.LoadState()
-	if err != nil {
-		return err
+	// The workspaces there are show without a config that loads.
+	s, _ := open(ctx, rt)
+	if s.st == nil {
+		return s.stErr
 	}
+	cfg, st := s.cfg, s.st
 	if len(st.Workspaces) == 0 && !rt.JSON {
 		fmt.Fprintln(rt.Out, "No workspaces created. See 'gitstead ws create --help'.")
 		return nil
 	}
-	cfg, _ := rt.LoadConfig(ctx)
 	type row struct {
 		spec *workspace.Spec
 		h    workspace.CopyHealth
@@ -122,7 +123,7 @@ func (c *WSOverviewCmd) Run(ctx context.Context, rt *Runtime) error {
 			v.addRequest(st)
 			views = append(views, v)
 		}
-		err = rt.Emit(views)
+		err := rt.Emit(views)
 		return err
 	}
 

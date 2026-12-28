@@ -110,7 +110,7 @@ func (c *WSLandCmd) Run(ctx context.Context, rt *Runtime) error {
 		return err
 	}
 	summary := fmt.Sprintf("landed=%d failed=%d", landed, failed)
-	logEvent(ctx, rt, "ws_land", c.Name, summary)
+	rt.journal(ctx).Record(ctx, "ws_land", c.Name, summary)
 	failure := outcome(failed, len(targets), "copies could not be landed")
 	err = rt.finish(doc, failure)
 	return err

@@ -3,9 +3,7 @@ package cmd
 import (
 	"context"
 
-	"github.com/ashtonian/gitstead/internal/config"
 	"github.com/ashtonian/gitstead/internal/jump"
-	"github.com/ashtonian/gitstead/internal/state"
 	"github.com/posener/complete"
 	"github.com/willabides/kongplete"
 )
@@ -48,31 +46,6 @@ func CompletionPredictors(ctx context.Context, getenv func(string) string) []kon
 		})),
 	}
 	return options
-}
-
-func completionState(getenv func(string) string) *state.State {
-	path := getenv("GITSTEAD_STATE")
-	if path == "" {
-		path = config.DefaultStatePath()
-	}
-	st, err := state.Load(path)
-	if err != nil {
-		return nil
-	}
-	return st
-}
-
-func completionConfig(ctx context.Context, getenv func(string) string) *config.Config {
-	path := getenv("GITSTEAD_CONFIG")
-	var opts []config.Option
-	if path == "" {
-		path, opts = config.DefaultConfigPath(), append(opts, config.WithOptionalFile())
-	}
-	cfg, err := config.Load(ctx, path, opts...)
-	if err != nil {
-		return nil
-	}
-	return cfg
 }
 
 func completionRepoKeys(getenv func(string) string) []string {

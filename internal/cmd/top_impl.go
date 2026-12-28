@@ -10,7 +10,6 @@ import (
 
 	"github.com/ashtonian/gitstead/internal/activity"
 	"github.com/ashtonian/gitstead/internal/config"
-	"github.com/ashtonian/gitstead/internal/state"
 	"github.com/ashtonian/gitstead/internal/view"
 )
 
@@ -44,7 +43,7 @@ func (c *TopCmd) Run(ctx context.Context, rt *Runtime) error {
 	collect := func() (view.Snapshot, error) {
 		// Read afresh each time, without the lock: runs start and stop, and
 		// syncs record, while the view is open.
-		st, err := state.Load(rt.StatePath())
+		st, err := rt.latestState()
 		if err != nil {
 			return view.Snapshot{}, err
 		}

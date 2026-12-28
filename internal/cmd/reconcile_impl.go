@@ -312,7 +312,7 @@ func blockedErr(p *reconcile.Plan) error {
 func logResults(ctx context.Context, rt *Runtime, results []reconcile.Result) {
 	for _, r := range results {
 		if r.Err == nil {
-			logEvent(ctx, rt, string(r.Action.Kind), r.Action.Target, strings.TrimSpace(r.Action.From+" -> "+r.Action.To))
+			rt.journal(ctx).Record(ctx, string(r.Action.Kind), r.Action.Target, strings.TrimSpace(r.Action.From+" -> "+r.Action.To))
 		}
 	}
 }

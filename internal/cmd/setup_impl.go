@@ -48,10 +48,13 @@ func (c *SetupCmd) Run(ctx context.Context, rt *Runtime) error {
 	if err != nil {
 		return err
 	}
-	st, err := rt.LoadState()
-	if err != nil {
-		return err
+	// The file to write may not exist yet, so a config that doesn't load is no
+	// error here; existingConfig refused one that is there and invalid.
+	s, _ := open(ctx, rt)
+	if s.st == nil {
+		return s.stErr
 	}
+	st := s.st
 	tracked := map[string]bool{}
 	for _, r := range st.Repos {
 		tracked[r.LocalPath] = true
@@ -60,9 +63,9 @@ func (c *SetupCmd) Run(ctx context.Context, rt *Runtime) error {
 	fmt.Fprintln(rt.Out, "Looking at this machine: gh accounts, SSH keys and config, git identities, existing clones...")
 	det := (&setup.Detector{Home: home, Run: setup.ExecRunner, RunCombined: setup.ExecCombinedRunner, Probe: !c.Offline,
 		AccountsInclude: accountsIncludeFile()}).Detect(ctx)
-	s := st.Schedules[scheduler.DefaultName]
-	if s != nil {
-		det.Schedule = &setup.InstalledSchedule{Interval: s.Interval}
+	installed := st.Schedules[scheduler.DefaultName]
+	if installed != nil {
+		det.Schedule = &setup.InstalledSchedule{Interval: installed.Interval}
 	}
 	others, err := unmanagedHere(rt, st, scheduler.DefaultName)
 	if err != nil {

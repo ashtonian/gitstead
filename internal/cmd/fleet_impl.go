@@ -397,7 +397,7 @@ func openPlan(ctx context.Context, rt *Runtime, cfg *config.Config, st *state.St
 		})
 		return err
 	}
-	logEvent(ctx, rt, "fleet_open", plan.Fleet, l.Name())
+	rt.journal(ctx).Record(ctx, "fleet_open", plan.Fleet, l.Name())
 	if muxy == nil {
 		err := record()
 		if err != nil {

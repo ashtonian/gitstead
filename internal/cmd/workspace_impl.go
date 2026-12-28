@@ -148,7 +148,7 @@ func (c *WSCreateCmd) create(ctx context.Context, rt *Runtime) error {
 		if !rt.Quiet {
 			fmt.Fprintf(rt.Out, "Saved workspace %q to config.\n", c.Name)
 		}
-		logEvent(ctx, rt, "ws_create", c.Name, "saved")
+		rt.journal(ctx).Record(ctx, "ws_create", c.Name, "saved")
 		err = ensureWorkspaces(ctx, rt, cfg, st, c.Name, nil, true)
 		return err
 	}
@@ -160,7 +160,7 @@ func (c *WSCreateCmd) create(ctx context.Context, rt *Runtime) error {
 		err = fmt.Errorf("workspace %q already exists; 'gitstead ws ensure %s' makes what is missing of it", c.Name, c.Name)
 		return err
 	}
-	logEvent(ctx, rt, "ws_create", c.Name, "")
+	rt.journal(ctx).Record(ctx, "ws_create", c.Name, "")
 	err = ensureWorkspaces(ctx, rt, cfg, st, c.Name, []config.Workspace{w}, true)
 	return err
 }
@@ -247,7 +247,7 @@ func (c *WSAdoptCmd) Run(ctx context.Context, rt *Runtime) error {
 	if err != nil {
 		return err
 	}
-	logEvent(ctx, rt, "ws_create", c.Name, "adopted "+ws.Dir)
+	rt.journal(ctx).Record(ctx, "ws_create", c.Name, "adopted "+ws.Dir)
 	fmt.Fprintf(rt.Out, "Adopted %q: %d agents under %s (%s)\n", c.Name, len(ws.Replicas), ws.Dir, ws.Isolation)
 	for _, r := range ws.Replicas {
 		repo := r.Copies[0].Repo
@@ -476,7 +476,7 @@ func (c *WSRemoveCmd) Run(ctx context.Context, rt *Runtime) error {
 			for _, r := range ws.Replicas {
 				workspace.ForgetRuns(st.Dir(), c.Name, r.Agent)
 			}
-			logEvent(ctx, rt, "ws_remove", c.Name, "forgot; files kept")
+			rt.journal(ctx).Record(ctx, "ws_remove", c.Name, "forgot; files kept")
 		}
 		err = rt.finish(map[string]any{"workspace": c.Name, "forgotten": err == nil}, err)
 		return err
@@ -539,7 +539,7 @@ func (c *WSRemoveCmd) Run(ctx context.Context, rt *Runtime) error {
 	if err != nil {
 		rt.Logger(ctx).Warn("workspace removed, but not its agents' cache", "workspace", c.Name, "error", err)
 	}
-	logEvent(ctx, rt, "ws_remove", c.Name, "")
+	rt.journal(ctx).Record(ctx, "ws_remove", c.Name, "")
 	err = rt.finish(doc, nil)
 	return err
 }
@@ -609,16 +609,16 @@ func recordRetired(ctx context.Context, cfg *config.Config, st *state.State, nam
 // operationalSpec returns a created workspace as state records it, the
 // source of truth for what exists on disk.
 func operationalSpec(ctx context.Context, rt *Runtime, name string) (*workspace.Spec, *state.State, error) {
-	st, err := rt.LoadState()
-	if err != nil {
-		return nil, nil, err
+	// A config that doesn't load doesn't stop work on a workspace that exists.
+	s, _ := open(ctx, rt)
+	if s.st == nil {
+		return nil, nil, s.stErr
 	}
-	ws, ok := st.Workspaces[name]
+	ws, ok := s.st.Workspaces[name]
 	if !ok {
-		err = fmt.Errorf("workspace %q is not created; run 'gitstead ws create %s' first", name, name)
+		err := fmt.Errorf("workspace %q is not created; run 'gitstead ws create %s' first", name, name)
 		return nil, nil, err
 	}
-	cfg, _ := rt.LoadConfig(ctx)
-	spec := workspace.FromState(cfg, st, ws)
-	return spec, st, nil
+	spec := workspace.FromState(s.cfg, s.st, ws)
+	return spec, s.st, nil
 }

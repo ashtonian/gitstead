@@ -13,8 +13,7 @@ import (
 // The logger follows log.level, log.format and log.file; --quiet quiets the
 // terminal, not the file.
 func TestLogger_FollowsLogSettings(t *testing.T) {
-	old := slog.Default()
-	t.Cleanup(func() { slog.SetDefault(old) })
+	keepDefaultLogger(t)
 	dir := t.TempDir()
 	logFile := filepath.Join(dir, "logs", "gitstead.log")
 	cfg := filepath.Join(dir, "config.yaml")
@@ -43,8 +42,7 @@ func TestLogger_FollowsLogSettings(t *testing.T) {
 // A log.file past its bound is moved aside when gitstead opens it, and the
 // run logs to a new one.
 func TestLogger_RotatesLogFile(t *testing.T) {
-	old := slog.Default()
-	t.Cleanup(func() { slog.SetDefault(old) })
+	keepDefaultLogger(t)
 	dir := t.TempDir()
 	logFile := filepath.Join(dir, "gitstead.log")
 	sized(t, logFile, logfile.MaxBytes+1)

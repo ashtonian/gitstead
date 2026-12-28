@@ -232,7 +232,7 @@ func (c *ArchivesRestoreCmd) Run(ctx context.Context, rt *Runtime) error {
 			return err
 		}
 	}
-	logEvent(ctx, rt, "restore", a.Repo, dest)
+	rt.journal(ctx).Record(ctx, "restore", a.Repo, dest)
 	fmt.Fprintf(rt.Out, "Restored %s to %s\n", a.ID, tildify(dest))
 	doc := map[string]any{"id": a.ID, "repo": a.Repo, "path": dest, "tracked": false}
 	if tracked != nil {
@@ -431,7 +431,7 @@ func pruneArchives(ctx context.Context, rt *Runtime, cfg *config.Config, st *sta
 				return false
 			}
 			deleted[a.entry.ID] = true
-			logEvent(ctx, rt, "archive-prune", a.entry.Repo, a.entry.ID)
+			rt.journal(ctx).Record(ctx, "archive-prune", a.entry.Repo, a.entry.ID)
 		}
 		res.Deleted = append(res.Deleted, prunedArchive{ID: a.entry.ID, Repo: a.entry.Repo, Created: a.created, Bytes: a.bytes})
 		res.Bytes += a.bytes

@@ -181,7 +181,7 @@ func (c *WSRetireCmd) Run(ctx context.Context, rt *Runtime) error {
 		}
 	}
 	logged := strings.Join(names, ",")
-	logEvent(ctx, rt, "ws_retire", c.Name, logged)
+	rt.journal(ctx).Record(ctx, "ws_retire", c.Name, logged)
 	if kept > 0 {
 		failure := outcome(kept, total, "copies could not be retired and are still recorded; their agents show as retiring")
 		err = rt.finish(doc, failure)
@@ -297,7 +297,7 @@ func (c *WSPublishCmd) Run(ctx context.Context, rt *Runtime) error {
 		return err
 	}
 	summary := fmt.Sprintf("published=%d failed=%d", len(done), failed)
-	logEvent(ctx, rt, "ws_publish", c.Name, summary)
+	rt.journal(ctx).Record(ctx, "ws_publish", c.Name, summary)
 	failure := outcome(failed, len(targets), "copies could not be published")
 	err = rt.finish(doc, failure)
 	return err

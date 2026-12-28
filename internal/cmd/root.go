@@ -8,12 +8,10 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
-	"os"
-	"path/filepath"
 	"time"
 
 	"github.com/ashtonian/gitstead/internal/config"
-	"github.com/ashtonian/gitstead/internal/logfile"
+	"github.com/ashtonian/gitstead/internal/oplog"
 	"github.com/ashtonian/gitstead/internal/repourl"
 	"github.com/ashtonian/gitstead/internal/state"
 	"github.com/knadh/koanf/v2"
@@ -116,10 +114,9 @@ type Runtime struct {
 	// agrees with the projects recorded; sync sets it.
 	verifyMuxyProjects bool
 
-	// Lazily loaded
-	cfg    *config.Config
-	st     *state.State
-	logger *slog.Logger
+	// session is what has been loaded for this run (ownSession); a step run
+	// on a copy of the Runtime shares it.
+	session *session
 }
 
 // ConfigPath is the config file's path: the one given, else the default.
@@ -146,29 +143,16 @@ func (rt *Runtime) StatePath() string {
 // be missing, when none was given: one given by --config or $GITSTEAD_CONFIG,
 // whatever its path, must exist.
 func (rt *Runtime) LoadConfig(ctx context.Context) (*config.Config, error) {
-	if rt.cfg != nil {
-		return rt.cfg, nil
-	}
-	var opts []config.Option
-	if rt.Config == "" {
-		opts = append(opts, config.WithOptionalFile())
-	}
-	if rt.Flags != nil {
-		opts = append(opts, config.WithFlags(rt.Flags))
-	}
-	cfg, err := config.Load(ctx, rt.ConfigPath(), opts...)
-	if err != nil {
-		return nil, err
-	}
-	rt.cfg = cfg
-	return cfg, nil
+	s := rt.ownSession()
+	s.needConfig(ctx, rt)
+	return s.cfg, s.cfgErr
 }
 
 // ReloadConfig loads the config file again, after a command changed it.
 func (rt *Runtime) ReloadConfig(ctx context.Context) (*config.Config, error) {
-	rt.cfg = nil
-	reloadConfig, err := rt.LoadConfig(ctx)
-	return reloadConfig, err
+	s := rt.ownSession()
+	s.loadConfig(ctx, rt)
+	return s.cfg, s.cfgErr
 }
 
 // Emit writes v, the command's result, as the one JSON document --json
@@ -212,77 +196,21 @@ func errNoJSON(what string) error {
 
 // LoadState loads the state file; one that doesn't exist yet is an empty state.
 func (rt *Runtime) LoadState() (*state.State, error) {
-	if rt.st != nil {
-		return rt.st, nil
-	}
-	st, err := state.Load(rt.StatePath())
-	if err != nil {
-		return nil, err
-	}
-	rt.st = st
-	return st, nil
+	s := rt.ownSession()
+	s.needState(rt)
+	return s.st, s.stErr
 }
 
-// Logger returns a configured slog.Logger.
+// Logger returns the logger config's log settings ask for.
 func (rt *Runtime) Logger(ctx context.Context) *slog.Logger {
-	if rt.logger != nil {
-		return rt.logger
-	}
-	// A config that doesn't load is the command's error to report; its log
-	// settings are the defaults meanwhile.
-	settings := config.Defaults().Log
-	cfg, loadConfigErr := rt.LoadConfig(ctx)
-	if loadConfigErr == nil {
-		settings = cfg.Log
-	}
-	configured := slog.LevelInfo
-	_ = configured.UnmarshalText([]byte(settings.Level)) // validated with the config
-	// --verbose and --quiet are for this terminal; the file, read later, keeps
-	// the configured level unless --verbose asks for more.
-	terminal, file := configured, configured
-	switch {
-	case rt.Verbose:
-		terminal, file = slog.LevelDebug, slog.LevelDebug
-	case rt.Quiet:
-		terminal = slog.LevelError
-	}
-	handler := func(w io.Writer, level slog.Level) slog.Handler {
-		opts := &slog.HandlerOptions{Level: level}
-		if settings.Format == "text" {
-			textHandler := slog.NewTextHandler(w, opts)
-			return textHandler
-		}
-		jsonHandler := slog.NewJSONHandler(w, opts)
-		return jsonHandler
-	}
-	h := handler(rt.Err, terminal)
-	if settings.File != "" {
-		f, err := openLogFile(rt.Err, config.ExpandHome(settings.File))
-		if err != nil {
-			fmt.Fprintf(rt.Err, "gitstead: logging only to stderr: %v\n", err)
-		} else {
-			h = slog.NewMultiHandler(h, handler(f, file))
-		}
-	}
-	rt.logger = slog.New(h)
-	// Packages that log through slog's default logger follow the same
-	// settings.
-	slog.SetDefault(rt.logger)
-	return rt.logger
+	s := rt.ownSession()
+	s.needConfig(ctx, rt)
+	return s.log
 }
 
-// openLogFile opens path for appending, making its directory, after moving
-// it aside once it has grown past its bound. A log that can't be rotated is
-// still opened: its growth is reported, not a reason to stop logging.
-func openLogFile(errOut io.Writer, path string) (*os.File, error) {
-	err := os.MkdirAll(filepath.Dir(path), 0o700)
-	if err != nil {
-		return nil, err
-	}
-	_, err = logfile.Rotate(path, logfile.MaxBytes)
-	if err != nil {
-		fmt.Fprintf(errOut, "gitstead: %v\n", err)
-	}
-	logFile, err := os.OpenFile(path, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o600)
-	return logFile, err
+// journal is the operation log, which config's log settings may switch off.
+func (rt *Runtime) journal(ctx context.Context) *oplog.Journal {
+	s := rt.ownSession()
+	s.needConfig(ctx, rt)
+	return s.journal
 }

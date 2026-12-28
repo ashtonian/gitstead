@@ -177,7 +177,7 @@ func (c *RemoveCmd) Run(ctx context.Context, rt *Runtime) error {
 		_, ok := untrack[key]
 		if ok && st.Repos[key] == nil {
 			removed = append(removed, key)
-			logEvent(ctx, rt, "remove", key, "")
+			rt.journal(ctx).Record(ctx, "remove", key, "")
 			fmt.Fprintf(rt.Out, "  Removed %s\n", key)
 		}
 	}

@@ -68,13 +68,6 @@ var pending = map[string][]string{
 	"internal/cmd/commands.go": {
 		"activity.Ago",
 	},
-	"internal/cmd/completion.go": {
-		"config.DefaultConfigPath",
-		"config.DefaultStatePath",
-		"config.Load",
-		"config.WithOptionalFile",
-		"state.Load",
-	},
 	"internal/cmd/copies.go": {
 		"gitops.AbandonedLock",
 		"gitops.Backup",
@@ -133,7 +126,6 @@ var pending = map[string][]string{
 		"gitops.LockRepo",
 		"gitops.ReadArchive",
 		"gitops.RemoveClone",
-		"oplog.Append",
 		"pathutil.NewGuard",
 		"state.Load",
 		"workspace.AgentEnv",
@@ -224,9 +216,6 @@ var pending = map[string][]string{
 		"gitops.RemoveClone",
 		"os/exec",
 	},
-	"internal/cmd/report_impl.go": {
-		"oplog.Read",
-	},
 	"internal/cmd/requests.go": {
 		".Update",
 		"config.Environ",
@@ -252,15 +241,7 @@ var pending = map[string][]string{
 	"internal/cmd/root.go": {
 		"config.DefaultConfigPath",
 		"config.DefaultStatePath",
-		"config.Defaults",
 		"config.ExpandHome",
-		"config.Load",
-		"config.WithFlags",
-		"config.WithOptionalFile",
-		"logfile.Rotate",
-		"os.MkdirAll",
-		"os.OpenFile",
-		"state.Load",
 	},
 	"internal/cmd/setup_impl.go": {
 		".Save",
@@ -309,7 +290,6 @@ var pending = map[string][]string{
 	},
 	"internal/cmd/top_impl.go": {
 		"activity.NewTracker",
-		"state.Load",
 	},
 	"internal/cmd/workspace_agent_impl.go": {
 		".Update",

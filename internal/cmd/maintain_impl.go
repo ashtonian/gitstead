@@ -89,7 +89,7 @@ func (c *MaintainCmd) Run(ctx context.Context, rt *Runtime) error {
 		}
 		bytes += o.upkeep.Bytes
 		if !c.DryRun {
-			logEvent(ctx, rt, "maintain", o.job.repoKey, fmt.Sprintf("path=%s temp_packs=%d bytes=%d", o.job.path, len(o.upkeep.Removed), o.upkeep.Bytes))
+			rt.journal(ctx).Record(ctx, "maintain", o.job.repoKey, fmt.Sprintf("path=%s temp_packs=%d bytes=%d", o.job.path, len(o.upkeep.Removed), o.upkeep.Bytes))
 		}
 		if !rt.Quiet {
 			fmt.Fprintf(rt.Out, "  %s: %s %d temporary packs, %s\n", o.job.label, verb, len(o.upkeep.Removed), gitops.FormatBytes(o.upkeep.Bytes))

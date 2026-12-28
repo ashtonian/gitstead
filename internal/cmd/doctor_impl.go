@@ -98,17 +98,16 @@ func checkGit(ctx context.Context, d *doctorReport) {
 
 func (c *DoctorCmd) Run(ctx context.Context, rt *Runtime) error {
 	d := &doctorReport{out: rt.Out}
-	cfg, err := rt.LoadConfig(ctx)
-	if err != nil {
+	s, err := open(ctx, rt)
+	if s.cfg == nil {
 		d.fail(fmt.Sprintf("config: %v", err))
 		err = rt.finish(doctorJSON{Checks: d.checks, Problems: d.fails}, problems(1, "config invalid"))
 		return err
 	}
-
-	st, err := rt.LoadState()
 	if err != nil {
 		return err
 	}
+	cfg, st := s.cfg, s.st
 
 	// --- Tooling ---
 	checkGit(ctx, d)

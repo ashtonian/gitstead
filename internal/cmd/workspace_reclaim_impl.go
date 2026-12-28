@@ -237,7 +237,7 @@ func reportReclaimed(ctx context.Context, rt *Runtime, n config.NotifyConfig, sp
 	said := fmt.Sprintf("reclaimed %s/%s, last active %s (%s); %s", spec.Name, agent, idle, why, where)
 	fmt.Fprintf(rt.Err, "gitstead: %s\n", said)
 	detail := fmt.Sprintf("%s idle=%s chosen=%t archives=%s", agent, r.idle.Round(time.Second), r.chosen, strings.Join(ids, ","))
-	logEvent(ctx, rt, "ws_reclaim", spec.Name, detail)
+	rt.journal(ctx).Record(ctx, "ws_reclaim", spec.Name, detail)
 	if n.Enabled && n.OnReclaim {
 		notify.Send(ctx, n.Timeout, "gitstead: replica reclaimed", said)
 	}

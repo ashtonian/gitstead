@@ -2,6 +2,7 @@ package cmd
 
 import (
 	"context"
+	"log/slog"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -81,7 +82,9 @@ func TestSyncMuxyProjects(t *testing.T) {
 	command := func() *Runtime {
 		rt := testRuntime(t)
 		rt.State, rt.Quiet = statePath, true
-		rt.cfg = &config.Config{LockTimeout: time.Second, Launchers: config.LaunchersConfig{
+		s := rt.ownSession()
+		s.log = slog.New(slog.DiscardHandler)
+		s.cfg = &config.Config{LockTimeout: time.Second, Launchers: config.LaunchersConfig{
 			Muxy: config.MuxyConfig{ProjectName: "{{.Workspace}}", Color: "none", SyncProjects: true, Command: cli},
 		}}
 		_, err := rt.LoadState()
@@ -101,7 +104,7 @@ func TestSyncMuxyProjects(t *testing.T) {
 
 	// A command creates app.
 	rt := command()
-	err = rt.st.Update(t.Context(), time.Second, func(st *state.State) error {
+	err = rt.session.st.Update(t.Context(), time.Second, func(st *state.State) error {
 		st.Workspaces = map[string]*state.WorkspaceState{"app": {Name: "app", Dir: appDir}}
 		return nil
 	})
@@ -134,7 +137,7 @@ func TestSyncMuxyProjects(t *testing.T) {
 
 	// A command removes app.
 	rt = command()
-	err = rt.st.Update(t.Context(), time.Second, func(st *state.State) error {
+	err = rt.session.st.Update(t.Context(), time.Second, func(st *state.State) error {
 		delete(st.Workspaces, "app")
 		return nil
 	})

@@ -67,7 +67,7 @@ func (c *MirrorCmd) Run(ctx context.Context, rt *Runtime) error {
 	if !rt.Quiet {
 		fmt.Fprintf(rt.Out, "Mirrors: %d updated, %d skipped (within mirror.interval; --force updates them), %d failed\n", len(outcomes)-failed, recent, failed)
 	}
-	logEvent(ctx, rt, "mirror", "", fmt.Sprintf("updated=%d failed=%d skipped_recent=%d", len(outcomes)-failed, failed, recent))
+	rt.journal(ctx).Record(ctx, "mirror", "", fmt.Sprintf("updated=%d failed=%d skipped_recent=%d", len(outcomes)-failed, failed, recent))
 	err = rt.finish(map[string]any{"mirrors": mirrorsJSON(outcomes), "skipped_recent": recent},
 		outcome(failed, len(outcomes), "mirrors failed"))
 	return err

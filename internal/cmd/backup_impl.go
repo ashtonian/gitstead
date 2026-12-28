@@ -127,7 +127,7 @@ func (c *BackupCmd) Run(ctx context.Context, rt *Runtime) error {
 		}
 		if br.Outcome == gitops.BackupSaved {
 			saved++
-			logEvent(ctx, rt, "backup", o.job.label, br.ID)
+			rt.journal(ctx).Record(ctx, "backup", o.job.label, br.ID)
 		}
 		if !rt.Quiet || len(br.Skipped) > 0 {
 			fmt.Fprintf(rt.Out, "  %s: %s\n", o.job.label, describeBackup(br))

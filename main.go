@@ -102,7 +102,6 @@ func main() {
 		rt.Out = os.Stderr
 		rt.Quiet = true
 	}
-	rt.Logger(ctx) // before the command, so everything logs by config's log settings
 	command.BindTo(ctx, (*context.Context)(nil))
 	err = command.Run(rt)
 	if err != nil {
