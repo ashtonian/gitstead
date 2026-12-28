@@ -1,7 +1,9 @@
 package gitops
 
 import (
+	"context"
 	"fmt"
+	"os/exec"
 	"strconv"
 	"strings"
 )
@@ -23,10 +25,28 @@ func (v Version) String() string {
 
 // Before reports whether v is an older release than other.
 func (v Version) Before(other Version) bool {
-	if v.Major != other.Major {
-		return v.Major < other.Major
+	older := v.Major < other.Major
+	if v.Major == other.Major {
+		older = v.Minor < other.Minor
 	}
-	return v.Minor < other.Minor
+	return older
+}
+
+// Find returns the path of the git gitstead runs, the first on PATH.
+func Find() (string, error) {
+	path, err := exec.LookPath("git")
+	return path, err
+}
+
+// SaidVersion returns what the git at path answers `--version` with.
+func SaidVersion(ctx context.Context, path string) (string, error) {
+	out, err := exec.CommandContext(ctx, path, "--version").Output()
+	if err != nil {
+		err = fmt.Errorf("asking %s its version: %w", path, err)
+		return "", err
+	}
+	said := strings.TrimSpace(string(out))
+	return said, nil
 }
 
 // ParseVersion reads the release out of what `git --version` prints, such as

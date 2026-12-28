@@ -11,8 +11,8 @@ import (
 	"github.com/ashtonian/gitstead/internal/config"
 )
 
-// muxyApp is the desktop app's CLI, used when muxy isn't on PATH.
-const muxyApp = "/Applications/Muxy.app/Contents/MacOS/muxy"
+// MuxyApp is the desktop app's CLI, used when muxy isn't on PATH.
+const MuxyApp = "/Applications/Muxy.app/Contents/MacOS/muxy"
 
 // muxyColors are the project colors color: auto picks from, by workspace.
 var muxyColors = []string{"#4F8EF7", "#34C759", "#FF9F0A", "#BF5AF2", "#FF375F", "#64D2FF", "#FFD60A", "#AC8E68"}
@@ -148,7 +148,7 @@ func (m *Muxy) CLI() string {
 	if err == nil {
 		return path
 	}
-	return muxyApp
+	return MuxyApp
 }
 
 func (m *Muxy) color(i int) string {

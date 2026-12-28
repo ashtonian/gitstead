@@ -14,6 +14,7 @@ import (
 	"github.com/ashtonian/gitstead/internal/archives"
 	"github.com/ashtonian/gitstead/internal/gitops"
 	"github.com/ashtonian/gitstead/internal/human"
+	"github.com/ashtonian/gitstead/internal/inventory"
 	"github.com/ashtonian/gitstead/internal/repourl"
 	"github.com/ashtonian/gitstead/internal/state"
 )
@@ -194,7 +195,8 @@ func (c *ArchivesRestoreCmd) Run(ctx context.Context, rt *Runtime) error {
 	}
 	// Tracked by hand, its repo is never judged stale again: it is gone
 	// upstream, and you asked for it back.
-	err = (&AdoptCmd{}).adoptSingle(ctx, rt, cfg, st, dest)
+	added, err := rt.inventory(ctx, cfg, st).Adopt(ctx, dest, inventory.AdoptOptions{}, addReporter{rt})
+	err = addedOutcome(added, err)
 	if err != nil {
 		err = rt.finish(doc, fmt.Errorf("restored %s to %s, but tracking it: %w; run gitstead adopt %s", id, dest, err, dest))
 		return err

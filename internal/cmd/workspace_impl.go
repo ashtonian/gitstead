@@ -6,19 +6,16 @@ import (
 	"fmt"
 	"io"
 	"maps"
-	"os"
-	"path/filepath"
 	"slices"
 	"strconv"
 	"text/tabwriter"
 	"time"
 
 	"github.com/ashtonian/gitstead/internal/config"
-	"github.com/ashtonian/gitstead/internal/gitops"
+	"github.com/ashtonian/gitstead/internal/converge"
 	"github.com/ashtonian/gitstead/internal/human"
-	"github.com/ashtonian/gitstead/internal/pathutil"
 	"github.com/ashtonian/gitstead/internal/plan"
-	"github.com/ashtonian/gitstead/internal/repourl"
+	"github.com/ashtonian/gitstead/internal/retirement"
 	"github.com/ashtonian/gitstead/internal/state"
 	"github.com/ashtonian/gitstead/internal/workspace"
 )
@@ -119,6 +116,7 @@ func (c *WSCreateCmd) create(ctx context.Context, rt *Runtime) error {
 	if err != nil {
 		return err
 	}
+	service := rt.workspaces(ctx, cfg, st)
 	declared := cfg.FindWorkspace(c.Name) != nil
 	if !c.flags() {
 		if c.Save {
@@ -129,29 +127,27 @@ func (c *WSCreateCmd) create(ctx context.Context, rt *Runtime) error {
 			err = fmt.Errorf("workspace %q is not declared in config; give its --repo, --set or --path", c.Name)
 			return err
 		}
-		err = ensureWorkspaces(ctx, rt, cfg, st, c.Name, nil, true)
+		ensured := service.Ensure(ctx, c.Name)
+		err = reportEnsured(rt, ensured)
 		return err
 	}
 
 	w := c.workspace()
-	checkWorkspaceErr := cfg.CheckWorkspace(w)
-	if checkWorkspaceErr != nil {
-		return checkWorkspaceErr
+	err = cfg.CheckWorkspace(w)
+	if err != nil {
+		return err
 	}
 	if c.Save {
-		saveWorkspaceErr := config.SaveWorkspace(ctx, rt.ConfigPath(), w, c.Force)
-		if saveWorkspaceErr != nil {
-			return saveWorkspaceErr
-		}
-		cfg, err = rt.ReloadConfig(ctx)
+		cfg, err = service.Declare(ctx, w, c.Force)
 		if err != nil {
 			return err
 		}
+		rt.useConfig(cfg)
 		if !rt.Quiet {
 			fmt.Fprintf(rt.Out, "Saved workspace %q to config.\n", c.Name)
 		}
-		rt.journal(ctx).Record(ctx, "ws_create", c.Name, "saved")
-		err = ensureWorkspaces(ctx, rt, cfg, st, c.Name, nil, true)
+		ensured := rt.workspaces(ctx, cfg, st).Ensure(ctx, c.Name)
+		err = reportEnsured(rt, ensured)
 		return err
 	}
 	if declared {
@@ -162,8 +158,8 @@ func (c *WSCreateCmd) create(ctx context.Context, rt *Runtime) error {
 		err = fmt.Errorf("workspace %q already exists; 'gitstead ws ensure %s' makes what is missing of it", c.Name, c.Name)
 		return err
 	}
-	rt.journal(ctx).Record(ctx, "ws_create", c.Name, "")
-	err = ensureWorkspaces(ctx, rt, cfg, st, c.Name, []config.Workspace{w}, true)
+	created := service.Create(ctx, w)
+	err = reportEnsured(rt, created)
 	return err
 }
 
@@ -186,24 +182,16 @@ func (c *WSEnsureCmd) Run(ctx context.Context, rt *Runtime) error {
 		err = fmt.Errorf("workspace %q is neither declared in config nor recorded", c.Name)
 		return err
 	}
-	err = rt.finishChanges(ensureWorkspaces(ctx, rt, cfg, st, c.Name, nil, true))
+	ensured := rt.workspaces(ctx, cfg, st).Ensure(ctx, c.Name)
+	err = rt.finishChanges(reportEnsured(rt, ensured))
 	return err
 }
 
-// ensureWorkspaces makes what is missing of the named workspace, or of all of
-// them, those in extra included (see converge.Planner.Ensure), and prints what
-// was made.
-func ensureWorkspaces(ctx context.Context, rt *Runtime, cfg *config.Config, st *state.State, name string, extra []config.Workspace, sayIfNothing bool) error {
-	scope := workspace.Scope{Extra: extra}
-	if name != "" {
-		scope.Only = func(n string) bool {
-			ok := n == name
-			return ok
-		}
-	}
-	applied := rt.converger(ctx, cfg, st).Ensure(ctx, scope)
+// reportEnsured prints what making the missing parts of workspaces did, and
+// returns the command's outcome.
+func reportEnsured(rt *Runtime, applied converge.Applied) error {
 	if applied.Plan.Empty() {
-		if sayIfNothing && !rt.Quiet {
+		if !rt.Quiet {
 			fmt.Fprintln(rt.Out, "Workspaces match config.")
 		}
 		return nil
@@ -232,22 +220,10 @@ func (c *WSAdoptCmd) Run(ctx context.Context, rt *Runtime) error {
 	if err != nil {
 		return err
 	}
-	ws, err := scanWorkspace(ctx, st, c.Name, c.Dir)
+	ws, err := rt.workspaces(ctx, cfg, st).Adopt(ctx, c.Name, c.Dir)
 	if err != nil {
 		return err
 	}
-	err = st.Update(ctx, cfg.LockTimeout, func(st *state.State) error {
-		if st.Workspaces[c.Name] != nil {
-			workspaceAlreadyExistsErr := fmt.Errorf("workspace %q already exists", c.Name)
-			return workspaceAlreadyExistsErr
-		}
-		st.Workspaces[c.Name] = ws
-		return nil
-	})
-	if err != nil {
-		return err
-	}
-	rt.journal(ctx).Record(ctx, "ws_create", c.Name, "adopted "+ws.Dir)
 	fmt.Fprintf(rt.Out, "Adopted %q: %d agents under %s (%s)\n", c.Name, len(ws.Replicas), ws.Dir, ws.Isolation)
 	for _, r := range ws.Replicas {
 		repo := r.Copies[0].Repo
@@ -258,57 +234,6 @@ func (c *WSAdoptCmd) Run(ctx context.Context, rt *Runtime) error {
 	}
 	err = rt.finish(ws, nil)
 	return err
-}
-
-// scanWorkspace builds a workspace from the git checkouts directly in dir:
-// one agent per checkout, named after its folder. They are worktrees when
-// every one is a linked worktree, else clones.
-func scanWorkspace(ctx context.Context, st *state.State, name, dir string) (*state.WorkspaceState, error) {
-	abs, err := filepath.Abs(config.ExpandHome(dir))
-	if err != nil {
-		return nil, err
-	}
-	entries, err := os.ReadDir(abs)
-	if err != nil {
-		err = fmt.Errorf("scanning %s: %w", abs, err)
-		return nil, err
-	}
-	ws := &state.WorkspaceState{Name: name, Dir: abs, Isolation: config.IsolationWorktree, CreatedAt: time.Now()}
-	for _, e := range entries {
-		p := filepath.Join(abs, e.Name())
-		notRepo := !e.IsDir() || gitops.IsStaging(e.Name()) || !gitops.HasGitDir(p)
-		if notRepo {
-			continue
-		}
-		dirs := gitops.ResolveGitDirs(ctx, p)
-		if dirs.GitDir == dirs.CommonDir {
-			ws.Isolation = config.IsolationClone
-		}
-		cs := state.CopyState{Path: p, CopyID: gitops.ReadCopyID(ctx, p)}
-		id, parseRemoteURLErr := gitops.ParseRemoteURL(ctx, p)
-		if parseRemoteURLErr == nil && !repourl.HasCredentials(id.URL) {
-			key := id.Key()
-			if st.Repos[key] != nil {
-				cs.Repo = id.Key()
-			}
-			cs.URL = id.URL
-		}
-		b, gitErr := gitops.Git(ctx, p, "symbolic-ref", "--short", "-q", "HEAD")
-		if gitErr == nil {
-			cs.Branch = b
-		}
-		ws.Replicas = append(ws.Replicas, state.ReplicaState{Agent: e.Name(), Path: p, Copies: []state.CopyState{cs}})
-	}
-	if len(ws.Replicas) == 0 {
-		err = fmt.Errorf("no git repositories found under %s", abs)
-		return nil, err
-	}
-	if ws.Isolation == config.IsolationWorktree {
-		for i := range ws.Replicas {
-			ws.Replicas[i].Copies[0].URL = ""
-		}
-	}
-	return ws, nil
 }
 
 // WSListCmd lists workspaces.
@@ -467,78 +392,28 @@ func (c *WSRemoveCmd) Run(ctx context.Context, rt *Runtime) error {
 		fmt.Fprintf(rt.Err, "note: %q is still declared in config, so the next apply makes it again; remove it there too.\n", c.Name)
 	}
 
+	service := rt.retirement(ctx, cfg, st)
 	if !c.Delete {
-		err = st.Update(ctx, cfg.LockTimeout, func(st *state.State) error {
-			delete(st.Workspaces, c.Name)
-			return nil
-		})
-		if err == nil {
-			for _, r := range ws.Replicas {
-				workspace.ForgetRuns(st.Dir(), c.Name, r.Agent)
-			}
-			rt.journal(ctx).Record(ctx, "ws_remove", c.Name, "forgot; files kept")
-		}
+		err = service.Forget(ctx, c.Name)
 		err = rt.finish(map[string]any{"workspace": c.Name, "forgotten": err == nil}, err)
 		return err
 	}
 
-	service := rt.copies(ctx, cfg, st)
-	machine := ""
-	if c.Offsite && !c.Force {
-		machine, err = service.Machine(ctx)
-		if err != nil {
-			return err
-		}
-	}
-	guard := deletionGuard(cfg, st)
-	opts := workspace.RetireOptions{StateDir: st.Dir(), ArchiveDir: cfg.Backup.ArchiveDir, Stop: c.Stop, StopTimeout: c.Timeout, Discard: c.Force, Timeout: cfg.Sync.CloneTimeout, Guard: guard, Now: rt.Now}
-	retired := map[string]workspace.Retired{}
-	var doc retiredJSON
-	kept := 0
-	for _, r := range ws.Replicas {
-		var paths []string
-		for _, l := range workspace.OfAgent(copies, r.Agent) {
-			if c.Offsite && !c.Force && gitops.HasGitDir(l.Path) {
-				cs := st.CopyAt(c.Name, l.Agent, l.Path)
-				if cs != nil {
-					offsiteErr := service.TakeOffsite(ctx, machine, ws, l.Agent, *cs)
-					if offsiteErr != nil {
-						kept++
-						fmt.Fprintf(rt.Err, "  %s: kept, it couldn't be taken offsite: %v\n", l.Label(spec), offsiteErr)
-						doc.Kept = append(doc.Kept, targetError{l.Label(spec), "couldn't be taken offsite: " + offsiteErr.Error()})
-						continue
-					}
-				}
-			}
-			paths = append(paths, l.Path)
-		}
-		if len(paths) == 0 {
-			continue
-		}
-		res := workspace.Retire(ctx, spec, ws, r.Agent, paths, opts)
-		retired[r.Agent] = res
-		kept += len(res.Kept)
-		reportRetired(rt.Out, rt.Err, rt.home(), spec, res, rt.Quiet)
-		doc.add(spec, res)
-	}
-	err = recordRetired(ctx, cfg, st, c.Name, retired, kept == 0)
+	opts := retirement.Options{Stop: c.Stop, StopTimeout: c.Timeout, Discard: c.Force}
+	offsite := c.Offsite && !c.Force
+	result, err := service.Remove(ctx, spec, offsite, opts, retireReporter{rt, spec})
 	if err != nil {
 		return err
 	}
-	if doc.Removed == nil {
-		doc.Removed = []copyRefJSON{}
+	doc := retiredJSON{Removed: []copyRefJSON{}}
+	for _, r := range result {
+		doc.add(spec, r)
 	}
+	kept := result.Kept()
 	if kept > 0 {
 		err = rt.finish(doc, outcome(kept, len(copies), "copies of %q could not be removed and are still recorded", c.Name))
 		return err
 	}
-	// Made anew: the copies just removed are no longer recorded.
-	guard = deletionGuard(cfg, st)
-	err = workspace.RemoveCache(guard, spec.Settings.CacheDir)
-	if err != nil {
-		rt.Logger(ctx).Warn("workspace removed, but not its agents' cache", "workspace", c.Name, "error", err)
-	}
-	rt.journal(ctx).Record(ctx, "ws_remove", c.Name, "")
 	err = rt.finish(doc, nil)
 	return err
 }
@@ -568,41 +443,6 @@ func reportRetired(out, errOut io.Writer, home string, spec *workspace.Spec, r w
 	for _, k := range r.Kept {
 		fmt.Fprintf(errOut, "  %s: kept: %v\n", k.Label(spec), k.Err)
 	}
-}
-
-// recordRetired drops the retired copies from state with their tombstones
-// and archives, forgetting the workspace when forget is set and nothing of
-// it is left, then tidies the directories and leases they left.
-func recordRetired(ctx context.Context, cfg *config.Config, st *state.State, name string, retired map[string]workspace.Retired, forget bool) error {
-	err := st.Update(ctx, cfg.LockTimeout, func(st *state.State) error {
-		ws := st.Workspaces[name]
-		if ws == nil {
-			return nil
-		}
-		for agent, r := range retired {
-			workspace.DropCopies(ws, agent, r.Paths()...)
-			st.Bury(r.Tombstones, r.Archives)
-		}
-		if forget && (len(ws.Replicas) == 0 || ws.Isolation == config.IsolationShared) {
-			delete(st.Workspaces, name)
-		}
-		return nil
-	})
-	if err != nil {
-		return err
-	}
-	keep := cfg.KeepDirs(st.Dir())
-	for agent, r := range retired {
-		for _, p := range r.Paths() {
-			pathutil.RemoveEmptyParents(p, keep)
-		}
-		ws := st.Workspaces[name]
-		gone := ws == nil || ws.Replica(agent) == nil
-		if gone {
-			workspace.ForgetRuns(st.Dir(), name, agent)
-		}
-	}
-	return nil
 }
 
 // operationalSpec returns a created workspace as state records it, the

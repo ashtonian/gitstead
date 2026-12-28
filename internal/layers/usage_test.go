@@ -70,8 +70,10 @@ var purePackages = map[string]string{
 // allowedCalls are the functions below the use cases the CLI may call, and
 // why: each only reads, or is pure.
 var allowedCalls = map[string]string{
+	"config.CheckNameGlob":          "pure",
 	"config.DefaultScheduleLogPath": "names a file in the data directory",
 	"config.ExpandHome":             "pure but for the home directory",
+	"config.NameMatches":            "pure",
 	"pathutil.OnDisk":               "reads one path",
 	"pathutil.Resolved":             "reads one path's symlinks",
 	"plan.AutoFilter":               "pure",

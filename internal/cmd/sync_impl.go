@@ -10,12 +10,15 @@ import (
 	"strings"
 
 	"github.com/ashtonian/gitstead/internal/config"
+	"github.com/ashtonian/gitstead/internal/converge"
 	"github.com/ashtonian/gitstead/internal/copies"
-	"github.com/ashtonian/gitstead/internal/discovery"
 	"github.com/ashtonian/gitstead/internal/filelock"
+	"github.com/ashtonian/gitstead/internal/fleet"
 	"github.com/ashtonian/gitstead/internal/gitops"
+	"github.com/ashtonian/gitstead/internal/health"
 	"github.com/ashtonian/gitstead/internal/hook"
 	"github.com/ashtonian/gitstead/internal/human"
+	"github.com/ashtonian/gitstead/internal/inventory"
 	"github.com/ashtonian/gitstead/internal/notify"
 	"github.com/ashtonian/gitstead/internal/plan"
 	"github.com/ashtonian/gitstead/internal/reconcile"
@@ -70,55 +73,39 @@ func (c *SyncCmd) Run(ctx context.Context, rt *Runtime) error {
 	tried := 0
 	var doc syncJSON
 
-	// Discover, then bring repos in line with config as far as reconcile.auto
-	// allows. Without discovery only hand-added repos can be judged.
-	scope := reconcile.Scope{}
-	var results []discovery.DiscoverResult
-	if cfg.Sync.AutoDiscover && !c.NoDiscover {
-		if !rt.Quiet {
-			fmt.Fprintln(rt.Out, "Discovering repos (auto-discover enabled)...")
-		}
-		results, scope.Discovered, err = discovery.RunDiscovery(ctx, cfg, "", c.Tag)
-		if err != nil {
-			log.Warn("auto-discovery failed", "error", err)
-		} else {
-			scope.Rules = discovery.StaleScopeOf(results, "", c.Tag)
-		}
-		for _, r := range results {
-			for _, why := range r.Incomplete {
-				log.Warn("discovery incomplete; the rule's repos are not judged stale", "rule", r.Rule, "reason", why)
-			}
-		}
+	// Discover, bring repos in line with config as far as reconcile.auto
+	// allows, and judge what is stale. A provider that can't be reached is no
+	// reason not to sync the rest.
+	include := plan.AutoFilter(cfg.Reconcile.Auto)
+	refresh := inventory.RefreshOptions{
+		NoDiscovery: !cfg.Sync.AutoDiscover || c.NoDiscover, Tag: c.Tag, DiscoveryMayFail: true,
+		Apply: include, CleanupMayFail: true,
 	}
-	planned := rt.repoPlanner(cfg, st).Compute(ctx, cfg, st, scope)
-	applied := applyAuto(ctx, rt, cfg, st, planned, plan.AutoFilter(cfg.Reconcile.Auto))
-	changeErrs, changesTried := applied.Errors(), applied.Attempted()
-
-	// Judge staleness only if every rule succeeded. On a partial failure the
-	// discovered set is incomplete, and marking the missing repos stale (or
-	// deleting them under remove_and_delete) would be destructive on a
-	// transient provider outage.
-	if scope.Discovered != nil {
-		if discovery.AnyFailed(results) {
-			log.Warn("skipping stale detection: one or more discovery rules failed")
-		} else {
-			cleanup := staleCleanup(ctx, rt, cfg, st)
-			outcome, staleErr := cleanup.Run(ctx, st, discoveredKeys(scope.Discovered), scope.Rules)
+	if !refresh.NoDiscovery && !rt.Quiet {
+		fmt.Fprintln(rt.Out, "Discovering repos (auto-discover enabled)...")
+	}
+	refreshed, err := rt.inventory(ctx, cfg, st).Refresh(ctx, refresh, syncReporter{rt: rt, log: log, include: include})
+	if err != nil {
+		return err
+	}
+	changeErrs, changesTried := refreshed.Applied.Errors(), refreshed.Applied.Attempted()
+	stale := refreshed.Stale
+	if stale.RuleFailed {
+		log.Warn("skipping stale detection: one or more discovery rules failed")
+	}
+	if stale.Judged {
+		tried++
+		if stale.Err != nil {
+			failures = append(failures, syncError{repo: "stale cleanup", err: stale.Err})
+		}
+		judged := newStaleJSON(stale)
+		doc.Stale = &judged
+		if stale.Reaped > 0 {
+			log.Info("cleaned up stale repos", "count", stale.Reaped, "policy", cfg.Cleanup.Policy)
+		}
+		for _, key := range slices.Sorted(maps.Keys(stale.Kept)) {
 			tried++
-			if staleErr != nil {
-				failures = append(failures, syncError{repo: "stale cleanup", err: staleErr})
-			}
-			doc.Stale = &staleJSON{NewlyStale: outcome.NewlyStale, Reapable: outcome.Reapable, Reaped: outcome.Reaped}
-			for _, key := range slices.Sorted(maps.Keys(outcome.Kept)) {
-				doc.Stale.Kept = append(doc.Stale.Kept, targetError{key, outcome.Kept[key].Error()})
-			}
-			if outcome.Reaped > 0 {
-				log.Info("cleaned up stale repos", "count", outcome.Reaped, "policy", cfg.Cleanup.Policy)
-			}
-			for _, key := range slices.Sorted(maps.Keys(outcome.Kept)) {
-				tried++
-				failures = append(failures, syncError{repo: key, err: fmt.Errorf("stale cleanup kept its files: %w", outcome.Kept[key])})
-			}
+			failures = append(failures, syncError{repo: key, err: fmt.Errorf("stale cleanup kept its files: %w", stale.Kept[key])})
 		}
 	}
 
@@ -131,7 +118,7 @@ func (c *SyncCmd) Run(ctx context.Context, rt *Runtime) error {
 	outcomes, skippedRecent := synced.Outcomes, synced.SkippedRecent
 	err = st.Update(ctx, cfg.LockTimeout, func(st *state.State) error {
 		copies.Record(st, outcomes)
-		forgetFleets(cfg, st)
+		fleet.Forget(cfg, st)
 		st.LastSync = rt.Now()
 		return nil
 	})
@@ -161,11 +148,11 @@ func (c *SyncCmd) Run(ctx context.Context, rt *Runtime) error {
 	// Workspaces shrink once this run has fetched: whether a replica holds
 	// work is asked of its remote.
 	if !c.NoFetch {
-		retired, kept := shrinkWorkspaces(ctx, rt, cfg, st, rt.Now())
+		retired, kept := rt.claims(ctx, cfg, st).Shrink(ctx, claimReporter{rt})
 		doc.RetiredReplicas = retired
 		tried += len(retired) + len(kept)
 		for _, k := range kept {
-			failures = append(failures, syncError{repo: k.label, err: fmt.Errorf("retiring the idle replica: %w", k.err)})
+			failures = append(failures, syncError{repo: k.Label, err: fmt.Errorf("retiring the idle replica: %w", k.Err)})
 		}
 		if len(retired) > 0 {
 			log.Info("retired idle replicas", "replicas", retired)
@@ -286,6 +273,28 @@ func (c *SyncCmd) Run(ctx context.Context, rt *Runtime) error {
 	return finishErr
 }
 
+// syncReporter prints and logs what a refresh does, as sync shows it.
+type syncReporter struct {
+	rt      *Runtime
+	log     *slog.Logger
+	include func(plan.Action) bool
+}
+
+func (r syncReporter) Discovered(d inventory.Discovery) {
+	if d.Err != nil {
+		r.log.Warn("auto-discovery failed", "error", d.Err)
+	}
+	for _, rule := range d.Rules {
+		for _, why := range rule.Incomplete {
+			r.log.Warn("discovery incomplete; the rule's repos are not judged stale", "rule", rule.Rule, "reason", why)
+		}
+	}
+}
+
+func (r syncReporter) Applied(applied converge.Applied) {
+	reportApplied(r.rt, applied, r.include)
+}
+
 // syncJSON is what sync --json prints.
 type syncJSON struct {
 	Changes       changesJSON  `json:"changes"`
@@ -340,36 +349,12 @@ func streakNote(st *state.State, key string) string {
 	return note
 }
 
-// forgetFleets drops what opening left of a fleet that can't be opened
-// again: one that is no longer in config, or the one ws open keeps for a
-// workspace that is gone. Nothing else removes such a record, and while it
-// stays the Muxy projects it names count as in use, so no other fleet's open
-// prunes them.
-func forgetFleets(cfg *config.Config, st *state.State) {
-	openable := make(map[string]bool)
-	for i := range cfg.Fleets {
-		fleet := &cfg.Fleets[i]
-		for _, part := range fleet.Parts() {
-			name := fleet.PlanName(part)
-			openable[name] = true
-		}
-	}
-	for name := range st.Workspaces {
-		openable[name] = true
-	}
-	for name := range st.Fleets {
-		if !openable[name] {
-			delete(st.Fleets, name)
-		}
-	}
-}
-
 // pruneHookLogs removes the hook logs of checkouts state doesn't record,
 // once they are hook.OrphanRetention old: nothing else removes a log when
 // its repo stops being tracked or its replica is removed, so the sync
 // bounds them as it does the background sync's log.
 func pruneHookLogs(rt *Runtime, cfg *config.Config, st *state.State, log *slog.Logger) {
-	runner := rt.hookRunner(cfg, st, nil)
+	runner := rt.hookRunner(cfg, st)
 	names := hookLogNames(st)
 	before := rt.Now().Add(-hook.OrphanRetention)
 	removed, err := runner.Prune(names, before)
@@ -399,7 +384,7 @@ func hookLogNames(st *state.State) []string {
 
 // notifySync sends the notifications notify asks for of a sync: its
 // failures, naming what failed and what has failed longest (see
-// failureNote), the repos it found gone upstream, and its summary.
+// health.FailureNote), the repos it found gone upstream, and its summary.
 func notifySync(ctx context.Context, n config.NotifyConfig, st *state.State, failures []syncError, fetched, backedUp int, stale *staleJSON) {
 	send := func(title, msg string) { notify.Send(ctx, n.Timeout, title, msg) }
 	failed := len(failures)
@@ -408,7 +393,8 @@ func notifySync(ctx context.Context, n config.NotifyConfig, st *state.State, fai
 		for _, f := range failures {
 			labels = append(labels, f.repo)
 		}
-		note := failureNote(labels, failingCopies(st))
+		failing := health.FailingCopies(st)
+		note := health.FailureNote(labels, failing)
 		send("gitstead sync errors", note)
 	}
 	if n.OnStale && stale != nil && stale.NewlyStale > 0 {

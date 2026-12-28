@@ -1,15 +1,12 @@
-package cmd
+package health
 
 import (
 	"cmp"
-	"context"
 	"fmt"
-	"maps"
 	"slices"
 	"strings"
 	"time"
 
-	"github.com/ashtonian/gitstead/internal/config"
 	"github.com/ashtonian/gitstead/internal/copies"
 	"github.com/ashtonian/gitstead/internal/human"
 	"github.com/ashtonian/gitstead/internal/state"
@@ -20,9 +17,9 @@ import (
 // rest are counted.
 const maxFailingShown = 10
 
-// failingCopy is a tracked repo or workspace copy that sync, backup or the
+// FailingCopy is a tracked repo or workspace copy that sync, backup or the
 // offsite push last failed for.
-type failingCopy struct {
+type FailingCopy struct {
 	// Label names it: a repo's key, or a copy's workspace, agent and path.
 	Label string
 	// Repo is the tracked repo's key, "" for a workspace copy; Workspace is
@@ -34,16 +31,16 @@ type failingCopy struct {
 	Standing string
 }
 
-// failingCopies lists the tracked repos and workspace copies st records a
+// FailingCopies lists the tracked repos and workspace copies st records a
 // failure for, the longest failing first.
-func failingCopies(st *state.State) []failingCopy {
-	var failing []failingCopy
+func FailingCopies(st *state.State) []FailingCopy {
+	var failing []FailingCopy
 	for key, repo := range st.Repos {
 		standing := copies.StandingFailure(repo.LastFetchError, repo.LastBackupError, repo.LastOffsiteError)
 		if !repo.Failing() && standing == "" {
 			continue
 		}
-		f := failingCopy{Label: key, Repo: key, FailureStreak: repo.FailureStreak, Standing: standing}
+		f := FailingCopy{Label: key, Repo: key, FailureStreak: repo.FailureStreak, Standing: standing}
 		failing = append(failing, f)
 	}
 	for name, ws := range st.Workspaces {
@@ -54,7 +51,7 @@ func failingCopies(st *state.State) []failingCopy {
 					continue
 				}
 				label := workspace.LabelOf(ws, replica.Agent, c.Path)
-				f := failingCopy{Label: label, Workspace: name, FailureStreak: c.FailureStreak, Standing: standing}
+				f := FailingCopy{Label: label, Workspace: name, FailureStreak: c.FailureStreak, Standing: standing}
 				failing = append(failing, f)
 			}
 		}
@@ -65,7 +62,7 @@ func failingCopies(st *state.State) []failingCopy {
 
 // longestFailingFirst orders failing copies by when they began to fail, then
 // by name; one with no streak on record comes after those with one.
-func longestFailingFirst(a, b failingCopy) int {
+func longestFailingFirst(a, b FailingCopy) int {
 	aKnown, bKnown := !a.FailingSince.IsZero(), !b.FailingSince.IsZero()
 	if aKnown != bKnown {
 		if aKnown {
@@ -83,7 +80,7 @@ func longestFailingFirst(a, b failingCopy) int {
 
 // persistent reports whether the copy has been failing for staleAfter or
 // longer; never when staleAfter is 0.
-func (f failingCopy) persistent(staleAfter time.Duration, now time.Time) bool {
+func (f FailingCopy) persistent(staleAfter time.Duration, now time.Time) bool {
 	if staleAfter <= 0 || f.FailingSince.IsZero() {
 		return false
 	}
@@ -92,7 +89,7 @@ func (f failingCopy) persistent(staleAfter time.Duration, now time.Time) bool {
 }
 
 // describe says what is failing, how long it has been and why.
-func (f failingCopy) describe(now time.Time) string {
+func (f FailingCopy) describe(now time.Time) string {
 	if !f.Failing() {
 		described := fmt.Sprintf("%s: %s", f.Label, f.Standing)
 		return described
@@ -112,7 +109,7 @@ func (f failingCopy) describe(now time.Time) string {
 }
 
 // remedy is what to do about it.
-func (f failingCopy) remedy() string {
+func (f FailingCopy) remedy() string {
 	if f.Repo == "" {
 		remedy := fmt.Sprintf("`gitstead ws backup %s` tries it again", f.Workspace)
 		return remedy
@@ -121,76 +118,10 @@ func (f failingCopy) remedy() string {
 	return remedy
 }
 
-// syncStoppedAfter is how long without a sync, with a background schedule
-// installed, means the schedule has stopped: sync.stale_after, or twice the
-// interval of gitstead's schedule that runs most often when that is longer.
-// 0 means it isn't judged.
-func syncStoppedAfter(cfg *config.Config, st *state.State) time.Duration {
-	limit := cfg.Sync.StaleAfter
-	if limit <= 0 {
-		return 0
-	}
-	var shortest time.Duration
-	for _, s := range st.Schedules {
-		if shortest == 0 || s.Interval < shortest {
-			shortest = s.Interval
-		}
-	}
-	limit = max(limit, 2*shortest)
-	return limit
-}
-
-// syncStopped reports whether the background sync has stopped: a schedule
-// is installed, a sync has run, and the last one was longer than limit ago.
-func syncStopped(st *state.State, scheduled bool, limit time.Duration, now time.Time) bool {
-	if !scheduled || limit <= 0 || st.LastSync.IsZero() {
-		return false
-	}
-	stopped := now.Sub(st.LastSync) > limit
-	return stopped
-}
-
-// syncScheduled reports whether a background sync is installed on this
-// machine: one gitstead installed, or one another tool defined under
-// gitstead's naming. When the machine's schedules can't be read, only
-// gitstead's own count.
-func syncScheduled(ctx context.Context, rt *Runtime, st *state.State) bool {
-	if len(st.Schedules) > 0 {
-		return true
-	}
-	service, err := rt.schedules(st)
-	if err != nil {
-		return false
-	}
-	others, err := service.Unmanaged(ctx, "")
-	if err != nil {
-		return false
-	}
-	scheduled := len(others) > 0
-	return scheduled
-}
-
-// scheduleLogs are the files the background sync writes its output to:
-// each of gitstead's schedules', and the default one, which a schedule
-// another tool installed usually writes.
-func scheduleLogs(st *state.State) []string {
-	var logs []string
-	for _, name := range slices.Sorted(maps.Keys(st.Schedules)) {
-		path := st.Schedules[name].LogPath
-		if path != "" && !slices.Contains(logs, path) {
-			logs = append(logs, path)
-		}
-	}
-	if len(logs) == 0 {
-		logs = append(logs, config.DefaultScheduleLogPath())
-	}
-	return logs
-}
-
-// failureNote is the body of the notification of a sync that failed for
+// FailureNote is the body of the notification of a sync that failed for
 // failed targets, named by labels: the first few, and the copy that has
 // been failing longest when it has failed more than once.
-func failureNote(labels []string, failing []failingCopy) string {
+func FailureNote(labels []string, failing []FailingCopy) string {
 	labels = slices.Compact(slices.Sorted(slices.Values(labels)))
 	named := labels
 	if len(named) > 3 {

@@ -6,52 +6,14 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"slices"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/ashtonian/gitstead/internal/config"
-	"github.com/ashtonian/gitstead/internal/launch"
 	"github.com/ashtonian/gitstead/internal/state"
 	"github.com/ashtonian/gitstead/internal/testenv"
 )
-
-func TestMuxyProjectPlan(t *testing.T) {
-	root := t.TempDir()
-	here := filepath.Join(root, "app")
-	err := os.Mkdir(here, 0o755)
-	if err != nil {
-		t.Fatal(err)
-	}
-	unmounted := filepath.Join(root, "unmounted", "lib")
-	st := &state.State{
-		Workspaces: map[string]*state.WorkspaceState{
-			"app": {Name: "app", Dir: here},
-			"lib": {Name: "lib", Dir: unmounted},
-		},
-		MuxyProjects: []state.MuxyProject{
-			{Workspace: "app", ID: "p1", Dir: here},
-			{Workspace: "lib", ID: "p2", Dir: unmounted},
-			{Workspace: "gone", ID: "p3", Dir: filepath.Join(root, "gone")},
-		},
-	}
-
-	want, active, held := muxyProjectPlan(st)
-	wantWant := []launch.ProjectWant{{Workspace: "app", Dir: here}}
-	if !slices.Equal(want, wantWant) {
-		t.Errorf("want = %+v, want %+v", want, wantWant)
-	}
-	wantActive := []state.MuxyProject{st.MuxyProjects[0], st.MuxyProjects[2]}
-	if !slices.Equal(active, wantActive) {
-		t.Errorf("active = %+v, want %+v", active, wantActive)
-	}
-	// lib's drive isn't mounted: its project is neither replaced nor removed.
-	wantHeld := []state.MuxyProject{st.MuxyProjects[1]}
-	if !slices.Equal(held, wantHeld) {
-		t.Errorf("held = %+v, want %+v", held, wantHeld)
-	}
-}
 
 // TestSyncMuxyProjects runs the post-command sync against a real Muxy
 // server: a command that changes workspaces gets their projects synced, one
@@ -87,17 +49,17 @@ func TestSyncMuxyProjects(t *testing.T) {
 		s.cfg = &config.Config{LockTimeout: time.Second, Launchers: config.LaunchersConfig{
 			Muxy: config.MuxyConfig{ProjectName: "{{.Workspace}}", Color: "none", SyncProjects: true, Command: cli},
 		}}
-		_, err := rt.LoadState()
-		if err != nil {
-			t.Fatal(err)
+		_, loadErr := rt.LoadState()
+		if loadErr != nil {
+			t.Fatal(loadErr)
 		}
 		return rt
 	}
 	recorded := func() []state.MuxyProject {
 		t.Helper()
-		st, err := state.Load(statePath)
-		if err != nil {
-			t.Fatal(err)
+		st, loadErr := state.Load(statePath)
+		if loadErr != nil {
+			t.Fatal(loadErr)
 		}
 		return st.MuxyProjects
 	}

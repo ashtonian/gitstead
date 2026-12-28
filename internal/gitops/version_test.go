@@ -60,3 +60,28 @@ func TestVersion_Before(t *testing.T) {
 		})
 	}
 }
+
+func TestSaidVersion(t *testing.T) {
+	path, err := gitops.Find()
+	if err != nil {
+		t.Fatal(err)
+	}
+	said, err := gitops.SaidVersion(t.Context(), path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	version, err := gitops.ParseVersion(said)
+	if err != nil || version == (gitops.Version{}) {
+		t.Errorf("%s says %q, which reads as %s, %v", path, said, version, err)
+	}
+
+	t.Setenv("PATH", t.TempDir())
+	path, err = gitops.Find()
+	if err == nil {
+		t.Errorf("found %s on an empty PATH", path)
+	}
+	_, err = gitops.SaidVersion(t.Context(), "/usr/bin/false")
+	if err == nil {
+		t.Error("no error from a git that fails")
+	}
+}

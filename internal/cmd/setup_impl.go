@@ -1,27 +1,22 @@
 package cmd
 
 import (
-	"bytes"
 	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
-	"os"
-	"os/exec"
-	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
-	"time"
 
 	"charm.land/huh/v2"
-	"gopkg.in/yaml.v3"
 
 	"github.com/ashtonian/gitstead/internal/config"
 	"github.com/ashtonian/gitstead/internal/discovery"
 	"github.com/ashtonian/gitstead/internal/human"
+	"github.com/ashtonian/gitstead/internal/inventory"
 	"github.com/ashtonian/gitstead/internal/scheduler"
 	"github.com/ashtonian/gitstead/internal/schedules"
 	"github.com/ashtonian/gitstead/internal/setup"
@@ -47,12 +42,12 @@ func (c *SetupCmd) Run(ctx context.Context, rt *Runtime) error {
 	}
 	home := setup.HomeDir()
 	configPath := rt.ConfigPath()
-	existing, err := existingConfig(ctx, configPath)
+	existing, err := setup.Existing(ctx, configPath)
 	if err != nil {
 		return err
 	}
 	// The file to write may not exist yet, so a config that doesn't load is no
-	// error here; existingConfig refused one that is there and invalid.
+	// error here; setup.Existing refused one that is there and invalid.
 	s, _ := open(ctx, rt)
 	if s.st == nil {
 		return s.stErr
@@ -65,7 +60,7 @@ func (c *SetupCmd) Run(ctx context.Context, rt *Runtime) error {
 
 	fmt.Fprintln(rt.Out, "Looking at this machine: gh accounts, SSH keys and config, git identities, existing clones...")
 	det := (&setup.Detector{Home: home, Run: setup.ExecRunner, RunCombined: setup.ExecCombinedRunner, Probe: !c.Offline,
-		AccountsInclude: accountsIncludeFile()}).Detect(ctx)
+		AccountsInclude: inventory.AccountsIncludeFile()}).Detect(ctx)
 	installed := st.Schedules[scheduler.DefaultName]
 	if installed != nil {
 		det.Schedule = &setup.InstalledSchedule{Interval: installed.Interval}
@@ -87,7 +82,7 @@ func (c *SetupCmd) Run(ctx context.Context, rt *Runtime) error {
 	var answers setup.Answers
 	switch {
 	case c.Answers != "":
-		answers, err = readAnswers(c.Answers)
+		answers, err = setup.ReadAnswers(config.ExpandHome(c.Answers))
 		if err != nil {
 			return err
 		}
@@ -120,26 +115,13 @@ func (c *SetupCmd) Run(ctx context.Context, rt *Runtime) error {
 		answers.Shell = false
 	}
 
-	doc, err := config.OpenDocument(configPath)
+	draft, err := setup.NewDraft(ctx, rt.configFile(), answers)
 	if err != nil {
 		return err
 	}
-	before, _ := os.ReadFile(configPath)
-	err = setup.Render(doc, answers)
-	if err != nil {
-		return err
-	}
-	after, err := doc.Bytes()
-	if err != nil {
-		return err
-	}
-	candidate, err := doc.Check(ctx)
-	if err != nil {
-		err = fmt.Errorf("the answers make an invalid config: %w", err)
-		return err
-	}
+	candidate := draft.Config
 
-	printSetupReview(rt.Out, rt.home(), configPath, before, after, answers, det)
+	printSetupReview(rt.Out, rt.home(), configPath, draft, answers, det)
 	checks := (setup.Checker{Probe: !c.Offline, RunCombined: setup.ExecCombinedRunner}).Check(ctx, candidate)
 	if answers.Schedule {
 		checks = append(checks, setup.ScheduleChecks(candidate, rt.Getenv)...)
@@ -147,10 +129,10 @@ func (c *SetupCmd) Run(ctx context.Context, rt *Runtime) error {
 	failed := printChecks(rt.Out, rt.home(), checks)
 	// What setup did, as --json prints it: the config it wrote, or would.
 	result := struct {
-		Config  string        `json:"config"`
-		Written bool          `json:"written"`
-		Text    string        `json:"text"`
-		Checks  []doctorCheck `json:"checks"`
+		Config  string      `json:"config"`
+		Written bool        `json:"written"`
+		Text    string      `json:"text"`
+		Checks  []checkJSON `json:"checks"`
 		// Schedule is install-agent's result, when setup installed or
 		// removed the background sync; Steps are the results of the other
 		// steps after the config was written, by name.
@@ -159,10 +141,7 @@ func (c *SetupCmd) Run(ctx context.Context, rt *Runtime) error {
 		// OtherSchedule is the background sync another tool installed,
 		// which setup left alone.
 		OtherSchedule string `json:"other_schedule,omitempty"`
-	}{Config: configPath, Text: string(after), Checks: []doctorCheck{}, OtherSchedule: det.OtherSchedule}
-	for _, ch := range checks {
-		result.Checks = append(result.Checks, doctorCheck{Level: string(ch.Status), Message: ch.Message})
-	}
+	}{Config: configPath, Text: string(draft.Text), Checks: newChecksJSON(checks), OtherSchedule: det.OtherSchedule}
 	if c.DryRun {
 		fmt.Fprintln(rt.Out, "\nDry run: nothing written.")
 		err = rt.finish(result, nil)
@@ -181,7 +160,7 @@ func (c *SetupCmd) Run(ctx context.Context, rt *Runtime) error {
 		}
 	}
 
-	err = doc.Save(ctx)
+	written, err := draft.Write(ctx)
 	if err != nil {
 		return err
 	}
@@ -189,12 +168,9 @@ func (c *SetupCmd) Run(ctx context.Context, rt *Runtime) error {
 	fmt.Fprintf(rt.Out, "Wrote %s\n", rt.tildify(configPath))
 	// What follows runs on the config just written, not the one this
 	// command started with.
-	_, err = rt.ReloadConfig(ctx)
-	if err != nil {
-		return err
-	}
+	rt.useConfig(written)
 	if c.SaveAnswers != "" {
-		err = writeAnswers(config.ExpandHome(c.SaveAnswers), answers)
+		err = setup.WriteAnswers(config.ExpandHome(c.SaveAnswers), answers)
 		if err != nil {
 			return err
 		}
@@ -245,9 +221,11 @@ func afterSetup(ctx context.Context, rt *Runtime, cfg *config.Config, a setup.An
 			if err != nil {
 				return err
 			}
+			service := rt.inventory(ctx, cfg, st)
 			failed := 0
 			for _, path := range a.Adopt {
-				err = (&AdoptCmd{}).adoptSingle(ctx, rt, cfg, st, path)
+				added, adoptErr := service.Adopt(ctx, path, inventory.AdoptOptions{}, addReporter{rt})
+				err = addedOutcome(added, adoptErr)
 				if err != nil {
 					fmt.Fprintf(rt.Err, "  %s: %v\n", rt.tildify(path), err)
 					failed++
@@ -328,58 +306,14 @@ func printSetupDone(out io.Writer, home, configPath string, a setup.Answers, det
 	fmt.Fprintln(out, "  gitstead doctor            if anything looks wrong")
 }
 
-// existingConfig loads the config at path, with its fragments, or nil if
-// there is none yet. It is the top level, without this machine's machines:
-// section: setup writes its answers to the top level.
-func existingConfig(ctx context.Context, path string) (*config.Config, error) {
-	files, err := config.FilesFor(path)
-	if err != nil {
-		return nil, err
-	}
-	if len(files) == 0 {
-		return nil, nil
-	}
-	cfg, err := config.Load(ctx, path, config.WithOptionalFile())
-	if err != nil {
-		err = fmt.Errorf("%s is invalid; fix it or move it aside before running setup: %w", path, err)
-		return nil, err
-	}
-	topLevel := cfg.TopLevel()
-	return topLevel, nil
-}
-
-func readAnswers(path string) (setup.Answers, error) {
-	var a setup.Answers
-	data, err := os.ReadFile(config.ExpandHome(path))
-	if err != nil {
-		return a, err
-	}
-	dec := yaml.NewDecoder(bytes.NewReader(data))
-	dec.KnownFields(true)
-	err = dec.Decode(&a)
-	if err != nil {
-		err = fmt.Errorf("reading answers %s: %w", path, err)
-		return a, err
-	}
-	err = a.Validate()
-	return a, err
-}
-
-func writeAnswers(path string, a setup.Answers) error {
-	data, err := yaml.Marshal(a)
-	if err != nil {
-		return err
-	}
-	err = os.WriteFile(path, data, 0o600)
-	return err
-}
-
-func printSetupReview(out io.Writer, home, path string, before, after []byte, a setup.Answers, det setup.Detected) {
+func printSetupReview(out io.Writer, home, path string, draft *setup.Draft, a setup.Answers, det setup.Detected) {
 	fmt.Fprintf(out, "\nChanges to %s:\n", human.Tildify(path, home))
-	d := configDiff(before, after)
-	if d != "" {
-		fmt.Fprintln(out, d)
-	} else {
+	switch {
+	case draft.DiffErr != nil:
+		fmt.Fprintf(out, "  (can't be shown: %v)\n", draft.DiffErr)
+	case draft.Diff != "":
+		fmt.Fprintln(out, draft.Diff)
+	default:
 		fmt.Fprintln(out, "  (none)")
 	}
 	if len(a.Adopt) > 0 {
@@ -390,7 +324,7 @@ func printSetupReview(out io.Writer, home, path string, before, after []byte, a 
 	}
 	var then []string
 	if a.GitIncludes {
-		then = append(then, fmt.Sprintf("give each account's identity to repos you clone yourself under its folders: write %s and include it from your global git config", human.Tildify(accountsIncludeFile(), home)))
+		then = append(then, fmt.Sprintf("give each account's identity to repos you clone yourself under its folders: write %s and include it from your global git config", human.Tildify(inventory.AccountsIncludeFile(), home)))
 	}
 	if a.Shell && det.ShellRC != nil {
 		then = append(then, fmt.Sprintf("add `gitstead cd` and tab completion to %s", human.Tildify(det.ShellRC.Path, home)))
@@ -420,35 +354,12 @@ func printChecks(out io.Writer, home string, checks []setup.Check) (failed int) 
 	}
 	fmt.Fprintln(out, "\nChecks:")
 	for _, c := range checks {
-		label := map[setup.Status]string{setup.Pass: "ok  ", setup.Info: "--  ", setup.Warn: "WARN", setup.Fail: "FAIL"}[c.Status]
-		fmt.Fprintf(out, "  %s %s\n", label, human.Tildify(c.Message, home))
+		fmt.Fprintf(out, "  %s %s\n", checkTags[c.Status], human.Tildify(c.Message, home))
 		if c.Status == setup.Fail {
 			failed++
 		}
 	}
 	return failed
-}
-
-// configDiff renders the change from before to after as a unified diff,
-// using git so no diff library is needed.
-func configDiff(before, after []byte) string {
-	dir, err := os.MkdirTemp("", "gitstead-diff-")
-	if err != nil {
-		return ""
-	}
-	defer os.RemoveAll(dir)
-	a, b := filepath.Join(dir, "now"), filepath.Join(dir, "after")
-	_ = os.WriteFile(a, before, 0o600)
-	_ = os.WriteFile(b, after, 0o600)
-	out, _ := exec.Command("git", "--no-pager", "diff", "--no-index", "--no-color", "--", a, b).Output()
-	lines := strings.Split(strings.TrimRight(string(out), "\n"), "\n")
-	for i, l := range lines {
-		if strings.HasPrefix(l, "@@") {
-			changes := strings.Join(lines[i:], "\n")
-			return changes
-		}
-	}
-	return ""
 }
 
 // askSetup asks the setup questions, starting from defaults.
@@ -788,8 +699,7 @@ func askAccount(ctx context.Context, rt *Runtime, det setup.Detected, acct *setu
 func askTrack(ctx context.Context, rt *Runtime, acct *setup.Account, online bool) error {
 	var owners []discovery.Owner
 	if online {
-		owners, _ = discovery.ListOwners(ctx, config.Provider{Name: acct.Name, Type: acct.Type, URL: acct.URL,
-			TokenCommand: acct.TokenCommand, TokenEnv: acct.TokenEnv}, config.Defaults().Sync.APITimeout)
+		owners, _ = acct.ListOwners(ctx)
 	}
 	if len(owners) == 0 {
 		list := strings.Join(acct.Owners(), ", ")
@@ -877,20 +787,11 @@ func tracksFor(owner, kind string, previous []setup.Track) []setup.Track {
 // repos adds them to their rule's skip. It returns how many repos are
 // tracked (-1 when the lookup failed) and false to choose again.
 func previewTrack(ctx context.Context, rt *Runtime, acct *setup.Account) (int, bool, error) {
-	provider, rules := acct.Discovery()
-	cfg := config.Defaults()
-	cfg.Providers, cfg.Discovery = []config.Provider{provider}, rules
 	fmt.Fprintf(rt.Out, "Looking up what %s tracks...\n", acct.Name)
-	lctx, cancel := context.WithTimeout(ctx, 2*time.Minute)
-	results, discovered, err := discovery.RunDiscovery(lctx, cfg, "", "")
-	cancel()
+	lookup, err := acct.Lookup(ctx)
 	if err != nil {
 		fmt.Fprintf(rt.Out, "  Couldn't look it up (%v); `gitstead discover` shows it once the config is written.\n", err)
 		return -1, true, nil
-	}
-	byRule := map[string][]string{}
-	for _, r := range discovered {
-		byRule[r.DiscoveredBy] = append(byRule[r.DiscoveredBy], r.Name)
 	}
 	type found struct {
 		track int // index in acct.Track
@@ -899,7 +800,7 @@ func previewTrack(ctx context.Context, rt *Runtime, acct *setup.Account) (int, b
 	}
 	var lists []found
 	failed := false
-	for i, r := range results {
+	for i, r := range lookup.Rules {
 		label := r.Rule
 		if i < len(acct.Track) {
 			label = trackLabel(acct.Track[i])
@@ -909,11 +810,7 @@ func previewTrack(ctx context.Context, rt *Runtime, acct *setup.Account) (int, b
 			fmt.Fprintf(rt.Out, "  %s: couldn't list them: %v\n", label, r.Err)
 			continue
 		}
-		names := byRule[r.Rule]
-		slices.SortFunc(names, func(a, b string) int {
-			order := strings.Compare(strings.ToLower(a), strings.ToLower(b))
-			return order
-		})
+		names := r.Names
 		fmt.Fprintf(rt.Out, "  %s: %d %s\n", label, len(names), human.Plural(len(names), "repo", "repos"))
 		if i < len(acct.Track) && len(acct.Track[i].Names) > 1 && len(names) > 0 {
 			fmt.Fprintf(rt.Out, "    by name: %s\n", matchCounts(acct.Track[i].Names, names))
@@ -928,7 +825,7 @@ func previewTrack(ctx context.Context, rt *Runtime, acct *setup.Account) (int, b
 			fmt.Fprintf(rt.Out, "    warning: %s\n", w)
 		}
 	}
-	n := len(discovered)
+	n := lookup.Total
 	choice, title := "keep", fmt.Sprintf("Track these %d repos with %s?", n, acct.Name)
 	options := []huh.Option[string]{
 		huh.NewOption("Yes, all of them", "keep"),
@@ -968,7 +865,7 @@ func previewTrack(ctx context.Context, rt *Runtime, acct *setup.Account) (int, b
 			n += len(kept)
 		}
 		fmt.Fprintf(rt.Out, "Tracking %d of %d. The ones you left out are skipped by name from now on; new matches are still found on every sync.\n",
-			n, len(discovered))
+			n, lookup.Total)
 	}
 	if failed {
 		return -1, true, nil

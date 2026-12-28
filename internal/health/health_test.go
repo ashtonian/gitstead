@@ -1,21 +1,46 @@
-package cmd
+package health
 
 import (
+	"errors"
 	"fmt"
-	"io"
+	"os"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/ashtonian/gitstead/internal/archives"
 	"github.com/ashtonian/gitstead/internal/config"
+	"github.com/ashtonian/gitstead/internal/schedules"
+	"github.com/ashtonian/gitstead/internal/setup"
 	"github.com/ashtonian/gitstead/internal/state"
+	"github.com/ashtonian/gitstead/internal/testenv"
 )
 
+func TestMain(m *testing.M) {
+	os.Exit(testenv.Main(m))
+}
+
+// unheard is a Reporter for a checkup whose findings are read afterwards.
+type unheard struct{}
+
+func (unheard) Checked(setup.Check) {}
+
+// newService is a Service at now, on a machine without schedules.
+func newService(cfg *config.Config, st *state.State, now time.Time) *Service {
+	clock := func() time.Time { return now }
+	unread := errors.New("no schedules here")
+	machine := func() (*schedules.Service, error) { return nil, unread }
+	catalog := archives.New(cfg, st, nil, nil, clock)
+	login := Login{Home: "/home/me"}
+	service := New(cfg, config.NewFile("/home/me/config.yaml"), st, machine, catalog, login, clock)
+	return service
+}
+
 // levels are the checks' levels, in order.
-func levels(d *doctorReport) []string {
+func levels(found *findings) []string {
 	var got []string
-	for _, c := range d.checks {
-		got = append(got, c.Level)
+	for _, c := range found.Checks {
+		got = append(got, string(c.Status))
 	}
 	return got
 }
@@ -48,16 +73,17 @@ func TestCheckLastSync(t *testing.T) {
 			cfg := config.Defaults()
 			cfg.Sync.StaleAfter = tt.staleAfter
 			st := &state.State{Schedules: tt.schedules, LastSync: tt.lastSync}
-			d := &doctorReport{out: io.Discard}
+			found := &findings{report: unheard{}}
 
-			checkLastSync(cfg, st, tt.scheduled, now, d)
+			service := newService(cfg, st, now)
+			service.checkLastSync(tt.scheduled, found)
 
-			got := levels(d)
+			got := levels(found)
 			if strings.Join(got, ",") != strings.Join(tt.want, ",") {
-				t.Fatalf("levels = %v, want %v: %+v", got, tt.want, d.checks)
+				t.Fatalf("levels = %v, want %v: %+v", got, tt.want, found.Checks)
 			}
-			if tt.says != "" && !strings.Contains(d.checks[0].Message, tt.says) {
-				t.Errorf("message %q doesn't say %q", d.checks[0].Message, tt.says)
+			if tt.says != "" && !strings.Contains(found.Checks[0].Message, tt.says) {
+				t.Errorf("message %q doesn't say %q", found.Checks[0].Message, tt.says)
 			}
 		})
 	}
@@ -72,10 +98,11 @@ func TestCheckFailing(t *testing.T) {
 
 	t.Run("nothing failing", func(t *testing.T) {
 		st := &state.State{LastSync: now, Repos: map[string]*state.RepoState{"h/o/fine": {}}}
-		d := &doctorReport{out: io.Discard}
-		checkFailing(cfg, st, now, d)
-		if strings.Join(levels(d), ",") != "ok" {
-			t.Errorf("checks = %+v, want one ok", d.checks)
+		found := &findings{report: unheard{}}
+		service := newService(cfg, st, now)
+		service.checkFailing(found)
+		if strings.Join(levels(found), ",") != "ok" {
+			t.Errorf("checks = %+v, want one ok", found.Checks)
 		}
 	})
 
@@ -95,23 +122,24 @@ func TestCheckFailing(t *testing.T) {
 				}},
 			},
 		}
-		d := &doctorReport{out: io.Discard}
+		found := &findings{report: unheard{}}
 
-		checkFailing(cfg, st, now, d)
+		service := newService(cfg, st, now)
+		service.checkFailing(found)
 
-		if strings.Join(levels(d), ",") != "fail,warn,warn" {
-			t.Fatalf("levels = %v, want fail,warn,warn: %+v", levels(d), d.checks)
+		if strings.Join(levels(found), ",") != "fail,warn,warn" {
+			t.Fatalf("levels = %v, want fail,warn,warn: %+v", levels(found), found.Checks)
 		}
-		gone := d.checks[0].Message
+		gone := found.Checks[0].Message
 		for _, want := range []string{"h/o/gone", "failed 90 runs in a row", "(4d ago)", "fatal: repository not found", "gitstead sync --repos h/o/gone", "gitstead remove h/o/gone"} {
 			if !strings.Contains(gone, want) {
 				t.Errorf("the lasting failure's message lacks %q: %s", want, gone)
 			}
 		}
-		if !strings.Contains(d.checks[1].Message, "h/o/lately") {
-			t.Errorf("second is %q, want the repo failing since lately", d.checks[1].Message)
+		if !strings.Contains(found.Checks[1].Message, "h/o/lately") {
+			t.Errorf("second is %q, want the repo failing since lately", found.Checks[1].Message)
 		}
-		copyMsg := d.checks[2].Message
+		copyMsg := found.Checks[2].Message
 		if !strings.Contains(copyMsg, "backup: disk full") || !strings.Contains(copyMsg, "gitstead ws backup app") {
 			t.Errorf("the copy's message: %s", copyMsg)
 		}
@@ -123,14 +151,15 @@ func TestCheckFailing(t *testing.T) {
 			key := fmt.Sprintf("h/o/r%02d", i)
 			st.Repos[key] = &state.RepoState{FailureStreak: lately}
 		}
-		d := &doctorReport{out: io.Discard}
+		found := &findings{report: unheard{}}
 
-		checkFailing(cfg, st, now, d)
+		service := newService(cfg, st, now)
+		service.checkFailing(found)
 
-		if len(d.checks) != maxFailingShown+1 {
-			t.Fatalf("%d checks, want %d and a count of the rest", len(d.checks), maxFailingShown)
+		if len(found.Checks) != maxFailingShown+1 {
+			t.Fatalf("%d checks, want %d and a count of the rest", len(found.Checks), maxFailingShown)
 		}
-		last := d.checks[len(d.checks)-1].Message
+		last := found.Checks[len(found.Checks)-1].Message
 		if !strings.Contains(last, "5 more") {
 			t.Errorf("the rest: %q, want 5 more", last)
 		}
@@ -141,11 +170,11 @@ func TestFailureNote(t *testing.T) {
 	now := time.Date(2026, 10, 10, 12, 0, 0, 0, time.UTC)
 	began := now.Add(-4 * 24 * time.Hour)
 	since := began.Local().Format("2006-01-02")
-	failing := []failingCopy{{Label: "h/o/gone", FailureStreak: state.FailureStreak{FailedRuns: 90, FailingSince: began}}}
+	failing := []FailingCopy{{Label: "h/o/gone", FailureStreak: state.FailureStreak{FailedRuns: 90, FailingSince: began}}}
 	tests := []struct {
 		name    string
 		labels  []string
-		failing []failingCopy
+		failing []FailingCopy
 		want    string
 	}{
 		{"one, the first time", []string{"h/o/a"}, nil, "1 failed: h/o/a. `gitstead doctor` says what to do."},
@@ -155,7 +184,7 @@ func TestFailureNote(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			got := failureNote(tt.labels, tt.failing)
+			got := FailureNote(tt.labels, tt.failing)
 			if got != tt.want {
 				t.Errorf("note = %q\nwant   %q", got, tt.want)
 			}

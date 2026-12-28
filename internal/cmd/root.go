@@ -150,13 +150,6 @@ func (rt *Runtime) LoadConfig(ctx context.Context) (*config.Config, error) {
 	return s.cfg, s.cfgErr
 }
 
-// ReloadConfig loads the config file again, after a command changed it.
-func (rt *Runtime) ReloadConfig(ctx context.Context) (*config.Config, error) {
-	s := rt.ownSession()
-	s.loadConfig(ctx, rt)
-	return s.cfg, s.cfgErr
-}
-
 // caller is the run this command was started under, as its environment names
 // it.
 func (rt *Runtime) caller() agents.Caller {

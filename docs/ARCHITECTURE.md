@@ -324,9 +324,9 @@ With neither, a claim **reclaims** the replica holding work that has been
 idle longest past `reclaim_after` (`Spec.InspectHeld` dates it from state and
 its copies' reflogs, commits and changed files; `workspace.Reclaimable`
 chooses): it retires it under the claim's lease and makes it again, started
-afresh (`workspace_reclaim_impl.go`). On a terminal, `ws run` refused so asks
+afresh (`internal/claims/reclaim.go`). On a terminal, `ws run` refused so asks
 whether to reclaim a held replica now or raise `max_agents` where config sets
-it (`workspace_full_impl.go`, `config.RaiseMaxAgents`). **Retiring** an
+it (`internal/claims/room.go`, `config.RaiseMaxAgents`). **Retiring** an
 agent marks it retiring, archives each copy's unique work, removes the copies
 and records tombstones; an interrupted retire is left for `ws retire` to
 finish. `fleet` opens several workspaces' agents side by side through a
@@ -458,12 +458,17 @@ The ones that shape the code most:
 | `internal/config` | Loading (on [`github.com/ashtonian/pkg/config`](https://github.com/ashtonian/pkg/tree/main/config)), config fragments in `config.d` (`fragments.go`: finding and checking each file; `merge.go`: the merge rules, machine aliases included), defaults, validation, per-repo overrides, per-machine sections (`machines.go`), SSH key and protocol resolution, and editing the config file in place (`edit.go`), refusing what a fragment sets. |
 | `internal/discovery` | Provider clients (GitHub, GitLab, Gitea/Forgejo), rule filtering, stale detection. |
 | `internal/forge` | The pull and merge requests workspaces publish: opening, reading and merging them through `gh`, `glab` and the Gitea/Forgejo API, and what keeps one from being merged. |
-| `internal/converge` | Reconciling everything: discovering, planning repos and workspaces together, applying a plan and recording each change in the operation log. |
+| `internal/claims` | Giving a run or a subagent a replica of its own: picking a free one, making a new one, reclaiming one idle long enough; ending claims and retiring the replicas made for them. |
+| `internal/converge` | Reconciling everything: discovering, planning repos and workspaces together, applying a plan and recording each change in the operation log; creating workspaces, declared, undeclared or adopted, and running their hooks again. |
 | `internal/archives` | What is saved before a clone or a copy is taken away: the catalog, restoring, deleting and pruning archives, and taking a tracked repo's clone away with its unique work archived first. |
 | `internal/copies` | What a run does to one working copy, a tracked repo's clone or a workspace copy: back up, fetch, fast-forward, take offsite, maintain, record; listing and restoring backups; commit, pull, push and exec across a workspace's copies. |
+| `internal/fleet` | Opening the agents of several workspaces with a launcher, reaching a fleet's gitstead on another host, and keeping Muxy's projects in step with the workspaces. |
+| `internal/inventory` | The repos tracked: cloning, adopting, importing and selecting them, bringing them in line with config and cleaning up what discovery no longer finds, untracking them, running a command or their hooks in each, and git config files for the accounts they belong to. |
 | `internal/mirror` | Making and updating the full mirrors of repos' upstreams (`mirror:`). |
 | `internal/requests` | The pull and merge requests of workspace copies: publishing branches, opening, reading and merging requests as the account of the provider each repo comes from. |
+| `internal/retirement` | Taking agents' copies away without losing work: retiring agents, pruning copies that are finished with, removing and forgetting workspaces. |
 | `internal/runs` | An agent's run in its replica: its environment, lease and record, the test signature before it, watching whether it waits for you, its status probe, and ending it. |
+| `internal/health` | `gitstead doctor`'s checks, whether the background sync has stopped, and which repos and copies keep failing. |
 | `internal/schedules` | This machine's background syncs: installing, moving, removing and recording them, telling them from another tool's, and rotating their logs. |
 | `internal/reconcile` | Desired vs recorded vs on-disk for tracked repos, and the actions that close the gap. |
 | `internal/plan` | The plan engine: a plan's actions, drift and blocked changes, and applying them, several repos at once, then serial ones. |
@@ -475,9 +480,9 @@ The ones that shape the code most:
 | `internal/agent` | Running agents: profile commands, the lease that marks an agent running, subagents' claims, and `ws run` itself. |
 | `internal/launch` | Fleets' terminals: the launch plan, and the tmux, iTerm, Muxy and plugin launchers; Muxy projects kept in step with workspaces (`sync_projects`). |
 | `internal/activity` | Reading agents' terminal activity (tmux panes, Muxy), and watching a pane for an agent waiting. |
-| `internal/view` | `gitstead top`: collecting every repo and copy's state and terminal activity, and laying it out. |
-| `internal/jump` | Matching a short query to a repo, workspace, agent or copy, for `cd`, `path` and `open`. |
-| `internal/setup` | `gitstead setup`'s logic: detecting what the machine has, proposing answers, rendering them into config, checking it, and the shell's startup-file line. |
+| `internal/view` | `gitstead top` and `gitstead status --live`: collecting every repo and copy's state and terminal activity, and laying it out. |
+| `internal/jump` | Matching a short query to a repo, workspace, agent or copy, for `cd`, `path` and `open`, and opening it in an editor or its page in a browser. |
+| `internal/setup` | `gitstead setup`'s logic: detecting what the machine has, proposing answers, looking up what an account's tracks find, rendering the answers into config, checking and writing it, and the shell's startup-file line. |
 | `internal/repourl` | Parsing remote URLs into host/owner/name keys. |
 | `internal/human` | Writing values as people read them: ages, sizes, paths, and the one line of a message that matters. |
 | `internal/pathtemplate`, `internal/pathutil`, `internal/shellutil`, `internal/ctxutil`, `internal/procutil` | Path templates; deletion guards, renames that never replace, moves across filesystems and durable writes; shell quoting; optional deadlines; commands that never prompt and die with their context. |

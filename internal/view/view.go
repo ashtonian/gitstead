@@ -1,7 +1,7 @@
 // Package view builds `gitstead top`'s picture of everything gitstead manages:
 // each repo's working tree, and each workspace copy with its agent's state
-// and terminal activity. Collect reads it, live and without the network;
-// Render lays it out.
+// and terminal activity. Collect reads it, live and without the network, and
+// Repos the repos alone, for `gitstead status --live`; Render lays it out.
 package view
 
 import (
@@ -144,11 +144,7 @@ func Collect(ctx context.Context, cfg *config.Config, st *state.State, opts Opti
 	}
 
 	snap.Copies = make([]CopyRow, len(jobs))
-	keys := slices.Sorted(maps.Keys(st.Repos))
-	keys = slices.DeleteFunc(keys, func(k string) bool {
-		hidden := !st.Repos[k].Cloned || opts.Repos != nil && !opts.Repos(k, st.Repos[k])
-		return hidden
-	})
+	keys := shownRepos(st, opts)
 	snap.Repos = make([]RepoRow, len(keys))
 
 	g, gctx := errgroup.WithContext(ctx)
@@ -168,6 +164,33 @@ func Collect(ctx context.Context, cfg *config.Config, st *state.State, opts Opti
 	}
 	_ = g.Wait()
 	return snap
+}
+
+// Repos reads every selected repo, inspected at once up to opts.Concurrency.
+func Repos(ctx context.Context, st *state.State, opts Options) []RepoRow {
+	keys := shownRepos(st, opts)
+	rows := make([]RepoRow, len(keys))
+	g, gctx := errgroup.WithContext(ctx)
+	limit := gitops.ScanConcurrency(opts.Concurrency)
+	g.SetLimit(limit)
+	for i, key := range keys {
+		g.Go(func() error {
+			rows[i] = repoRow(gctx, key, st.Repos[key])
+			return nil
+		})
+	}
+	_ = g.Wait()
+	return rows
+}
+
+// shownRepos are the keys of the cloned repos opts selects, sorted.
+func shownRepos(st *state.State, opts Options) []string {
+	keys := slices.Sorted(maps.Keys(st.Repos))
+	keys = slices.DeleteFunc(keys, func(k string) bool {
+		hidden := !st.Repos[k].Cloned || opts.Repos != nil && !opts.Repos(k, st.Repos[k])
+		return hidden
+	})
+	return keys
 }
 
 func copyRow(ctx context.Context, st *state.State, spec *workspace.Spec, l workspace.Located, held map[string][]agents.Holder, acts map[string]activity.Activity) CopyRow {

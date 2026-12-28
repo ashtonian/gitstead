@@ -1,5 +1,6 @@
 // Package converge brings tracked repos and workspaces in line with config:
-// the plan across both, and applying one.
+// the plan across both, and applying one. It creates workspaces that way too,
+// and runs the hooks of their copies again.
 package converge
 
 import (
@@ -153,13 +154,8 @@ func (p *Planner) MakeReplica(ctx context.Context, name, agent string) (Applied,
 		nothing := Applied{Plan: &plan.Plan{}}
 		return nothing, err
 	}
-	scope := workspace.Scope{
-		Only: func(n string) bool {
-			same := n == name
-			return same
-		},
-		Grow: map[string][]string{name: {agent}},
-	}
+	scope := only(name)
+	scope.Grow = map[string][]string{name: {agent}}
 	replica := name + "/" + agent
 	mine := func(target string) bool {
 		of := target == replica || strings.HasPrefix(target, replica+"/")

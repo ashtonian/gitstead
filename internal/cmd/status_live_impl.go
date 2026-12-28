@@ -4,13 +4,12 @@ import (
 	"cmp"
 	"context"
 	"fmt"
-	"sort"
 	"strings"
 	"text/tabwriter"
 
-	"github.com/ashtonian/gitstead/internal/gitops"
+	"github.com/ashtonian/gitstead/internal/config"
 	"github.com/ashtonian/gitstead/internal/state"
-	"golang.org/x/sync/errgroup"
+	"github.com/ashtonian/gitstead/internal/view"
 )
 
 // liveRepo is a repo's working-tree state inspected live (off disk, no network).
@@ -28,69 +27,26 @@ type liveRepo struct {
 // + ahead/behind vs upstream) instead of rendering the cached state. It is
 // read-only and makes no network calls, so it answers "what needs attention
 // right now?" without a sync.
-func (c *StatusCmd) runLive(ctx context.Context, rt *Runtime, st *state.State, pass func(string, *state.RepoState) bool) error {
-	type cand struct {
-		key  string
-		repo *state.RepoState
-	}
-	var cands []cand
-	for key, repo := range st.Repos {
-		if !pass(key, repo) || !repo.Cloned {
+func (c *StatusCmd) runLive(ctx context.Context, rt *Runtime, cfg *config.Config, st *state.State, pass func(string, *state.RepoState) bool) error {
+	rows := view.Repos(ctx, st, view.Options{Repos: pass, Concurrency: cfg.Concurrency})
+
+	// The state filters go by what was found, not the cached status.
+	filtered := []liveRepo{}
+	for _, row := range rows {
+		if c.Dirty && row.State != "dirty" {
 			continue
 		}
-		cands = append(cands, cand{key, repo})
-	}
-
-	concurrency := 8
-	cfg, cfgErr := rt.LoadConfig(ctx)
-	if cfgErr == nil && cfg.Concurrency > 0 {
-		concurrency = cfg.Concurrency
-	}
-
-	rows := make([]liveRepo, len(cands))
-	g, gctx := errgroup.WithContext(ctx)
-	scans := gitops.ScanConcurrency(concurrency)
-	sem := make(chan struct{}, scans)
-	for i, cd := range cands {
-		g.Go(func() error {
-			sem <- struct{}{}
-			defer func() { <-sem }()
-			tags := strings.Join(cd.repo.Tags, ",")
-			row := liveRepo{Key: cd.key, Tags: tags}
-			switch {
-			case !gitops.HasGitDir(cd.repo.LocalPath):
-				row.State = "missing"
-			default:
-				rs, err := gitops.GetStatus(gctx, cd.repo.LocalPath)
-				if err != nil {
-					row.State = "error"
-					break
-				}
-				row.State = rs.StatusString()
-				row.Branch = rs.CurrentBranch
-				row.Upstream, row.Ahead, row.Behind = rs.Upstream, rs.Ahead, rs.Behind
-			}
-			rows[i] = row
-			return nil
-		})
-	}
-	_ = g.Wait()
-
-	// Apply state-based filters on the live result (not the cached status).
-	filtered := rows[:0:0]
-	for _, r := range rows {
-		if c.Dirty && r.State != "dirty" {
+		if c.Errors && row.State != "error" && row.State != "missing" {
 			continue
 		}
-		if c.Errors && r.State != "error" && r.State != "missing" {
-			continue
+		tags := strings.Join(st.Repos[row.Key].Tags, ",")
+		shown := liveRepo{
+			Key: row.Key, State: row.State, Branch: row.Branch,
+			Upstream: row.Upstream, Ahead: row.Ahead, Behind: row.Behind,
+			Tags: tags,
 		}
-		filtered = append(filtered, r)
+		filtered = append(filtered, shown)
 	}
-	sort.Slice(filtered, func(i, j int) bool {
-		before := filtered[i].Key < filtered[j].Key
-		return before
-	})
 
 	if rt.JSON {
 		err := rt.Emit(filtered)

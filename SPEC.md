@@ -2675,7 +2675,7 @@ replica it couldn't ready is one it just made. Each repo's fetch and each
 clone's has `sync.timeout_per_repo`.
 
 A claim that would refuse with replicas holding work first reclaims one
-(`workspace_reclaim_impl.go`), when the workspace is declared, isn't
+(`internal/claims/reclaim.go`), when the workspace is declared, isn't
 `shared`, and its `reclaim_after` isn't 0. `Spec.InspectHeld` dates each
 replica's last sign of work: its runs' `started`, `ended`, `waiting` and
 `stop_requested` and its copies' `published` in state; and in each copy, for

@@ -9,15 +9,20 @@ import (
 	"path/filepath"
 
 	"github.com/ashtonian/gitstead/internal/archives"
+	"github.com/ashtonian/gitstead/internal/claims"
 	"github.com/ashtonian/gitstead/internal/config"
 	"github.com/ashtonian/gitstead/internal/converge"
 	"github.com/ashtonian/gitstead/internal/copies"
+	"github.com/ashtonian/gitstead/internal/fleet"
+	"github.com/ashtonian/gitstead/internal/health"
 	"github.com/ashtonian/gitstead/internal/hook"
+	"github.com/ashtonian/gitstead/internal/inventory"
 	"github.com/ashtonian/gitstead/internal/logfile"
 	"github.com/ashtonian/gitstead/internal/mirror"
 	"github.com/ashtonian/gitstead/internal/oplog"
 	"github.com/ashtonian/gitstead/internal/reconcile"
 	"github.com/ashtonian/gitstead/internal/requests"
+	"github.com/ashtonian/gitstead/internal/retirement"
 	"github.com/ashtonian/gitstead/internal/runs"
 	"github.com/ashtonian/gitstead/internal/schedules"
 	"github.com/ashtonian/gitstead/internal/state"
@@ -75,20 +80,13 @@ func (s *session) needConfig(ctx context.Context, rt *Runtime) {
 	if s.cfg != nil || s.cfgErr != nil {
 		return
 	}
-	s.loadConfig(ctx, rt)
+	s.cfg, s.cfgErr = rt.configFile().Load(ctx)
+	s.follow(rt)
 }
 
-// loadConfig loads the config as it is now. The logger stays the one the
-// first config set up.
-func (s *session) loadConfig(ctx context.Context, rt *Runtime) {
-	var opts []config.Option
-	if rt.Config == "" {
-		opts = append(opts, config.WithOptionalFile())
-	}
-	if rt.Flags != nil {
-		opts = append(opts, config.WithFlags(rt.Flags))
-	}
-	s.cfg, s.cfgErr = config.Load(ctx, rt.ConfigPath(), opts...)
+// follow makes the logger and the journal what the config's log settings ask
+// for. The logger stays the one the first config set up.
+func (s *session) follow(rt *Runtime) {
 	settings := s.logSettings()
 	if s.log == nil {
 		s.log = newLogger(rt, settings)
@@ -99,6 +97,28 @@ func (s *session) loadConfig(ctx context.Context, rt *Runtime) {
 	// Next to the state file, so it follows GITSTEAD_STATE and --state.
 	path := filepath.Join(filepath.Dir(rt.StatePath()), "events.jsonl")
 	s.journal = oplog.NewJournal(path, settings.Events, s.log, rt.Now)
+}
+
+// configFile is the config file this run works with. Only one that was named
+// has to exist.
+func (rt *Runtime) configFile() config.File {
+	var opts []config.Option
+	if rt.Config == "" {
+		opts = append(opts, config.WithOptionalFile())
+	}
+	if rt.Flags != nil {
+		opts = append(opts, config.WithFlags(rt.Flags))
+	}
+	file := config.NewFile(rt.ConfigPath(), opts...)
+	return file
+}
+
+// useConfig makes cfg the session's config, after a use case changed the
+// config file.
+func (rt *Runtime) useConfig(cfg *config.Config) {
+	s := rt.ownSession()
+	s.cfg, s.cfgErr = cfg, nil
+	s.follow(rt)
 }
 
 // logSettings are the config's. A config that doesn't load is the command's
@@ -175,9 +195,9 @@ func openLogFile(errOut io.Writer, path string) (*os.File, error) {
 
 // hookRunner runs hooks within hooks.timeout, logging each checkout's last
 // run of each event under <state dir>/hooks; echo also gets the output.
-func (rt *Runtime) hookRunner(cfg *config.Config, st *state.State, echo io.Writer) hook.Runner {
+func (rt *Runtime) hookRunner(cfg *config.Config, st *state.State) hook.Runner {
 	logDir := filepath.Join(st.Dir(), "hooks")
-	runner := hook.Runner{LogDir: logDir, Timeout: cfg.Hooks.Timeout, Echo: echo, Now: rt.Now}
+	runner := hook.Runner{LogDir: logDir, Timeout: cfg.Hooks.Timeout, Now: rt.Now}
 	return runner
 }
 
@@ -189,7 +209,7 @@ func planTimeouts(cfg *config.Config) reconcile.Timeouts {
 
 // repoPlanner plans the repos cfg tracks.
 func (rt *Runtime) repoPlanner(cfg *config.Config, st *state.State) *reconcile.Planner {
-	planner := reconcile.NewPlanner(rt.hookRunner(cfg, st, nil), planTimeouts(cfg), cfg.KeepDirs(st.Dir()))
+	planner := reconcile.NewPlanner(rt.hookRunner(cfg, st), planTimeouts(cfg), cfg.KeepDirs(st.Dir()))
 	return planner
 }
 
@@ -199,7 +219,7 @@ func (rt *Runtime) repoPlanner(cfg *config.Config, st *state.State) *reconcile.P
 // that lock itself.
 func (rt *Runtime) converger(ctx context.Context, cfg *config.Config, st *state.State) *converge.Planner {
 	opts := workspace.PlannerOptions{
-		Hooks:      rt.hookRunner(cfg, st, nil),
+		Hooks:      rt.hookRunner(cfg, st),
 		Timeouts:   planTimeouts(cfg),
 		KeepDirs:   cfg.KeepDirs(st.Dir()),
 		ArchiveDir: cfg.Backup.ArchiveDir,
@@ -212,6 +232,16 @@ func (rt *Runtime) converger(ctx context.Context, cfg *config.Config, st *state.
 	return planner
 }
 
+// workspaces creates the workspaces of cfg and st.
+func (rt *Runtime) workspaces(ctx context.Context, cfg *config.Config, st *state.State) *converge.Workspaces {
+	workspaces := converge.NewWorkspaces(
+		cfg, rt.configFile(), st,
+		rt.converger(ctx, cfg, st), rt.hookRunner(cfg, st),
+		rt.journal(ctx), rt.Now,
+	)
+	return workspaces
+}
+
 // copies works on the repos and workspace copies of cfg and st.
 func (rt *Runtime) copies(ctx context.Context, cfg *config.Config, st *state.State) *copies.Service {
 	service := copies.New(cfg, st, rt.journal(ctx), rt.Logger(ctx), rt.Now)
@@ -221,6 +251,17 @@ func (rt *Runtime) copies(ctx context.Context, cfg *config.Config, st *state.Sta
 // archives keeps the archives cfg and st catalog.
 func (rt *Runtime) archives(ctx context.Context, cfg *config.Config, st *state.State) *archives.Service {
 	service := archives.New(cfg, st, rt.journal(ctx), rt.Logger(ctx), rt.Now)
+	return service
+}
+
+// inventory keeps the repos of cfg and st.
+func (rt *Runtime) inventory(ctx context.Context, cfg *config.Config, st *state.State) *inventory.Service {
+	service := inventory.New(
+		cfg, rt.configFile(), st,
+		rt.repoPlanner(cfg, st), rt.converger(ctx, cfg, st),
+		rt.archives(ctx, cfg, st), rt.hookRunner(cfg, st),
+		rt.journal(ctx), rt.Now,
+	)
 	return service
 }
 
@@ -242,9 +283,41 @@ func (rt *Runtime) schedules(st *state.State) (*schedules.Service, error) {
 	return service, nil
 }
 
+// health checks what cfg and st describe on this machine.
+func (rt *Runtime) health(ctx context.Context, cfg *config.Config, st *state.State) *health.Service {
+	machine := func() (*schedules.Service, error) {
+		service, err := rt.schedules(st)
+		return service, err
+	}
+	login := health.Login{
+		Home:        rt.home(),
+		User:        rt.Getenv("USER"),
+		Logname:     rt.Getenv("LOGNAME"),
+		SSHAuthSock: rt.Getenv("SSH_AUTH_SOCK"),
+	}
+	service := health.New(cfg, rt.configFile(), st, machine, rt.archives(ctx, cfg, st), login, rt.Now)
+	return service
+}
+
 // requests works with the requests of the workspaces of cfg and st.
 func (rt *Runtime) requests(ctx context.Context, cfg *config.Config, st *state.State) *requests.Service {
 	service := requests.New(cfg, st, rt.journal(ctx), rt.Now)
+	return service
+}
+
+// retirement takes away copies of the workspaces of cfg and st.
+func (rt *Runtime) retirement(ctx context.Context, cfg *config.Config, st *state.State) *retirement.Service {
+	service := retirement.New(cfg, st, rt.copies(ctx, cfg, st), rt.journal(ctx), rt.Logger(ctx), rt.Now)
+	return service
+}
+
+// claims gives out replicas of the workspaces of cfg and st.
+func (rt *Runtime) claims(ctx context.Context, cfg *config.Config, st *state.State) *claims.Service {
+	service := claims.New(
+		cfg, rt.configFile(), st,
+		rt.copies(ctx, cfg, st), rt.converger(ctx, cfg, st), rt.workspaces(ctx, cfg, st), rt.retirement(ctx, cfg, st),
+		rt.journal(ctx), rt.home(), rt.Now,
+	)
 	return service
 }
 
@@ -252,6 +325,23 @@ func (rt *Runtime) requests(ctx context.Context, cfg *config.Config, st *state.S
 func (rt *Runtime) runs(cfg *config.Config, st *state.State) *runs.Service {
 	service := runs.New(cfg, st, rt.Now)
 	return service
+}
+
+// fleets opens the fleets and workspaces of cfg and st.
+func (rt *Runtime) fleets(ctx context.Context, cfg *config.Config, st *state.State) *fleet.Service {
+	files := fleet.Files{Config: rt.Config, State: rt.State}
+	service := fleet.New(
+		cfg, st, files,
+		rt.converger(ctx, cfg, st), rt.runs(cfg, st), rt.journal(ctx),
+		rt.terminal(), rt.Now,
+	)
+	return service
+}
+
+// terminal is the terminal this run has, for what takes it over.
+func (rt *Runtime) terminal() fleet.Terminal {
+	terminal := fleet.Terminal{In: rt.In, Out: rt.Out, Err: rt.Err, Getenv: rt.Getenv, Confirm: rt.confirm}
+	return terminal
 }
 
 // latestState reads the state as it is now, beside any session: top looks

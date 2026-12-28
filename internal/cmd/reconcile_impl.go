@@ -6,12 +6,10 @@ import (
 	"fmt"
 	"io"
 
-	"github.com/ashtonian/gitstead/internal/config"
 	"github.com/ashtonian/gitstead/internal/converge"
 	"github.com/ashtonian/gitstead/internal/human"
 	"github.com/ashtonian/gitstead/internal/plan"
 	"github.com/ashtonian/gitstead/internal/reconcile"
-	"github.com/ashtonian/gitstead/internal/state"
 	"github.com/ashtonian/gitstead/internal/workspace"
 )
 
@@ -98,14 +96,6 @@ func warnFailedRules(errOut io.Writer, planned converge.Plan) {
 	for _, r := range planned.FailedRules {
 		fmt.Fprintf(errOut, "warning: rule %s failed, its repos are left as they are: %v\n", r.Rule, r.Err)
 	}
-}
-
-// applyAuto applies what include allows of planned, a plan of repos, and
-// prints what happened and what is left.
-func applyAuto(ctx context.Context, rt *Runtime, cfg *config.Config, st *state.State, planned *plan.Plan, include func(plan.Action) bool) converge.Applied {
-	applied := rt.converger(ctx, cfg, st).Apply(ctx, converge.RepoPlan(planned), include)
-	reportApplied(rt, applied, include)
-	return applied
 }
 
 // reportApplied prints how applying what include selects of a plan went, and
