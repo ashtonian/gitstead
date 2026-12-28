@@ -195,7 +195,8 @@ func (c *AccountsGitconfigCmd) Run(ctx context.Context, rt *Runtime) error {
 		for _, k := range slices.Sorted(maps.Keys(a.Config)) {
 			settings = append(settings, gitConfigEntry{k, a.Config[k]})
 		}
-		text, err := gitConfigText(ctx, "", settings)
+		text, textErr := gitConfigText(ctx, "", settings)
+		err = textErr
 		if err == nil {
 			err = pathutil.WriteFileAtomic(a.File, []byte(text), 0o600)
 		}
@@ -211,9 +212,9 @@ func (c *AccountsGitconfigCmd) Run(ctx context.Context, rt *Runtime) error {
 	doc.Written = true
 	fmt.Fprintf(rt.Out, "Wrote %s and %d account file(s) in %s\n", rt.tildify(doc.File), len(includes), rt.tildify(dir))
 	if c.Install {
-		home, err := os.UserHomeDir()
-		if err != nil {
-			return err
+		home, homeErr := os.UserHomeDir()
+		if homeErr != nil {
+			return homeErr
 		}
 		have, _ := gitops.Git(ctx, home, "config", "--global", "--get-all", "include.path")
 		if !slices.Contains(strings.Split(have, "\n"), doc.File) {

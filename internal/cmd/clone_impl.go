@@ -180,13 +180,13 @@ func (c *CloneCmd) cloneSelection(ctx context.Context, rt *Runtime) error {
 
 	interactive := !rt.JSON && isTerminal(rt.In)
 	if interactive && len(found) > 0 {
-		kept, err := chooseClones(rt, found)
-		if errors.Is(err, huh.ErrUserAborted) || err == nil && len(kept) == 0 {
+		kept, chooseErr := chooseClones(rt, found)
+		if errors.Is(chooseErr, huh.ErrUserAborted) || chooseErr == nil && len(kept) == 0 {
 			fmt.Fprintln(rt.Out, "Cancelled; nothing cloned.")
 			return nil
 		}
-		if err != nil {
-			return err
+		if chooseErr != nil {
+			return chooseErr
 		}
 		// What was picked off stays off: the rule, if kept, skips it.
 		for _, key := range found {
@@ -201,7 +201,7 @@ func (c *CloneCmd) cloneSelection(ctx context.Context, rt *Runtime) error {
 	save := c.Save != ""
 	if !save && !c.NoSave && interactive {
 		save = true
-		err := rt.runField(huh.NewConfirm().
+		err = rt.runField(huh.NewConfirm().
 			Title(fmt.Sprintf("Keep this selection, as discovery rule %q?", rule.Name)).
 			Description("Every sync then clones what newly matches. Without it, these repos are tracked as cloned by hand.").
 			Value(&save))
@@ -299,8 +299,8 @@ func chooseClones(rt *Runtime, keys []string) ([]string, error) {
 	case "all":
 		return keys, nil
 	case "pick":
-		picked, err := pickRepos(rt, "Which to clone", keys)
-		return picked, err
+		picked, pickErr := pickRepos(rt, "Which to clone", keys)
+		return picked, pickErr
 	}
 	return nil, nil
 }

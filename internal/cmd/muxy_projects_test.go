@@ -87,17 +87,17 @@ func TestSyncMuxyProjects(t *testing.T) {
 		s.cfg = &config.Config{LockTimeout: time.Second, Launchers: config.LaunchersConfig{
 			Muxy: config.MuxyConfig{ProjectName: "{{.Workspace}}", Color: "none", SyncProjects: true, Command: cli},
 		}}
-		_, err := rt.LoadState()
-		if err != nil {
-			t.Fatal(err)
+		_, loadErr := rt.LoadState()
+		if loadErr != nil {
+			t.Fatal(loadErr)
 		}
 		return rt
 	}
 	recorded := func() []state.MuxyProject {
 		t.Helper()
-		st, err := state.Load(statePath)
-		if err != nil {
-			t.Fatal(err)
+		st, loadErr := state.Load(statePath)
+		if loadErr != nil {
+			t.Fatal(loadErr)
 		}
 		return st.MuxyProjects
 	}

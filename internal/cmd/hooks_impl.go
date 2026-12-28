@@ -59,7 +59,7 @@ func (c *HooksPostCloneCmd) Run(ctx context.Context, rt *Runtime) error {
 		}
 		ran++
 		fmt.Fprintf(rt.Out, "== %s\n", key)
-		err := runner.Run(ctx, reconcile.PostCloneHook(key, repo.LocalPath, commands))
+		err = runner.Run(ctx, reconcile.PostCloneHook(key, repo.LocalPath, commands))
 		doc = append(doc, hookResult(key, repo.LocalPath, err))
 		if err != nil {
 			fmt.Fprintf(rt.Err, "%s: %v\n", key, err)
@@ -131,7 +131,8 @@ func (c *HooksPostCreateCmd) Run(ctx context.Context, rt *Runtime) error {
 		}
 		ran++
 		fmt.Fprintf(rt.Out, "== %s\n", label)
-		vars, err := agentEnv(ctx, cfg, st, spec.Name, l.Agent)
+		vars, envErr := agentEnv(ctx, cfg, st, spec.Name, l.Agent)
+		err = envErr
 		if err == nil {
 			err = runner.Run(ctx, workspace.PostCreateHook(spec.Name, l.Agent, l.Copy, vars))
 		}

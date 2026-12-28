@@ -299,9 +299,9 @@ func (c *ManifestSaveCmd) Run(ctx context.Context, rt *Runtime) error {
 		if cfg.Manifest == "" {
 			fmt.Fprintln(rt.Err, "No manifest: in config; these repos: entries make other machines track them too:")
 		}
-		out, err := yaml.Marshal(config.Manifest{Repos: entries})
-		if err != nil {
-			return err
+		out, marshalErr := yaml.Marshal(config.Manifest{Repos: entries})
+		if marshalErr != nil {
+			return marshalErr
 		}
 		_, err = rt.Out.Write(out)
 		return err

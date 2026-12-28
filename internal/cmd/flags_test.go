@@ -19,19 +19,19 @@ func TestConfigFlags_Concurrency(t *testing.T) {
 		t.Fatal(err)
 	}
 	load := func(args ...string) (int, error) {
-		parser, err := kong.New(&CLI{}, kong.Vars{"version": "test"})
-		if err != nil {
-			t.Fatal(err)
+		parser, parserErr := kong.New(&CLI{}, kong.Vars{"version": "test"})
+		if parserErr != nil {
+			t.Fatal(parserErr)
 		}
-		kctx, err := parser.Parse(args)
-		if err != nil {
-			t.Fatal(err)
+		kctx, parseErr := parser.Parse(args)
+		if parseErr != nil {
+			t.Fatal(parseErr)
 		}
 		rt := testRuntime(t)
 		rt.Config, rt.Flags = path, kongprovider.New(kctx, ConfigFlags)
-		cfg, err := rt.LoadConfig(t.Context())
-		if err != nil {
-			return 0, err
+		cfg, loadErr := rt.LoadConfig(t.Context())
+		if loadErr != nil {
+			return 0, loadErr
 		}
 		return cfg.Concurrency, nil
 	}

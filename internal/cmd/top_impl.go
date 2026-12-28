@@ -44,27 +44,27 @@ func (c *TopCmd) Run(ctx context.Context, rt *Runtime) error {
 	collect := func() (view.Snapshot, error) {
 		// Read afresh each time, without the lock: runs start and stop, and
 		// syncs record, while the view is open.
-		st, err := rt.latestState()
-		if err != nil {
-			return view.Snapshot{}, err
+		st, stateErr := rt.latestState()
+		if stateErr != nil {
+			return view.Snapshot{}, stateErr
 		}
 		snapshot := view.Collect(ctx, cfg, st, view.Options{Repos: pass, Concurrency: cfg.Concurrency, Activity: tracker.Read})
 		return snapshot, nil
 	}
 
 	if rt.JSON {
-		snap, err := collect()
-		if err != nil {
-			return err
+		snap, collectErr := collect()
+		if collectErr != nil {
+			return collectErr
 		}
 		err = rt.Emit(snap)
 		return err
 	}
 	tty := isTerminal(rt.Out)
 	if c.Once || !tty {
-		snap, err := collect()
-		if err != nil {
-			return err
+		snap, collectErr := collect()
+		if collectErr != nil {
+			return collectErr
 		}
 		width := 0
 		if tty {
