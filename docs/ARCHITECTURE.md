@@ -469,6 +469,7 @@ The ones that shape the code most:
 | `internal/retirement` | Taking agents' copies away without losing work: retiring agents, pruning copies that are finished with, removing and forgetting workspaces. |
 | `internal/runs` | An agent's run in its replica: its environment, lease and record, the test signature before it, watching whether it waits for you, its status probe, and ending it. |
 | `internal/health` | `gitstead doctor`'s checks, whether the background sync has stopped, and which repos and copies keep failing. |
+| `internal/syncrun` | A sync from end to end: the order of its steps, what one's failure means for the next, the sums and failures it ends with, and the notifications it sends. |
 | `internal/schedules` | This machine's background syncs: installing, moving, removing and recording them, telling them from another tool's, and rotating their logs. |
 | `internal/reconcile` | Desired vs recorded vs on-disk for tracked repos, and the actions that close the gap. |
 | `internal/plan` | The plan engine: a plan's actions, drift and blocked changes, and applying them, several repos at once, then serial ones. |

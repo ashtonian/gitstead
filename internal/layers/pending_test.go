@@ -14,13 +14,6 @@ var pending = map[string][]string{
 		"config.DefaultConfigPath",
 		"config.DefaultStatePath",
 	},
-	"internal/cmd/sync_impl.go": {
-		".Reload",
-		".RunLock",
-		".Update",
-		"notify.Send",
-		"workspace.HookName",
-	},
 	"internal/cmd/top_impl.go": {
 		"activity.NewTracker",
 	},

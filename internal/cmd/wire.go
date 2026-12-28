@@ -26,6 +26,7 @@ import (
 	"github.com/ashtonian/gitstead/internal/runs"
 	"github.com/ashtonian/gitstead/internal/schedules"
 	"github.com/ashtonian/gitstead/internal/state"
+	"github.com/ashtonian/gitstead/internal/syncrun"
 	"github.com/ashtonian/gitstead/internal/workspace"
 )
 
@@ -317,6 +318,17 @@ func (rt *Runtime) claims(ctx context.Context, cfg *config.Config, st *state.Sta
 		cfg, rt.configFile(), st,
 		rt.copies(ctx, cfg, st), rt.converger(ctx, cfg, st), rt.workspaces(ctx, cfg, st), rt.retirement(ctx, cfg, st),
 		rt.journal(ctx), rt.home(), rt.Now,
+	)
+	return service
+}
+
+// syncs syncs the repos and workspaces of cfg and st.
+func (rt *Runtime) syncs(ctx context.Context, cfg *config.Config, st *state.State) *syncrun.Service {
+	service := syncrun.New(
+		cfg, st,
+		rt.inventory(ctx, cfg, st), rt.copies(ctx, cfg, st), rt.archives(ctx, cfg, st),
+		rt.claims(ctx, cfg, st), rt.requests(ctx, cfg, st), rt.mirrors(ctx, cfg, st),
+		rt.hookRunner(cfg, st), rt.journal(ctx), rt.Logger(ctx), rt.Now,
 	)
 	return service
 }
