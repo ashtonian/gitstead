@@ -182,9 +182,11 @@ func (s *Service) asScheduled(ctx context.Context, schedule scheduler.Schedule) 
 // installed, and none has run for longer than its schedule leaves between
 // runs.
 func (s *Service) SyncStopped(ctx context.Context) bool {
+	// Read first: looking for schedules can take a while, which must not make
+	// the last sync look older.
+	now := s.now()
 	limit := stoppedAfter(s.cfg, s.st)
 	scheduled := s.scheduled(ctx)
-	now := s.now()
 	overdue := stopped(s.st, scheduled, limit, now)
 	return overdue
 }

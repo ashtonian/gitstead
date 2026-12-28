@@ -197,6 +197,7 @@ func TestAsScheduled_Environment(t *testing.T) {
 func TestSyncStopped(t *testing.T) {
 	now := time.Date(2026, 10, 10, 12, 0, 0, 0, time.UTC)
 	long, lately := now.Add(-72*time.Hour), now.Add(-time.Hour)
+	almost := now.Add(-24*time.Hour + time.Minute)
 	own := map[string]*state.ScheduleState{"default": {Name: "default", Interval: time.Hour}}
 	tests := []struct {
 		name     string
@@ -209,6 +210,7 @@ func TestSyncStopped(t *testing.T) {
 		{name: "gitstead's schedule, long ago", own: own, lastSync: long, want: true},
 		{name: "gitstead's schedule, lately", own: own, lastSync: lately, want: false},
 		{name: "another tool's schedule, long ago", theirs: true, lastSync: long, want: true},
+		{name: "another tool's schedule, found an hour later", theirs: true, lastSync: almost, want: false},
 		{name: "nothing scheduled", lastSync: long, want: false},
 		{name: "gitstead's, on a machine whose schedules can't be read", own: own, unread: true, lastSync: long, want: true},
 		{name: "a machine whose schedules can't be read", theirs: true, unread: true, lastSync: long, want: false},
@@ -230,10 +232,15 @@ func TestSyncStopped(t *testing.T) {
 			}
 			cfg := config.Defaults()
 			cfg.Sync.StaleAfter = 24 * time.Hour
+			clock := now
 			service := newService(cfg, st, now)
+			service.now = func() time.Time { return clock }
 			if !tt.unread {
 				machine := schedules.New(host, st, time.Now)
-				service.schedules = func() (*schedules.Service, error) { return machine, nil }
+				service.schedules = func() (*schedules.Service, error) {
+					clock = clock.Add(time.Hour)
+					return machine, nil
+				}
 			}
 
 			got := service.SyncStopped(t.Context())
