@@ -12,6 +12,7 @@ import (
 	"github.com/ashtonian/gitstead/internal/copies"
 	"github.com/ashtonian/gitstead/internal/gitops"
 	"github.com/ashtonian/gitstead/internal/human"
+	"github.com/ashtonian/gitstead/internal/mirror"
 	"github.com/ashtonian/gitstead/internal/plan"
 	"github.com/ashtonian/gitstead/internal/state"
 	"github.com/ashtonian/gitstead/internal/workspace"
@@ -178,10 +179,10 @@ type mirrorJSON struct {
 	Error   string `json:"error,omitempty"`
 }
 
-func mirrorsJSON(outcomes []mirrorOutcome) []mirrorJSON {
+func mirrorsJSON(outcomes []mirror.Outcome) []mirrorJSON {
 	out := make([]mirrorJSON, 0, len(outcomes))
 	for _, o := range outcomes {
-		out = append(out, mirrorJSON{Repo: o.job.key, Path: o.job.path, OK: o.err == nil, Created: o.created, Error: human.ErrText(o.err)})
+		out = append(out, mirrorJSON{Repo: o.Repo, Path: o.Path, OK: o.Err == nil, Created: o.Created, Error: human.ErrText(o.Err)})
 	}
 	return out
 }

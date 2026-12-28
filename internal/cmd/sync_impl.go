@@ -193,18 +193,16 @@ func (c *SyncCmd) Run(ctx context.Context, rt *Runtime) error {
 	// Mirrors after fetches, which a slow mirror mustn't hold up.
 	mirrored := 0
 	if !c.NoFetch {
-		jobs, _ := mirrorJobs(cfg, st, pass, c.Force, rt.Now)
-		mirrors := runMirrors(ctx, jobs, cfg.Concurrency)
-		doc.Mirrors = mirrorsJSON(mirrors)
-		recordMirrorsErr := recordMirrors(ctx, cfg, st, mirrors)
-		if recordMirrorsErr != nil {
-			recordingMirrorsErr := fmt.Errorf("recording mirrors: %w", recordMirrorsErr)
-			return recordingMirrorsErr
+		mirrors, mirrorsErr := rt.mirrors(ctx, cfg, st).Refresh(ctx, sel, c.Force)
+		if mirrorsErr != nil {
+			mirrorsErr = fmt.Errorf("recording mirrors: %w", mirrorsErr)
+			return mirrorsErr
 		}
-		for _, o := range mirrors {
+		doc.Mirrors = mirrorsJSON(mirrors.Outcomes)
+		for _, o := range mirrors.Outcomes {
 			tried++
-			if o.err != nil {
-				failures = append(failures, syncError{repo: o.job.key, err: fmt.Errorf("mirror: %w", o.err)})
+			if o.Err != nil {
+				failures = append(failures, syncError{repo: o.Repo, err: fmt.Errorf("mirror: %w", o.Err)})
 			} else {
 				mirrored++
 			}

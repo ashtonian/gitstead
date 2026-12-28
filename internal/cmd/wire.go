@@ -13,6 +13,7 @@ import (
 	"github.com/ashtonian/gitstead/internal/copies"
 	"github.com/ashtonian/gitstead/internal/hook"
 	"github.com/ashtonian/gitstead/internal/logfile"
+	"github.com/ashtonian/gitstead/internal/mirror"
 	"github.com/ashtonian/gitstead/internal/oplog"
 	"github.com/ashtonian/gitstead/internal/reconcile"
 	"github.com/ashtonian/gitstead/internal/state"
@@ -210,6 +211,12 @@ func (rt *Runtime) converger(ctx context.Context, cfg *config.Config, st *state.
 // copies works on the repos and workspace copies of cfg and st.
 func (rt *Runtime) copies(ctx context.Context, cfg *config.Config, st *state.State) *copies.Service {
 	service := copies.New(cfg, st, rt.journal(ctx), rt.Logger(ctx), rt.Now)
+	return service
+}
+
+// mirrors keeps the mirrors of the repos of cfg and st.
+func (rt *Runtime) mirrors(ctx context.Context, cfg *config.Config, st *state.State) *mirror.Service {
+	service := mirror.New(cfg, st, rt.journal(ctx), rt.Now)
 	return service
 }
 

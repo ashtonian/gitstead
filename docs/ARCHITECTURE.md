@@ -460,6 +460,7 @@ The ones that shape the code most:
 | `internal/forge` | The pull and merge requests workspaces publish: opening, reading and merging them through `gh`, `glab` and the Gitea/Forgejo API, and what keeps one from being merged. |
 | `internal/converge` | Reconciling everything: discovering, planning repos and workspaces together, applying a plan and recording each change in the operation log. |
 | `internal/copies` | What a run does to one working copy, a tracked repo's clone or a workspace copy: back up, fetch, fast-forward, take offsite, maintain, record; listing and restoring backups; commit, pull, push and exec across a workspace's copies. |
+| `internal/mirror` | Making and updating the full mirrors of repos' upstreams (`mirror:`). |
 | `internal/reconcile` | Desired vs recorded vs on-disk for tracked repos, and the actions that close the gap. |
 | `internal/plan` | The plan engine: a plan's actions, drift and blocked changes, and applying them, several repos at once, then serial ones. |
 | `internal/state` | The state file: schema, migrations, locking, atomic writes, and `GroupCommit`, which saves concurrent changes in one write. |

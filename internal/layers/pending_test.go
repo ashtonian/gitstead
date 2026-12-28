@@ -132,12 +132,6 @@ var pending = map[string][]string{
 		"reconcile.HandAdded",
 		"reconcile.TemplatePath",
 	},
-	"internal/cmd/mirror_impl.go": {
-		".Update",
-		"gitops.Mirror",
-		"pathutil.Move",
-		"time.Now",
-	},
 	"internal/cmd/muxy_projects.go": {
 		".Reload",
 		".Update",
