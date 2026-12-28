@@ -23,7 +23,8 @@ func TestCheckSigning(t *testing.T) {
 	if err == nil || !strings.Contains(err.Error(), `account "work" requires signing`) {
 		t.Errorf("a copy of the work account: %v", err)
 	}
-	if err := checkSigning(ctx, cfg, st, []state.CopyState{{Repo: "github.com/me/notes"}}); err != nil {
+	err = checkSigning(ctx, cfg, st, []state.CopyState{{Repo: "github.com/me/notes"}})
+	if err != nil {
 		t.Errorf("an account that doesn't require signing: %v", err)
 	}
 }

@@ -38,7 +38,8 @@ func (c *TopCmd) Run(ctx *Context) error {
 		return err
 	}
 	if c.Every < time.Second {
-		return fmt.Errorf("--every %s is too often; give at least 1s", c.Every)
+		err = fmt.Errorf("--every %s is too often; give at least 1s", c.Every)
+		return err
 	}
 	// The tracker remembers each agent pane's screen between looks.
 	tracker := activity.NewTracker()
@@ -49,7 +50,8 @@ func (c *TopCmd) Run(ctx *Context) error {
 		if err != nil {
 			return view.Snapshot{}, err
 		}
-		return view.Collect(goCtx, cfg, st, view.Options{Repos: pass, Concurrency: cfg.Concurrency, Activity: tracker.Read}), nil
+		snapshot := view.Collect(goCtx, cfg, st, view.Options{Repos: pass, Concurrency: cfg.Concurrency, Activity: tracker.Read})
+		return snapshot, nil
 	}
 
 	if ctx.JSON {
@@ -57,7 +59,8 @@ func (c *TopCmd) Run(ctx *Context) error {
 		if err != nil {
 			return err
 		}
-		return ctx.Emit(snap)
+		err = ctx.Emit(snap)
+		return err
 	}
 	tty := term.IsTerminal(int(os.Stdout.Fd()))
 	if c.Once || !tty {
@@ -106,13 +109,18 @@ type topModel struct {
 }
 
 func (m *topModel) look() tea.Cmd {
-	return func() tea.Msg {
+	read := func() tea.Msg {
 		snap, err := m.collect(m.ctx)
-		return snapMsg{snap, err}
+		message := snapMsg{snap, err}
+		return message
 	}
+	return read
 }
 
-func (m *topModel) Init() tea.Cmd { return m.look() }
+func (m *topModel) Init() tea.Cmd {
+	first := m.look()
+	return first
+}
 
 func (m *topModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	switch msg := msg.(type) {
@@ -125,7 +133,8 @@ func (m *topModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		case "r":
 			if !m.loading {
 				m.loading = true
-				return m, m.look()
+				next := m.look()
+				return m, next
 			}
 		}
 	case tea.WindowSizeMsg:
@@ -137,11 +146,13 @@ func (m *topModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			return m, tea.Quit
 		}
 		m.snap, m.have = msg.snap, true
-		return m, tea.Tick(m.every, func(time.Time) tea.Msg { return tickMsg{} })
+		next := tea.Tick(m.every, func(time.Time) tea.Msg { return tickMsg{} })
+		return m, next
 	case tickMsg:
 		if !m.loading {
 			m.loading = true
-			return m, m.look()
+			next := m.look()
+			return m, next
 		}
 	}
 	return m, nil

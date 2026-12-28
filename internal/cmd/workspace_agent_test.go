@@ -25,7 +25,8 @@ func TestWaitingMessage(t *testing.T) {
 		`not json`: "",
 		``:         "",
 	} {
-		if got := waitingMessage([]byte(payload)); got != want {
+		got := waitingMessage([]byte(payload))
+		if got != want {
 			t.Errorf("waitingMessage(%s) = %q, want %q", payload, got, want)
 		}
 	}
@@ -36,7 +37,8 @@ func TestReplicaAt(t *testing.T) {
 	shared := filepath.Join(root, "proj")
 	inner := filepath.Join(root, "ws", "app", "agent-1")
 	for _, d := range []string{filepath.Join(inner, "src"), shared} {
-		if err := os.MkdirAll(d, 0o755); err != nil {
+		err := os.MkdirAll(d, 0o755)
+		if err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -44,13 +46,16 @@ func TestReplicaAt(t *testing.T) {
 		"app":  {Name: "app", Replicas: []state.ReplicaState{{Agent: "agent-1", Path: inner}}},
 		"wide": {Name: "wide", Replicas: []state.ReplicaState{{Agent: "a", Path: root}}},
 	}}
-	if ws, agent := replicaAt(st, filepath.Join(inner, "src")); ws != "app" || agent != "agent-1" {
+	ws, agent := replicaAt(st, filepath.Join(inner, "src"))
+	if ws != "app" || agent != "agent-1" {
 		t.Errorf("the deepest folder wins: %s/%s", ws, agent)
 	}
-	if ws, _ := replicaAt(st, shared); ws != "wide" {
+	ws, _ = replicaAt(st, shared)
+	if ws != "wide" {
 		t.Errorf("got %s", ws)
 	}
-	if ws, _ := replicaAt(st, t.TempDir()); ws != "" {
+	ws, _ = replicaAt(st, t.TempDir())
+	if ws != "" {
 		t.Errorf("outside every folder: %s", ws)
 	}
 }
@@ -65,13 +70,18 @@ func TestNoteWaiting(t *testing.T) {
 	st.Workspaces = map[string]*state.WorkspaceState{"app": {Name: "app", Replicas: []state.ReplicaState{
 		{Agent: "agent-1", Runs: []state.RunState{{Command: "claude", Started: time.Now().Add(-time.Hour)}}},
 	}}}
-	if err := st.Save(); err != nil {
+	err = st.Save()
+	if err != nil {
 		t.Fatal(err)
 	}
 	cfg := &config.Config{LockTimeout: time.Second}
-	run := func() *state.RunState { return st.Workspaces["app"].Replica("agent-1").LastRun() }
+	run := func() *state.RunState {
+		lastRun := st.Workspaces["app"].Replica("agent-1").LastRun()
+		return lastRun
+	}
 
-	if err := noteWaiting(t.Context(), cfg, st, "app", "agent-1", 0, "its pane has been quiet for 30s", true); err != nil {
+	err = noteWaiting(t.Context(), cfg, st, "app", "agent-1", 0, "its pane has been quiet for 30s", true)
+	if err != nil {
 		t.Fatal(err)
 	}
 	first := run().Waiting
@@ -83,14 +93,16 @@ func TestNoteWaiting(t *testing.T) {
 		t.Errorf("a second watched report replaced the first: %q", run().WaitingFor)
 	}
 	run().Waiting = time.Now().Add(-time.Minute)
-	if err := st.Save(); err != nil {
+	err = st.Save()
+	if err != nil {
 		t.Fatal(err)
 	}
 	_ = noteWaiting(t.Context(), cfg, st, "app", "agent-1", 0, "Claude needs your permission to use Bash", false)
 	if run().WaitingFor != "Claude needs your permission to use Bash" {
 		t.Errorf("the agent's own report should replace the pane's: %q", run().WaitingFor)
 	}
-	if err := clearWaiting(t.Context(), cfg, st, "app", "agent-1", 0); err != nil || !run().Waiting.IsZero() {
+	err = clearWaiting(t.Context(), cfg, st, "app", "agent-1", 0)
+	if err != nil || !run().Waiting.IsZero() {
 		t.Errorf("clear: %v, waiting %v", err, run().Waiting)
 	}
 	run().Ended = time.Now()
@@ -116,7 +128,8 @@ func TestNoteWaitingByPID(t *testing.T) {
 			{Profile: "claude", PID: 77, Started: started},
 		}},
 	}}}
-	if err := st.Save(); err != nil {
+	err = st.Save()
+	if err != nil {
 		t.Fatal(err)
 	}
 	lease, err := agents.AcquireShared(agents.LeasePath(st.Dir(), "app", "agent-1"), agents.Holder{PID: 77, Profile: "claude", Started: started})
@@ -126,20 +139,25 @@ func TestNoteWaitingByPID(t *testing.T) {
 	t.Cleanup(lease.Release)
 	cfg := &config.Config{LockTimeout: time.Second}
 
-	if err := noteWaiting(t.Context(), cfg, st, "app", "agent-1", 77, "Claude needs your permission to use Bash", false); err != nil {
+	err = noteWaiting(t.Context(), cfg, st, "app", "agent-1", 77, "Claude needs your permission to use Bash", false)
+	if err != nil {
 		t.Fatal(err)
 	}
 	r := st.Workspaces["app"].Replica("agent-1")
-	if claude := r.RunOf("claude"); claude.WaitingFor != "Claude needs your permission to use Bash" {
+	claude := r.RunOf("claude")
+	if claude.WaitingFor != "Claude needs your permission to use Bash" {
 		t.Errorf("the running claude run's wait: %q", claude.WaitingFor)
 	}
-	if codex := r.RunOf("codex"); !codex.Waiting.IsZero() {
+	codex := r.RunOf("codex")
+	if !codex.Waiting.IsZero() {
 		t.Error("the ended codex run was marked waiting")
 	}
-	if err := noteWaiting(t.Context(), cfg, st, "app", "agent-1", 78, "no such run", false); err != nil {
+	err = noteWaiting(t.Context(), cfg, st, "app", "agent-1", 78, "no such run", false)
+	if err != nil {
 		t.Fatal(err)
 	}
-	if r := st.Workspaces["app"].Replica("agent-1"); r.RunOf("claude").WaitingFor != "Claude needs your permission to use Bash" {
+	r = st.Workspaces["app"].Replica("agent-1")
+	if r.RunOf("claude").WaitingFor != "Claude needs your permission to use Bash" {
 		t.Error("a pid holding no lease changed a run")
 	}
 }

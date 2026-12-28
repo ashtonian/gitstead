@@ -27,7 +27,8 @@ func reapable(h workspace.CopyHealth, onDemand bool) bool {
 	if !h.Present || h.Dirty || h.Untracked || h.Stuck != "" {
 		return false
 	}
-	return onDemand || h.Upstream != "" && h.Ahead == 0
+	landed := onDemand || h.Upstream != "" && h.Ahead == 0
+	return landed
 }
 
 func (c *WSPruneCmd) Run(ctx *Context) error {

@@ -40,7 +40,8 @@ func (c *BootstrapCmd) Run(ctx *Context) error {
 			others, err := unmanagedHere(ctx, st, c.scheduleName())
 			switch {
 			case err != nil:
-				return fmt.Errorf("looking for a background sync another tool installed: %w", err)
+				err = fmt.Errorf("looking for a background sync another tool installed: %w", err)
+				return err
 			case len(others) > 0:
 				steps = append(steps, fmt.Sprintf("leave the background sync %s alone: another tool installed it (%s)", others[0].Job(), definitionsWhere(others)))
 			default:
@@ -50,7 +51,8 @@ func (c *BootstrapCmd) Run(ctx *Context) error {
 		for _, s := range steps {
 			fmt.Println("would: " + s)
 		}
-		return ctx.finish(map[string][]string{"would": steps}, nil)
+		err = ctx.finish(map[string][]string{"would": steps}, nil)
+		return err
 	}
 
 	// Each step's result, under --json: one document of them all.
@@ -63,27 +65,37 @@ func (c *BootstrapCmd) Run(ctx *Context) error {
 		}
 		return err
 	}
-	finish := func(err error) error { return ctx.finish(steps, err) }
+	finish := func(err error) error {
+		err = ctx.finish(steps, err)
+		return err
+	}
 
 	if needSetup {
 		// Repos are cloned and the agent installed below, with bootstrap's
 		// own profile and interval.
 		s := &SetupCmd{Yes: ctx.JSON || !term.IsTerminal(int(os.Stdin.Fd())), noSchedule: true, noClone: true}
-		if err := step("setup", s.Run); err != nil {
-			return finish(fmt.Errorf("setup: %w", err))
+		err = step("setup", s.Run)
+		if err != nil {
+			err = finish(fmt.Errorf("setup: %w", err))
+			return err
 		}
 	}
 
 	// doctor failures are worth surfacing, but bootstrap should still try to make
 	// progress (e.g. an unreachable provider shouldn't block local setup).
-	if err := step("doctor", (&DoctorCmd{}).Run); err != nil {
+	err = step("doctor", (&DoctorCmd{}).Run)
+	if err != nil {
 		fmt.Fprintf(os.Stderr, "doctor reported issues (continuing): %v\n", err)
 	}
-	if err := step("discover", (&DiscoverCmd{Apply: true, Tag: c.Profile}).Run); err != nil {
-		return finish(fmt.Errorf("discover: %w", err))
+	err = step("discover", (&DiscoverCmd{Apply: true, Tag: c.Profile}).Run)
+	if err != nil {
+		err = finish(fmt.Errorf("discover: %w", err))
+		return err
 	}
-	if err := step("sync", (&SyncCmd{Tag: c.Profile}).Run); err != nil {
-		return finish(fmt.Errorf("sync: %w", err))
+	err = step("sync", (&SyncCmd{Tag: c.Profile}).Run)
+	if err != nil {
+		err = finish(fmt.Errorf("sync: %w", err))
+		return err
 	}
 	// What's left undone after this point is reported, and the run exits 3,
 	// rather than stopping a setup that has already cloned and synced.
@@ -94,7 +106,8 @@ func (c *BootstrapCmd) Run(ctx *Context) error {
 		// One another tool installed is that tool's to manage: left alone.
 		agent := &InstallAgentCmd{Name: c.scheduleName(), Tag: c.Profile, Interval: c.Interval}
 		var theirs *unmanagedError
-		switch err := step("install-agent", agent.Run); {
+		err = step("install-agent", agent.Run)
+		switch {
 		case errors.As(err, &theirs):
 			fmt.Printf("  left alone: %v\n", err)
 		case err != nil:
@@ -104,22 +117,26 @@ func (c *BootstrapCmd) Run(ctx *Context) error {
 	}
 
 	// Nudge when there's nothing to manage yet (e.g. a freshly init'd config).
-	if cfg, cerr := ctx.LoadConfig(); cerr == nil && len(cfg.Providers) == 0 {
+	cfg, cerr := ctx.LoadConfig()
+	if cerr == nil && len(cfg.Providers) == 0 {
 		fmt.Printf("\nNo providers configured yet — add providers + discovery rules to %s, then re-run bootstrap.\n", ctx.ConfigPath())
 	}
 
 	if unfinished != nil {
-		return finish(unfinished)
+		err = finish(unfinished)
+		return err
 	}
 	fmt.Println("\nBootstrap complete.")
-	return finish(nil)
+	err = finish(nil)
+	return err
 }
 
 func tagSuffix(tag string) string {
 	if tag == "" {
 		return ""
 	}
-	return " --tag " + tag
+	suffix := " --tag " + tag
+	return suffix
 }
 
 // scheduleName is the schedule bootstrap installs: the profile's, else the
@@ -135,5 +152,6 @@ func (c *BootstrapCmd) scheduleFlags() string {
 	if c.Profile == "" {
 		return ""
 	}
-	return fmt.Sprintf(" --name %s --tag %s", c.Profile, c.Profile)
+	flags := fmt.Sprintf(" --name %s --tag %s", c.Profile, c.Profile)
+	return flags
 }

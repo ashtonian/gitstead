@@ -25,37 +25,47 @@ func (c *AdoptCmd) Run(ctx *Context) error {
 	}
 
 	if c.Scan {
-		return ctx.finishChanges(c.scanAndAdopt(ctx, cfg, st))
+		err = ctx.finishChanges(c.scanAndAdopt(ctx, cfg, st))
+		return err
 	}
-	return ctx.finishChanges(c.adoptSingle(ctx, cfg, st, c.Path))
+	err = ctx.finishChanges(c.adoptSingle(ctx, cfg, st, c.Path))
+	return err
 }
 
 func (c *AdoptCmd) adoptSingle(ctx *Context, cfg *config.Config, st *state.State, repoPath string) error {
 	absPath, err := filepath.Abs(repoPath)
 	if err != nil {
-		return fmt.Errorf("resolving path: %w", err)
+		err = fmt.Errorf("resolving path: %w", err)
+		return err
 	}
 	if !gitops.HasGitDir(absPath) {
-		return fmt.Errorf("%s is not a git repository", absPath)
+		err = fmt.Errorf("%s is not a git repository", absPath)
+		return err
 	}
 	identity, err := gitops.ParseRemoteURL(ctx.GoCtx(), absPath)
 	if err != nil {
-		return fmt.Errorf("parsing remote URL: %w", err)
+		err = fmt.Errorf("parsing remote URL: %w", err)
+		return err
 	}
-	if err := repourl.CheckNoCredentials(identity.URL); err != nil {
-		return fmt.Errorf("origin of %s: %w", absPath, err)
+	err = repourl.CheckNoCredentials(identity.URL)
+	if err != nil {
+		err = fmt.Errorf("origin of %s: %w", absPath, err)
+		return err
 	}
-	if _, exists := st.Repos[identity.Key()]; exists {
+	_, tracked := st.Repos[identity.Key()]
+	if tracked {
 		fmt.Printf("Already tracked: %s\n", identity.Key())
 		return nil
 	}
-	return addByHand(ctx, cfg, st, reconcile.HandAdded(cfg, identity, absPath, splitTags(c.Tag)), c.DryRun)
+	err = addByHand(ctx, cfg, st, reconcile.HandAdded(cfg, identity, absPath, splitTags(c.Tag)), c.DryRun)
+	return err
 }
 
 func (c *AdoptCmd) scanAndAdopt(ctx *Context, cfg *config.Config, st *state.State) error {
 	absPath, err := filepath.Abs(c.Path)
 	if err != nil {
-		return fmt.Errorf("resolving path: %w", err)
+		err = fmt.Errorf("resolving path: %w", err)
+		return err
 	}
 
 	var found []string
@@ -76,7 +86,8 @@ func (c *AdoptCmd) scanAndAdopt(ctx *Context, cfg *config.Config, st *state.Stat
 		return nil
 	})
 	if err != nil {
-		return fmt.Errorf("scanning directory: %w", err)
+		err = fmt.Errorf("scanning directory: %w", err)
+		return err
 	}
 
 	if len(found) == 0 {
@@ -87,11 +98,13 @@ func (c *AdoptCmd) scanAndAdopt(ctx *Context, cfg *config.Config, st *state.Stat
 	fmt.Printf("Found %d git repos\n", len(found))
 	failed := 0
 	for _, repoPath := range found {
-		if err := c.adoptSingle(ctx, cfg, st, repoPath); err != nil {
+		err = c.adoptSingle(ctx, cfg, st, repoPath)
+		if err != nil {
 			fmt.Fprintf(os.Stderr, "  %s: %v\n", repoPath, err)
 			ctx.noteError(repoPath, err)
 			failed++
 		}
 	}
-	return outcome(failed, len(found), "repos could not be adopted")
+	err = outcome(failed, len(found), "repos could not be adopted")
+	return err
 }

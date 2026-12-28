@@ -802,7 +802,10 @@ type runView struct {
 
 // shown are the runs ws status lists: each running one, else the latest.
 func (ar agentRun) shown() []runView {
-	running := slices.DeleteFunc(slices.Clone(ar.runs), func(v runView) bool { return !v.Running })
+	running := slices.DeleteFunc(slices.Clone(ar.runs), func(v runView) bool {
+		idle := !v.Running
+		return idle
+	})
 	if len(running) > 0 || len(ar.runs) == 0 {
 		return running
 	}
@@ -1007,7 +1010,10 @@ func printAgents(st *state.State, name string, runs map[string]agentRun, inspect
 		line := fmt.Sprintf("retired %s/%s %s", t.Workspace, t.Agent, t.Retired.Local().Format(time.DateTime))
 		if t.Archive != "" {
 			line += ", archive " + t.Archive
-			if !slices.ContainsFunc(st.Archives, func(a state.ArchiveEntry) bool { return a.ID == t.Archive }) {
+			if !slices.ContainsFunc(st.Archives, func(a state.ArchiveEntry) bool {
+				matched := a.ID == t.Archive
+				return matched
+			}) {
 				line += " (deleted)"
 			}
 		}

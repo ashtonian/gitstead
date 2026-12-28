@@ -22,7 +22,8 @@ func (c *WSOpenCmd) Run(ctx *Context) error {
 	}
 	names := []string{c.Name}
 	if !c.NoEnsure && !c.Print && cfg.FindWorkspace(c.Name) != nil {
-		if err := ensureFleet(ctx, cfg, st, names); err != nil {
+		err = ensureFleet(ctx, cfg, st, names)
+		if err != nil {
 			return err
 		}
 	}
@@ -35,8 +36,10 @@ func (c *WSOpenCmd) Run(ctx *Context) error {
 		return err
 	}
 	if c.Print {
-		return printOpenings(ctx, []opening{{plan: plan, launcher: l}})
+		err = printOpenings(ctx, []opening{{plan: plan, launcher: l}})
+		return err
 	}
 	opened, err := openPlan(ctx, cfg, st, plan, l, c.launchFlags)
-	return ctx.finish(opened, err)
+	err = ctx.finish(opened, err)
+	return err
 }

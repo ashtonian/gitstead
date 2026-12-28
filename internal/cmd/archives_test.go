@@ -17,7 +17,8 @@ func TestCatalog_FindsArchivesNotOnRecord(t *testing.T) {
 	dir := t.TempDir()
 	write := func(name, body string) {
 		t.Helper()
-		if err := os.WriteFile(filepath.Join(dir, name), []byte(body), 0o600); err != nil {
+		err := os.WriteFile(filepath.Join(dir, name), []byte(body), 0o600)
+		if err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -32,10 +33,12 @@ func TestCatalog_FindsArchivesNotOnRecord(t *testing.T) {
 	if len(all) != 2 || all[1].ID != "app-1" || !all[1].Uncatalogued || all[1].Path != filepath.Join(dir, "app-1.bundle") || all[1].Source != "/src/app" {
 		t.Fatalf("catalog = %+v", all)
 	}
-	if n := uncatalogued(all); n != 1 {
+	n := uncatalogued(all)
+	if n != 1 {
 		t.Errorf("uncatalogued = %d", n)
 	}
-	if a, err := catalogEntry(cfg, st, "app-1"); err != nil || a.Work != "1 unpushed commit" {
+	a, err := catalogEntry(cfg, st, "app-1")
+	if err != nil || a.Work != "1 unpushed commit" {
 		t.Errorf("catalogEntry = %+v, %v", a, err)
 	}
 }
@@ -65,11 +68,13 @@ func TestLeansOn(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			dir := t.TempDir()
 			if tt.description != "" {
-				if err := os.WriteFile(filepath.Join(dir, "a-1.json"), []byte(tt.description), 0o600); err != nil {
+				err := os.WriteFile(filepath.Join(dir, "a-1.json"), []byte(tt.description), 0o600)
+				if err != nil {
 					t.Fatal(err)
 				}
 			}
-			if got := leansOn(&state.State{Archives: tt.recorded}, dir, key, path); got != tt.want {
+			got := leansOn(&state.State{Archives: tt.recorded}, dir, key, path)
+			if got != tt.want {
 				t.Errorf("leansOn = %v, want %v", got, tt.want)
 			}
 		})

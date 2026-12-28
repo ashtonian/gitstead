@@ -41,7 +41,8 @@ func (d archiveDir) add(id string, age time.Duration, meta gitops.ArchiveMeta) s
 	if err != nil {
 		d.t.Fatal(err)
 	}
-	if err := os.WriteFile(base+".json", desc, 0o600); err != nil {
+	err = os.WriteFile(base+".json", desc, 0o600)
+	if err != nil {
 		d.t.Fatal(err)
 	}
 	return path
@@ -49,17 +50,20 @@ func (d archiveDir) add(id string, age time.Duration, meta gitops.ArchiveMeta) s
 
 func (d archiveDir) write(path string, size int) {
 	d.t.Helper()
-	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+	err := os.MkdirAll(filepath.Dir(path), 0o700)
+	if err != nil {
 		d.t.Fatal(err)
 	}
-	if err := os.WriteFile(path, make([]byte, size), 0o600); err != nil {
+	err = os.WriteFile(path, make([]byte, size), 0o600)
+	if err != nil {
 		d.t.Fatal(err)
 	}
 }
 
 func (d archiveDir) exists(path string) bool {
 	_, err := os.Lstat(path)
-	return err == nil
+	found := err == nil
+	return found
 }
 
 func TestPruneArchives(t *testing.T) {
@@ -92,7 +96,8 @@ func TestPruneArchives(t *testing.T) {
 		}
 		// On record, its files deleted by hand.
 		st.Archives = append(st.Archives, state.ArchiveEntry{ID: "gone", Path: filepath.Join(d.dir, "gone.bundle"), Created: now.Add(-500 * day)})
-		if err := st.Save(); err != nil {
+		err = st.Save()
+		if err != nil {
 			t.Fatal(err)
 		}
 		cfg := &config.Config{Backup: config.BackupCfg{ArchiveDir: d.dir, ArchiveRetention: 180 * day}, LockTimeout: time.Second}
@@ -114,17 +119,20 @@ func TestPruneArchives(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if got := ids(res); !slices.Equal(got, wantGone) {
+		got := ids(res)
+		if !slices.Equal(got, wantGone) {
 			t.Errorf("deleted %v, want %v", got, wantGone)
 		}
 		if len(res.Kept) != 1 || res.Kept[0].ID != "app-whole" {
 			t.Errorf("kept %+v, want app-whole, which copy-young needs", res.Kept)
 		}
-		if want := int64(4 * 1024); res.Bytes < want {
+		want := int64(4 * 1024)
+		if res.Bytes < want {
 			t.Errorf("bytes = %d, want at least the four archives' %d", res.Bytes, want)
 		}
 		for _, id := range wantGone {
-			if p := paths[id]; p != "" && (d.exists(p) || d.exists(filepath.Join(d.dir, id+".json"))) {
+			p := paths[id]
+			if p != "" && (d.exists(p) || d.exists(filepath.Join(d.dir, id+".json"))) {
 				t.Errorf("%s is still on disk", id)
 			}
 		}
@@ -153,7 +161,8 @@ func TestPruneArchives(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if got := ids(res); !slices.Equal(got, wantGone) {
+		got := ids(res)
+		if !slices.Equal(got, wantGone) {
 			t.Errorf("would delete %v, want %v", got, wantGone)
 		}
 		for id, p := range paths {
@@ -161,7 +170,8 @@ func TestPruneArchives(t *testing.T) {
 				t.Errorf("a dry run deleted %s", id)
 			}
 		}
-		if fresh, _ := state.Load(ctx.StatePath()); len(fresh.Archives) != 6 {
+		fresh, _ := state.Load(ctx.StatePath())
+		if len(fresh.Archives) != 6 {
 			t.Errorf("a dry run changed the catalog: %d entries", len(fresh.Archives))
 		}
 	})
@@ -173,7 +183,8 @@ func TestPruneArchives(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if got, want := ids(res), []string{"copy-old", "gone"}; !slices.Equal(got, want) {
+		got, want := ids(res), []string{"copy-old", "gone"}
+		if !slices.Equal(got, want) {
 			t.Errorf("deleted %v, want only %v", got, want)
 		}
 	})

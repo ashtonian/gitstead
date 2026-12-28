@@ -27,16 +27,21 @@ func (c *CloneCmd) Run(ctx *Context) error {
 		c.Provider != "" || c.Save != "" || c.NoSave || c.DryRun
 	switch {
 	case c.URL != "" && (selecting || filtering):
-		return errors.New("give a repo URL or a selection (--org, --user, --group, --mine, --query), not both")
+		err := errors.New("give a repo URL or a selection (--org, --user, --group, --mine, --query), not both")
+		return err
 	case c.URL == "" && !selecting:
-		return errors.New("give a repo URL, or select repos with --org, --user, --group, --mine or --query")
+		err := errors.New("give a repo URL, or select repos with --org, --user, --group, --mine or --query")
+		return err
 	case selecting && c.Path != "":
-		return errors.New("--path places one repo; a selection's repos go where config puts each")
+		err := errors.New("--path places one repo; a selection's repos go where config puts each")
+		return err
 	case c.Save != "" && c.NoSave:
-		return errors.New("--save and --no-save contradict each other")
+		err := errors.New("--save and --no-save contradict each other")
+		return err
 	}
 	if selecting {
-		return c.cloneSelection(ctx)
+		err := c.cloneSelection(ctx)
+		return err
 	}
 
 	cfg, err := ctx.LoadConfig()
@@ -48,26 +53,32 @@ func (c *CloneCmd) Run(ctx *Context) error {
 		return err
 	}
 
-	if err := repourl.CheckNoCredentials(c.URL); err != nil {
+	err = repourl.CheckNoCredentials(c.URL)
+	if err != nil {
 		return err
 	}
 	id, err := repourl.Parse(c.URL)
 	if err != nil {
-		return fmt.Errorf("parsing URL: %w", err)
-	}
-	if _, exists := st.Repos[id.Key()]; exists {
-		return fmt.Errorf("repo %s is already tracked", id.Key())
-	}
-
-	dest := c.Path
-	if dest == "" {
-		if dest, err = reconcile.TemplatePath(cfg, id.Key(), id.Host, id.Owner, id.Name, id.FullName); err != nil {
-			return err
-		}
-	} else if dest, err = filepath.Abs(config.ExpandHome(dest)); err != nil {
+		err = fmt.Errorf("parsing URL: %w", err)
 		return err
 	}
-	return ctx.finishChanges(addByHand(ctx, cfg, st, reconcile.HandAdded(cfg, id, dest, splitTags(c.Tag)), false))
+	_, tracked := st.Repos[id.Key()]
+	if tracked {
+		err = fmt.Errorf("repo %s is already tracked", id.Key())
+		return err
+	}
+
+	var dest string
+	if c.Path == "" {
+		dest, err = reconcile.TemplatePath(cfg, id.Key(), id.Host, id.Owner, id.Name, id.FullName)
+	} else {
+		dest, err = filepath.Abs(config.ExpandHome(c.Path))
+	}
+	if err != nil {
+		return err
+	}
+	err = ctx.finishChanges(addByHand(ctx, cfg, st, reconcile.HandAdded(cfg, id, dest, splitTags(c.Tag)), false))
+	return err
 }
 
 // addByHand plans tracking one repo added by hand -- cloning it, or adopting
@@ -80,20 +91,23 @@ func addByHand(ctx *Context, cfg *config.Config, st *state.State, d reconcile.Re
 	plan := reconcile.PlanRepos(desired, st, seen, false)
 	if dryRun {
 		printPlan(plan, "all")
-		return blockedErr(plan)
+		err := blockedErr(plan)
+		return err
 	}
 	printDriftAndBlocked(plan)
 	results := plan.Apply(ctx.GoCtx(), reconcileEnv(cfg, st), reconcile.All)
 	ctx.noteChanges(plan, results)
 	printResults(results, resultsEach)
-	return errors.Join(changesOutcome(results, plan), recordInManifest(ctx.GoCtx(), cfg, st, d.Key))
+	err := errors.Join(changesOutcome(results, plan), recordInManifest(ctx.GoCtx(), cfg, st, d.Key))
+	return err
 }
 
 func splitTags(s string) []string {
 	if s == "" {
 		return nil
 	}
-	return strings.Split(s, ",")
+	tags := strings.Split(s, ",")
+	return tags
 }
 
 // cloneSelection clones every repo the selection finds that isn't tracked
@@ -116,8 +130,10 @@ func (c *CloneCmd) cloneSelection(ctx *Context) error {
 	}
 	rule := c.rule(cfg, provider)
 	trial := withRule(cfg, provider, inConfig, rule)
-	if err := config.Check(trial); err != nil {
-		return fmt.Errorf("the selection: %w", err)
+	err = config.Check(trial)
+	if err != nil {
+		err = fmt.Errorf("the selection: %w", err)
+		return err
 	}
 
 	if !ctx.Quiet {
@@ -155,7 +171,8 @@ func (c *CloneCmd) cloneSelection(ctx *Context) error {
 		fmt.Printf("  + %s\n", key)
 	}
 	if c.DryRun {
-		return ctx.finish(map[string]any{"rule": rule.Name, "provider": provider.Name, "new": nonNil(found), "tracked": nonNil(tracked)}, nil)
+		err = ctx.finish(map[string]any{"rule": rule.Name, "provider": provider.Name, "new": nonNil(found), "tracked": nonNil(tracked)}, nil)
+		return err
 	}
 
 	interactive := !ctx.JSON && term.IsTerminal(int(os.Stdin.Fd()))
@@ -194,18 +211,21 @@ func (c *CloneCmd) cloneSelection(ctx *Context) error {
 		}
 	}
 	if save {
-		if err := saveRule(ctx, provider, inConfig, rule); err != nil {
+		err = saveRule(ctx, provider, inConfig, rule)
+		if err != nil {
 			return err
 		}
 		fmt.Printf("Saved discovery rule %q in %s\n", rule.Name, tildify(ctx.ConfigPath()))
-		if cfg, err = ctx.ReloadConfig(); err != nil {
+		cfg, err = ctx.ReloadConfig()
+		if err != nil {
 			return err
 		}
 		trial = cfg
 	}
 	if len(found) == 0 {
 		fmt.Println("Nothing new to clone.")
-		return ctx.finishChanges(nil)
+		err = ctx.finishChanges(nil)
+		return err
 	}
 
 	desired, blocked := reconcile.Repos(trial, st, discovered, discovery.StaleScope{})
@@ -234,7 +254,8 @@ func (c *CloneCmd) cloneSelection(ctx *Context) error {
 			errs = append(errs, recordInManifest(ctx.GoCtx(), cfg, st, key))
 		}
 	}
-	return ctx.finishChanges(errors.Join(errs...))
+	err = ctx.finishChanges(errors.Join(errs...))
+	return err
 }
 
 // what names what the selection searches: acme's repos, your own, or a
@@ -242,35 +263,41 @@ func (c *CloneCmd) cloneSelection(ctx *Context) error {
 func (c *CloneCmd) what() string {
 	switch {
 	case c.Org != "":
-		return c.Org + "'s repos"
+		described := c.Org + "'s repos"
+		return described
 	case c.User != "":
-		return c.User + "'s repos"
+		described := c.User + "'s repos"
+		return described
 	case c.Group != "":
-		return c.Group + "'s projects"
+		described := c.Group + "'s projects"
+		return described
 	case c.Mine:
 		return "your own repos"
 	}
-	return fmt.Sprintf("for %q", c.Query)
+	described := fmt.Sprintf("for %q", c.Query)
+	return described
 }
 
 // chooseClones asks whether to clone all of keys, some of them, or none, and
 // returns the ones to clone.
 func chooseClones(keys []string) ([]string, error) {
 	choice := "all"
-	if err := huh.NewSelect[string]().
+	err := huh.NewSelect[string]().
 		Title(fmt.Sprintf("Clone %s?", plural(len(keys), "this repo", fmt.Sprintf("these %d repos", len(keys))))).
 		Options(
 			huh.NewOption("Yes, all of them", "all"),
 			huh.NewOption("Pick from the list", "pick"),
 			huh.NewOption("No", "none"),
-		).Value(&choice).Run(); err != nil {
+		).Value(&choice).Run()
+	if err != nil {
 		return nil, err
 	}
 	switch choice {
 	case "all":
 		return keys, nil
 	case "pick":
-		return pickRepos("Which to clone", keys)
+		picked, err := pickRepos("Which to clone", keys)
+		return picked, err
 	}
 	return nil, nil
 }
@@ -289,15 +316,18 @@ func (c *CloneCmd) provider(ctx *Context, cfg *config.Config) (p config.Provider
 	}
 	switch {
 	case c.Provider != "":
-		return p, false, fmt.Errorf("no provider %q in config (it has: %s)", c.Provider, orDefault(strings.Join(names, ", "), "none"))
+		err = fmt.Errorf("no provider %q in config (it has: %s)", c.Provider, orDefault(strings.Join(names, ", "), "none"))
+		return p, false, err
 	case len(cfg.Providers) == 1:
 		return cfg.Providers[0], true, nil
 	case len(cfg.Providers) > 1:
-		return p, false, fmt.Errorf("config has several providers (%s); pick one with --provider", strings.Join(names, ", "))
+		err = fmt.Errorf("config has several providers (%s); pick one with --provider", strings.Join(names, ", "))
+		return p, false, err
 	}
 	p = config.Provider{Name: "github.com", Type: "github"}
 	if os.Getenv("GITHUB_TOKEN") == "" {
-		if login, ok := detectGitHubCLI(ctx); ok {
+		login, ok := detectGitHubCLI(ctx)
+		if ok {
 			p.TokenCommand = "gh auth token --hostname github.com --user " + shellutil.Quote(login)
 		}
 	}
@@ -341,7 +371,11 @@ func ruleName(cfg *config.Config, r config.DiscoveryRule, mine bool) string {
 	parts = append(append(append(parts, r.Languages...), r.Topics...), r.Names...)
 	base := strings.Trim(nonSlug.ReplaceAllString(strings.ToLower(strings.Join(parts, "-")), "-"), "-")
 	taken := func(name string) bool {
-		return slices.ContainsFunc(cfg.Discovery, func(d config.DiscoveryRule) bool { return d.Name == name })
+		taken := slices.ContainsFunc(cfg.Discovery, func(d config.DiscoveryRule) bool {
+			same := d.Name == name
+			return same
+		})
+		return taken
 	}
 	name := base
 	for i := 2; taken(name); i++ {
@@ -359,7 +393,8 @@ func withRule(cfg *config.Config, provider config.Provider, inConfig bool, rule 
 		trial.Providers = append(slices.Clone(cfg.Providers), provider)
 	}
 	trial.Discovery = append(slices.Clone(cfg.Discovery), rule)
-	return &trial
+	updated := &trial
+	return updated
 }
 
 // saveRule writes rule, and its provider when config lacks it, into the
@@ -368,18 +403,23 @@ func withRule(cfg *config.Config, provider config.Provider, inConfig bool, rule 
 func saveRule(ctx *Context, provider config.Provider, inConfig bool, rule config.DiscoveryRule) error {
 	doc, err := config.OpenDocument(ctx.ConfigPath())
 	if err != nil {
-		return fmt.Errorf("saving discovery rule %q: %w", rule.Name, err)
+		err = fmt.Errorf("saving discovery rule %q: %w", rule.Name, err)
+		return err
 	}
 	if !inConfig {
-		if err := doc.Upsert("providers", config.Named(provider.Name), provider); err != nil {
+		err = doc.Upsert("providers", config.Named(provider.Name), provider)
+		if err != nil {
 			return err
 		}
 	}
-	if err := doc.Upsert("discovery", config.Named(rule.Name), rule); err != nil {
+	err = doc.Upsert("discovery", config.Named(rule.Name), rule)
+	if err != nil {
 		return err
 	}
-	if err := doc.Save(ctx.GoCtx()); err != nil {
-		return fmt.Errorf("saving discovery rule %q in %s (clone without saving with --no-save): %w", rule.Name, ctx.ConfigPath(), err)
+	err = doc.Save(ctx.GoCtx())
+	if err != nil {
+		err = fmt.Errorf("saving discovery rule %q in %s (clone without saving with --no-save): %w", rule.Name, ctx.ConfigPath(), err)
+		return err
 	}
 	return nil
 }

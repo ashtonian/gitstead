@@ -36,7 +36,8 @@ func (c *HooksPostCloneCmd) Run(ctx *Context) error {
 	}
 	sel := selection{repos: c.Pattern, tag: c.Tag, set: c.Set}
 	if sel.empty() {
-		return errors.New("specify a repo pattern, --tag, or --set")
+		err = errors.New("specify a repo pattern, --tag, or --set")
+		return err
 	}
 	keys, err := selectRepos(cfg, st, sel)
 	if err != nil {
@@ -67,7 +68,8 @@ func (c *HooksPostCloneCmd) Run(ctx *Context) error {
 	if ran == 0 {
 		fmt.Println("No post_clone hooks to run for these repos.")
 	}
-	return ctx.finish(doc, outcome(failed, ran, "post_clone hooks failed in %d of %d repos", failed, ran))
+	err = ctx.finish(doc, outcome(failed, ran, "post_clone hooks failed in %d of %d repos", failed, ran))
+	return err
 }
 
 // hookRunJSON is what running one checkout's hooks did.
@@ -107,7 +109,8 @@ func (c *HooksPostCreateCmd) Run(ctx *Context) error {
 	}
 	ws := st.Workspaces[c.Workspace]
 	if ws == nil {
-		return fmt.Errorf("no workspace %q; `gitstead ws ls` lists them", c.Workspace)
+		err = fmt.Errorf("no workspace %q; `gitstead ws ls` lists them", c.Workspace)
+		return err
 	}
 	spec := workspace.FromState(cfg, st, ws)
 	runner := hookRunner(cfg, st, os.Stdout)
@@ -140,10 +143,12 @@ func (c *HooksPostCreateCmd) Run(ctx *Context) error {
 	if ran == 0 {
 		fmt.Println("No post_create hooks to run in these copies.")
 	}
-	return ctx.finish(doc, outcome(failed, ran, "post_create hooks failed in %d of %d copies", failed, ran))
+	err = ctx.finish(doc, outcome(failed, ran, "post_create hooks failed in %d of %d copies", failed, ran))
+	return err
 }
 
 func onDisk(path string) bool {
 	_, err := os.Stat(path)
-	return path != "" && !errors.Is(err, fs.ErrNotExist)
+	present := path != "" && !errors.Is(err, fs.ErrNotExist)
+	return present
 }

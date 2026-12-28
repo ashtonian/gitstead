@@ -68,7 +68,8 @@ func (c *Context) finishChanges(err error) error {
 	if c.changes.Changes == nil {
 		c.changes.Changes = []changeJSON{}
 	}
-	return c.finish(c.changes, err)
+	err = c.finish(c.changes, err)
+	return err
 }
 
 // copyJSON is what a run did to one tracked repo or workspace copy: its
@@ -277,7 +278,8 @@ func (c *Context) finish(doc any, err error) error {
 // all.
 func (c *Context) captured(run func(*Context) error) (json.RawMessage, error) {
 	if !c.JSON {
-		return nil, run(c)
+		err := run(c)
+		return nil, err
 	}
 	var buf bytes.Buffer
 	step := *c
@@ -285,7 +287,8 @@ func (c *Context) captured(run func(*Context) error) (json.RawMessage, error) {
 	err := run(&step)
 	// A config or state loaded by the step is the outer command's too.
 	c.cfg, c.st = step.cfg, step.st
-	return json.RawMessage(bytes.TrimSpace(buf.Bytes())), err
+	document := json.RawMessage(bytes.TrimSpace(buf.Bytes()))
+	return document, err
 }
 
 // errNeedsYes is what a command that asks before it changes anything
@@ -306,7 +309,8 @@ func errString(err error) string {
 	if err == nil {
 		return ""
 	}
-	return err.Error()
+	message := err.Error()
+	return message
 }
 
 // errorJSON is the document --json prints for a command that failed before

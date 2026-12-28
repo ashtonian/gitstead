@@ -25,12 +25,14 @@ func TestRunMirror_FollowsARename(t *testing.T) {
 		{"-C", work, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "--allow-empty", "-m", "x"},
 		{"-C", work, "push", "-q", remote, "main"},
 	} {
-		if out, err := exec.Command("git", args...).CombinedOutput(); err != nil {
+		out, err := exec.Command("git", args...).CombinedOutput()
+		if err != nil {
 			t.Fatalf("git %v: %v\n%s", args, err, out)
 		}
 	}
 	old := filepath.Join(root, "mirrors", "github.com", "acme", "old.git")
-	if _, err := gitops.Mirror(ctx, remote, old, gitops.MirrorOptions{}); err != nil {
+	_, err := gitops.Mirror(ctx, remote, old, gitops.MirrorOptions{})
+	if err != nil {
 		t.Fatal(err)
 	}
 	renamed := filepath.Join(root, "mirrors", "github.com", "acme", "new.git")
@@ -38,10 +40,12 @@ func TestRunMirror_FollowsARename(t *testing.T) {
 	if o.err != nil || o.created {
 		t.Fatalf("runMirror = created %v, %v; want an update of the moved mirror", o.created, o.err)
 	}
-	if _, err := os.Stat(old); !os.IsNotExist(err) {
+	_, err = os.Stat(old)
+	if !os.IsNotExist(err) {
 		t.Errorf("the old mirror should have moved: %v", err)
 	}
-	if _, err := gitops.Git(ctx, renamed, "rev-parse", "--verify", "-q", "refs/heads/main"); err != nil {
+	_, err = gitops.Git(ctx, renamed, "rev-parse", "--verify", "-q", "refs/heads/main")
+	if err != nil {
 		t.Errorf("the moved mirror lacks main: %v", err)
 	}
 }

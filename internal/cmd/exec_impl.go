@@ -125,7 +125,8 @@ func exitStatus(err error) int {
 	case err == nil:
 		return 0
 	case errors.As(err, &exit):
-		return exit.ExitCode()
+		exitCode := exit.ExitCode()
+		return exitCode
 	default:
 		return -1
 	}

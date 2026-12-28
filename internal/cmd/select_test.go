@@ -52,7 +52,8 @@ func TestSelectRepos(t *testing.T) {
 		}
 	}
 
-	if _, err := selectRepos(cfg, st, selection{set: "nope"}); err == nil {
+	_, err := selectRepos(cfg, st, selection{set: "nope"})
+	if err == nil {
 		t.Error("expected error for unknown set")
 	}
 }

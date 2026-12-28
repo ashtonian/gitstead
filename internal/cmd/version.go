@@ -13,7 +13,8 @@ type VersionCmd struct {
 
 func (v *VersionCmd) Run(ctx *Context) error {
 	fmt.Println("gitstead " + ctx.VersionStr)
-	return ctx.finish(map[string]string{"version": ctx.VersionStr}, nil)
+	err := ctx.finish(map[string]string{"version": ctx.VersionStr}, nil)
+	return err
 }
 
 // Version is gitstead's version as `gitstead version` prints it. A release's
@@ -22,7 +23,8 @@ func (v *VersionCmd) Run(ctx *Context) error {
 // and a checkout's commit and its time.
 func Version(version, commit, date string, info *debug.BuildInfo) string {
 	if version == "dev" && info != nil {
-		if v := info.Main.Version; v != "" && v != "(devel)" {
+		v := info.Main.Version
+		if v != "" && v != "(devel)" {
 			version = strings.TrimPrefix(v, "v")
 		}
 		for _, s := range info.Settings {
@@ -37,5 +39,6 @@ func Version(version, commit, date string, info *debug.BuildInfo) string {
 	if commit == "none" && date == "unknown" {
 		return version
 	}
-	return fmt.Sprintf("%s (%s, built %s)", version, commit, date)
+	described := fmt.Sprintf("%s (%s, built %s)", version, commit, date)
+	return described
 }

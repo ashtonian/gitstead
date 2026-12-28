@@ -32,7 +32,8 @@ func (c *DiscoverCmd) Run(ctx *Context) error {
 
 	existing := 0
 	for key := range discovered {
-		if _, ok := st.Repos[key]; ok {
+		_, ok := st.Repos[key]
+		if ok {
 			existing++
 		}
 	}
@@ -78,8 +79,10 @@ func (c *DiscoverCmd) Run(ctx *Context) error {
 		var outcome discovery.CleanupResult
 		if c.Apply {
 			var cerr error
-			if outcome, cerr = cleanup.Run(ctx.GoCtx(), st, discoveredKeys(discovered), scope); cerr != nil {
-				return fmt.Errorf("recording stale repos: %w", cerr)
+			outcome, cerr = cleanup.Run(ctx.GoCtx(), st, discoveredKeys(discovered), scope)
+			if cerr != nil {
+				err = fmt.Errorf("recording stale repos: %w", cerr)
+				return err
 			}
 		} else {
 			outcome = cleanup.Preview(st, discoveredKeys(discovered), scope)
@@ -110,10 +113,12 @@ func (c *DiscoverCmd) Run(ctx *Context) error {
 		if err != nil {
 			fmt.Printf("(Looking for a background sync another tool installed: %v)\n", err)
 		}
-		return ctx.finish(doc, nil)
+		err = ctx.finish(doc, nil)
+		return err
 	}
 	fmt.Printf("State updated: %d repos tracked.\n", len(st.Repos))
-	return ctx.finish(doc, applyErr)
+	err = ctx.finish(doc, applyErr)
+	return err
 }
 
 // printPreviewNext says that a preview changed nothing, what would make its

@@ -48,7 +48,8 @@ func (c *MaintainCmd) Run(ctx *Context) error {
 		if !ownsObjects(ws) {
 			return nil
 		}
-		return &copyJob{label: workspace.LabelOf(ws, agent, cs.Path), workspace: ws.Name, agent: agent, path: cs.Path}
+		job := &copyJob{label: workspace.LabelOf(ws, agent, cs.Path), workspace: ws.Name, agent: agent, path: cs.Path}
+		return job
 	})
 
 	outcomes := make([]copyOutcome, len(jobs))
@@ -102,5 +103,6 @@ func (c *MaintainCmd) Run(ctx *Context) error {
 				len(jobs), gitops.FormatBytes(bytes), maintained, skipped, failed)
 		}
 	}
-	return ctx.finish(copiesJSON(outcomes), outcome(failed, len(jobs), "copies failed upkeep"))
+	err = ctx.finish(copiesJSON(outcomes), outcome(failed, len(jobs), "copies failed upkeep"))
+	return err
 }

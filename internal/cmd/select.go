@@ -18,7 +18,10 @@ type selection struct {
 }
 
 // empty reports whether no selection filter is set (i.e. "all repos").
-func (s selection) empty() bool { return s.repos == "" && s.tag == "" && s.set == "" }
+func (s selection) empty() bool {
+	unset := s.repos == "" && s.tag == "" && s.set == ""
+	return unset
+}
 
 // predicate compiles sel into a per-repo membership test. A named set's Repos
 // globs and Tags are unioned; the set and the inline glob/tag filters then all
@@ -29,11 +32,12 @@ func (sel selection) predicate(cfg *config.Config) (func(key string, repo *state
 	if sel.set != "" {
 		s, ok := cfg.FindSet(sel.set)
 		if !ok {
-			return nil, fmt.Errorf("unknown set %q (define it under `sets:` in config)", sel.set)
+			err := fmt.Errorf("unknown set %q (define it under `sets:` in config)", sel.set)
+			return nil, err
 		}
 		set = s
 	}
-	return func(key string, repo *state.RepoState) bool {
+	matches := func(key string, repo *state.RepoState) bool {
 		if set != nil && !set.Matches(cfg.MemberOf(key, repo.DiscoveredBy, repo.HasTag, repo.IsArchived)) {
 			return false
 		}
@@ -46,7 +50,8 @@ func (sel selection) predicate(cfg *config.Config) (func(key string, repo *state
 			return false
 		}
 		return true
-	}, nil
+	}
+	return matches, nil
 }
 
 // selectRepos returns the sorted keys of tracked repos matching sel.

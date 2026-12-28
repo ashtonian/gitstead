@@ -38,10 +38,11 @@ type accountJSON struct {
 }
 
 func describeAccount(cfg *config.Config, a *config.Account) accountJSON {
-	return accountJSON{
+	described := accountJSON{
 		Name: a.Name, Hosts: a.Hosts, Owners: a.Owners, SSHKey: a.SSHKey, Email: a.Git.Email,
 		Signing: dashIfEmpty(a.Signing.Mode), Folders: reconcile.AccountFolders(cfg, a), Config: reconcile.AccountGitConfig(a),
 	}
+	return described
 }
 
 // AccountsListCmd lists accounts.
@@ -57,7 +58,8 @@ func (c *AccountsListCmd) Run(ctx *Context) error {
 		accounts = append(accounts, describeAccount(cfg, &cfg.Accounts[i]))
 	}
 	if ctx.JSON {
-		return ctx.Emit(accounts)
+		err = ctx.Emit(accounts)
+		return err
 	}
 	if len(accounts) == 0 {
 		fmt.Println("No accounts configured; `gitstead setup` adds them.")
@@ -76,7 +78,8 @@ func (c *AccountsListCmd) Run(ctx *Context) error {
 		}
 		fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\t%s\n", a.Name, covers, dashIfEmpty(a.Email), dashIfEmpty(tildify(a.SSHKey)), a.Signing, dashIfEmpty(strings.Join(folders, ", ")))
 	}
-	return tw.Flush()
+	err = tw.Flush()
+	return err
 }
 
 // AccountsGitconfigCmd generates includeIf config for accounts.
@@ -125,7 +128,8 @@ func (c *AccountsGitconfigCmd) Run(ctx *Context) error {
 		}
 		doc.Accounts = append(doc.Accounts, a)
 	}
-	if err := checkDistinctFiles(doc.Accounts); err != nil {
+	err = checkDistinctFiles(doc.Accounts)
+	if err != nil {
 		return err
 	}
 	type include struct{ folder, file string }
@@ -138,15 +142,18 @@ func (c *AccountsGitconfigCmd) Run(ctx *Context) error {
 		}
 	}
 	slices.SortStableFunc(includes, func(x, y include) int {
-		return strings.Count(x.folder, string(filepath.Separator)) - strings.Count(y.folder, string(filepath.Separator))
+		depth := strings.Count(x.folder, string(filepath.Separator)) - strings.Count(y.folder, string(filepath.Separator))
+		return depth
 	})
 	entries := make([]gitConfigEntry, len(includes))
 	for i, inc := range includes {
 		entries[i] = gitConfigEntry{"includeIf.gitdir:" + gitdirPattern(inc.folder) + ".path", inc.file}
 	}
 	const header = "# Written by gitstead accounts gitconfig: each account's git config for repos\n# under its folders. Change accounts in gitstead's config and run it again.\n"
-	if doc.Text, err = gitConfigText(ctx, header, entries); err != nil {
-		return fmt.Errorf("making %s: %w", doc.File, err)
+	doc.Text, err = gitConfigText(ctx, header, entries)
+	if err != nil {
+		err = fmt.Errorf("making %s: %w", doc.File, err)
+		return err
 	}
 	for _, f := range slices.Sorted(maps.Keys(claims)) {
 		if len(claims[f]) > 1 {
@@ -156,7 +163,8 @@ func (c *AccountsGitconfigCmd) Run(ctx *Context) error {
 
 	if !c.Write && !c.Install {
 		if ctx.JSON {
-			return ctx.Emit(doc)
+			err = ctx.Emit(doc)
+			return err
 		}
 		fmt.Printf("# %s\n%s", doc.File, doc.Text)
 		for _, a := range doc.Accounts {
@@ -173,7 +181,8 @@ func (c *AccountsGitconfigCmd) Run(ctx *Context) error {
 		return nil
 	}
 
-	if err := os.MkdirAll(dir, 0o700); err != nil {
+	err = os.MkdirAll(dir, 0o700)
+	if err != nil {
 		return err
 	}
 	for _, a := range doc.Accounts {
@@ -189,10 +198,12 @@ func (c *AccountsGitconfigCmd) Run(ctx *Context) error {
 			err = pathutil.WriteFileAtomic(a.File, []byte(text), 0o600)
 		}
 		if err != nil {
-			return fmt.Errorf("account %s: %w", a.Name, err)
+			err = fmt.Errorf("account %s: %w", a.Name, err)
+			return err
 		}
 	}
-	if err := pathutil.WriteFileAtomic(doc.File, []byte(doc.Text), 0o600); err != nil {
+	err = pathutil.WriteFileAtomic(doc.File, []byte(doc.Text), 0o600)
+	if err != nil {
 		return err
 	}
 	doc.Written = true
@@ -204,8 +215,10 @@ func (c *AccountsGitconfigCmd) Run(ctx *Context) error {
 		}
 		have, _ := gitops.Git(ctx.GoCtx(), home, "config", "--global", "--get-all", "include.path")
 		if !slices.Contains(strings.Split(have, "\n"), doc.File) {
-			if _, err := gitops.Git(ctx.GoCtx(), home, "config", "--global", "--add", "include.path", doc.File); err != nil {
-				return ctx.finish(doc, fmt.Errorf("including %s from your global git config: %w", doc.File, err))
+			_, err = gitops.Git(ctx.GoCtx(), home, "config", "--global", "--add", "include.path", doc.File)
+			if err != nil {
+				err = ctx.finish(doc, fmt.Errorf("including %s from your global git config: %w", doc.File, err))
+				return err
 			}
 			fmt.Printf("Included it from your global git config (include.path).\n")
 		}
@@ -213,19 +226,24 @@ func (c *AccountsGitconfigCmd) Run(ctx *Context) error {
 	} else {
 		fmt.Printf("Include it from your global git config to use it:\n  git config --global --add include.path %s\n", doc.File)
 	}
-	return ctx.finish(doc, nil)
+	err = ctx.finish(doc, nil)
+	return err
 }
 
 // accountsIncludeFile is the file of includeIf sections accounts gitconfig
 // writes, which your global git config includes.
-func accountsIncludeFile() string { return filepath.Join(config.ConfigDir(), "accounts.gitconfig") }
+func accountsIncludeFile() string {
+	path := filepath.Join(config.ConfigDir(), "accounts.gitconfig")
+	return path
+}
 
 // accountFileName is the name of account name's git config file: the name
 // made a file name, which can make two names one, so with a digest of the
 // name itself, which keeps them apart -- also where case doesn't.
 func accountFileName(name string) string {
 	sum := sha256.Sum256([]byte(name))
-	return pathutil.FileName(name) + "-" + hex.EncodeToString(sum[:4]) + ".gitconfig"
+	fileName := pathutil.FileName(name) + "-" + hex.EncodeToString(sum[:4]) + ".gitconfig"
+	return fileName
 }
 
 // checkDistinctFiles refuses accounts that would share a git config file,
@@ -237,8 +255,10 @@ func checkDistinctFiles(accounts []accountJSON) error {
 			continue
 		}
 		key := strings.ToLower(a.File)
-		if other, ok := owners[key]; ok {
-			return fmt.Errorf("accounts %q and %q would share the git config file %s; rename one", other, a.Name, a.File)
+		other, ok := owners[key]
+		if ok {
+			err := fmt.Errorf("accounts %q and %q would share the git config file %s; rename one", other, a.Name, a.File)
+			return err
 		}
 		owners[key] = a.Name
 	}
@@ -257,7 +277,8 @@ func gitdirPattern(folder string) string {
 		b.WriteRune(r)
 	}
 	b.WriteByte('/')
-	return b.String()
+	pattern := b.String()
+	return pattern
 }
 
 // gitConfigEntry is one setting in a git config file.
@@ -273,7 +294,8 @@ func gitConfigText(ctx *Context, header string, entries []gitConfigEntry) (strin
 	}
 	defer os.Remove(tmp.Name())
 	_, err = tmp.WriteString(header)
-	if cerr := tmp.Close(); err == nil {
+	cerr := tmp.Close()
+	if err == nil {
 		err = cerr
 	}
 	if err != nil {
@@ -281,8 +303,10 @@ func gitConfigText(ctx *Context, header string, entries []gitConfigEntry) (strin
 	}
 	dir := filepath.Dir(tmp.Name())
 	for _, e := range entries {
-		if _, err := gitops.Git(ctx.GoCtx(), dir, "config", "--file", tmp.Name(), e.key, e.value); err != nil {
-			return "", fmt.Errorf("setting %s: %w", e.key, err)
+		_, err = gitops.Git(ctx.GoCtx(), dir, "config", "--file", tmp.Name(), e.key, e.value)
+		if err != nil {
+			err = fmt.Errorf("setting %s: %w", e.key, err)
+			return "", err
 		}
 	}
 	listed, err := gitops.GitOutput(ctx.GoCtx(), dir, "config", "--file", tmp.Name(), "--list", "-z")
@@ -291,7 +315,8 @@ func gitConfigText(ctx *Context, header string, entries []gitConfigEntry) (strin
 	}
 	var got []gitConfigEntry
 	for _, item := range strings.Split(strings.TrimSuffix(string(listed), "\x00"), "\x00") {
-		if key, value, ok := strings.Cut(item, "\n"); ok {
+		key, value, ok := strings.Cut(item, "\n")
+		if ok {
 			got = append(got, gitConfigEntry{key, value})
 		}
 	}
@@ -300,10 +325,12 @@ func gitConfigText(ctx *Context, header string, entries []gitConfigEntry) (strin
 		want[i] = gitConfigEntry{canonicalGitConfigKey(e.key), e.value}
 	}
 	if !slices.Equal(got, want) {
-		return "", fmt.Errorf("git reads back %q, not %q", got, want)
+		err = fmt.Errorf("git reads back %q, not %q", got, want)
+		return "", err
 	}
 	data, err := os.ReadFile(tmp.Name())
-	return string(data), err
+	written := string(data)
+	return written, err
 }
 
 // canonicalGitConfigKey is key as git lists it: section and variable names
@@ -311,7 +338,9 @@ func gitConfigText(ctx *Context, header string, entries []gitConfigEntry) (strin
 func canonicalGitConfigKey(key string) string {
 	first, last := strings.Index(key, "."), strings.LastIndex(key, ".")
 	if first < 0 {
-		return strings.ToLower(key)
+		lowered := strings.ToLower(key)
+		return lowered
 	}
-	return strings.ToLower(key[:first]) + key[first:last] + strings.ToLower(key[last:])
+	canonical := strings.ToLower(key[:first]) + key[first:last] + strings.ToLower(key[last:])
+	return canonical
 }

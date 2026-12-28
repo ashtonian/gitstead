@@ -18,7 +18,8 @@ func TestLogger_FollowsLogSettings(t *testing.T) {
 	dir := t.TempDir()
 	logFile := filepath.Join(dir, "logs", "gitstead.log")
 	cfg := filepath.Join(dir, "config.yaml")
-	if err := os.WriteFile(cfg, []byte("log:\n  level: warn\n  format: text\n  file: "+logFile+"\n"), 0o600); err != nil {
+	err := os.WriteFile(cfg, []byte("log:\n  level: warn\n  format: text\n  file: "+logFile+"\n"), 0o600)
+	if err != nil {
 		t.Fatal(err)
 	}
 	ctx := &Context{Config: cfg, Quiet: true}
@@ -47,12 +48,14 @@ func TestLogger_RotatesLogFile(t *testing.T) {
 	logFile := filepath.Join(dir, "gitstead.log")
 	sized(t, logFile, logfile.MaxBytes+1)
 	cfg := filepath.Join(dir, "config.yaml")
-	if err := os.WriteFile(cfg, []byte("log:\n  level: warn\n  file: "+logFile+"\n"), 0o600); err != nil {
+	err := os.WriteFile(cfg, []byte("log:\n  level: warn\n  file: "+logFile+"\n"), 0o600)
+	if err != nil {
 		t.Fatal(err)
 	}
 	(&Context{Config: cfg, Quiet: true}).Logger().Warn("after the rotation")
 
-	if info, err := os.Stat(logfile.Rotated(logFile)); err != nil || info.Size() != logfile.MaxBytes+1 {
+	info, err := os.Stat(logfile.Rotated(logFile))
+	if err != nil || info.Size() != logfile.MaxBytes+1 {
 		t.Errorf("older generation: %v, %v; want the whole old log", info, err)
 	}
 	data, err := os.ReadFile(logFile)

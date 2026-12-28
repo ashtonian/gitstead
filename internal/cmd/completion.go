@@ -17,15 +17,37 @@ import (
 // with the matching `predictor:"..."`. They run at completion time, resolving the
 // state/config path from the env or default, best-effort (no candidates on error).
 func CompletionPredictors() []kongplete.Option {
-	return []kongplete.Option{
-		kongplete.WithPredictor("repo", complete.PredictFunc(func(complete.Args) []string { return completionRepoKeys() })),
-		kongplete.WithPredictor("tag", complete.PredictFunc(func(complete.Args) []string { return completionTags() })),
-		kongplete.WithPredictor("set", complete.PredictFunc(func(complete.Args) []string { return completionSetNames() })),
-		kongplete.WithPredictor("workspace", complete.PredictFunc(func(complete.Args) []string { return completionWorkspaces() })),
-		kongplete.WithPredictor("fleet", complete.PredictFunc(func(complete.Args) []string { return completionFleets() })),
-		kongplete.WithPredictor("target", complete.PredictFunc(func(complete.Args) []string { return completionTargets() })),
-		kongplete.WithPredictor("archive", complete.PredictFunc(func(complete.Args) []string { return completionArchives() })),
+	options := []kongplete.Option{
+		kongplete.WithPredictor("repo", complete.PredictFunc(func(complete.Args) []string {
+			keys := completionRepoKeys()
+			return keys
+		})),
+		kongplete.WithPredictor("tag", complete.PredictFunc(func(complete.Args) []string {
+			tags := completionTags()
+			return tags
+		})),
+		kongplete.WithPredictor("set", complete.PredictFunc(func(complete.Args) []string {
+			names := completionSetNames()
+			return names
+		})),
+		kongplete.WithPredictor("workspace", complete.PredictFunc(func(complete.Args) []string {
+			names := completionWorkspaces()
+			return names
+		})),
+		kongplete.WithPredictor("fleet", complete.PredictFunc(func(complete.Args) []string {
+			names := completionFleets()
+			return names
+		})),
+		kongplete.WithPredictor("target", complete.PredictFunc(func(complete.Args) []string {
+			labels := completionTargets()
+			return labels
+		})),
+		kongplete.WithPredictor("archive", complete.PredictFunc(func(complete.Args) []string {
+			ids := completionArchives()
+			return ids
+		})),
 	}
+	return options
 }
 
 func completionState() *state.State {
@@ -105,12 +127,14 @@ func completionWorkspaces() []string {
 			out = append(out, n)
 		}
 	}
-	if st := completionState(); st != nil {
+	st := completionState()
+	if st != nil {
 		for n := range st.Workspaces {
 			add(n)
 		}
 	}
-	if cfg := completionConfig(); cfg != nil {
+	cfg := completionConfig()
+	if cfg != nil {
 		for _, w := range cfg.Workspaces {
 			add(w.Name)
 		}

@@ -43,7 +43,7 @@ func (c *ReportCmd) Run(ctx *Context) error {
 	}
 
 	if ctx.JSON {
-		return ctx.Emit(struct {
+		err = ctx.Emit(struct {
 			Since   string         `json:"since"`
 			Events  int            `json:"events"`
 			Actions map[string]int `json:"actions"`
@@ -52,6 +52,7 @@ func (c *ReportCmd) Run(ctx *Context) error {
 			Backups int            `json:"backed_up"`
 			Failed  int            `json:"failed"`
 		}{c.Since.String(), len(evs), counts, syncRuns, fetched, backedUp, failed})
+		return err
 	}
 	if len(evs) == 0 {
 		return nil
@@ -79,7 +80,8 @@ func (c *LogCmd) Run(ctx *Context) error {
 		if evs == nil {
 			evs = []oplog.Event{}
 		}
-		return ctx.Emit(evs)
+		err = ctx.Emit(evs)
+		return err
 	}
 	for _, e := range evs {
 		fmt.Printf("%s  %-9s  %s  %s\n", e.Time.Format("2006-01-02 15:04:05"), e.Action, e.Repo, e.Detail)
