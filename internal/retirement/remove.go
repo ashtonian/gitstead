@@ -39,6 +39,9 @@ func (s *Service) Forget(ctx context.Context, name string) error {
 // offsite first, and a copy whose work can't be is kept. While a copy is
 // kept, so are the workspace and its cache.
 func (s *Service) Remove(ctx context.Context, spec *workspace.Spec, offsite bool, opts Options, report RemoveReporter) (Result, error) {
+	// Choosing the machine's name writes the state, and with it reads what
+	// others have changed: this is the workspace as it was asked about.
+	ws := s.st.Workspaces[spec.Name]
 	machine := ""
 	if offsite {
 		name, err := s.copies.Machine(ctx)
@@ -47,7 +50,6 @@ func (s *Service) Remove(ctx context.Context, spec *workspace.Spec, offsite bool
 		}
 		machine = name
 	}
-	ws := s.st.Workspaces[spec.Name]
 	retireOpts := s.options(opts)
 	var result Result
 	retired := map[string]workspace.Retired{}

@@ -416,6 +416,30 @@ func TestRemove_Offsite(t *testing.T) {
 	}
 }
 
+// Another command can forget the workspace while its copies are taken
+// offsite: they are still removed, each with its work archived.
+func TestRemove_ForgottenMeanwhile(t *testing.T) {
+	m := newMachine(t, "agent-1")
+	spec := m.spec()
+	other, err := state.Load(filepath.Join(m.root, "state", "state.yaml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	err = other.Update(t.Context(), time.Minute, func(st *state.State) error {
+		delete(st.Workspaces, "app")
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	result, err := m.Remove(t.Context(), spec, true, Options{}, &heard{})
+
+	if err != nil || result.Removed() != 1 || exists(m.copyOf("agent-1")) {
+		t.Errorf("Remove = %+v, %v; copy there %v", result, err, exists(m.copyOf("agent-1")))
+	}
+}
+
 // A claim that holds the replica's lease retires it under that lease; anyone
 // else is refused while it is held.
 func TestRetireReplica(t *testing.T) {
