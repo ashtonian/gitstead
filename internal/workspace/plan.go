@@ -119,7 +119,8 @@ func trackReferenced(ctx context.Context, cfg *config.Config, st *state.State, d
 	paths := map[string]string{} // untracked path -> the workspace naming it
 	for _, d := range decls {
 		for _, entry := range d.Repos {
-			switch ref := ParseRef(entry); ref.Kind {
+			ref := ParseRef(entry)
+			switch ref.Kind {
 			case RefPath:
 				if trackedAt(st, ref.Path) == "" {
 					paths[ref.Path] = d.Name
@@ -128,7 +129,8 @@ func trackReferenced(ctx context.Context, cfg *config.Config, st *state.State, d
 				if st.Repos[ref.Key] != nil {
 					continue
 				}
-				if _, ok := desired[ref.Key]; ok {
+				_, ok := desired[ref.Key]
+				if ok {
 					continue
 				}
 				path, err := reconcile.TemplatePath(cfg, ref.Key, ref.ID.Host, ref.ID.Owner, ref.ID.Name, ref.ID.FullName)
@@ -153,11 +155,13 @@ func trackReferenced(ctx context.Context, cfg *config.Config, st *state.State, d
 			continue
 		}
 		key := id.Key()
-		if r := st.Repos[key]; r != nil {
+		r := st.Repos[key]
+		if r != nil {
 			blocked = append(blocked, reconcile.Blocked{Target: paths[path], Reason: fmt.Sprintf("%s is a clone of %s, which gitstead tracks at %s", path, key, r.LocalPath)})
 			continue
 		}
-		if d, ok := desired[key]; ok && d.Path != path {
+		d, ok := desired[key]
+		if ok && d.Path != path {
 			blocked = append(blocked, reconcile.Blocked{Target: paths[path], Reason: fmt.Sprintf("%s is a clone of %s, which belongs at %s", path, key, d.Path)})
 			continue
 		}
@@ -185,7 +189,8 @@ func Desired(cfg *config.Config, st *state.State, decls []declaration, covers fu
 		out[d.Name] = spec
 	}
 	for name, ws := range st.Workspaces {
-		if _, ok := out[name]; ok || ws.Declared || !covers(name) {
+		_, ok := out[name]
+		if ok || ws.Declared || !covers(name) {
 			continue
 		}
 		out[name] = FromState(cfg, st, ws)
@@ -280,7 +285,8 @@ func (pl *planner) workspace(spec *Spec, ws *state.WorkspaceState) {
 		pl.block(spec.Name, fmt.Sprintf("isolation changed from %s to %s; remove it (gitstead ws rm %s --delete) to make it again", ws.Isolation, spec.Isolation, spec.Name))
 		return
 	}
-	if changed := settingsChanged(ws, spec); len(changed) > 0 {
+	changed := settingsChanged(ws, spec)
+	if len(changed) > 0 {
 		a := reconcile.Action{Kind: KindWorkspace, Target: spec.Name, Note: strings.Join(changed, ", "), Run: updateWorkspace(spec)}
 		if ws.Dir != spec.Dir {
 			a.From, a.To = ws.Dir, spec.Dir
@@ -310,8 +316,10 @@ func (pl *planner) workspace(spec *Spec, ws *state.WorkspaceState) {
 		for _, c := range r.Copies {
 			var rec *state.CopyState
 			if rr != nil {
-				if rec = rr.CopyOf(c.Repo); rec == nil {
-					if at := rr.CopyAt(c.Path); at != nil && at.Repo == "" {
+				rec = rr.CopyOf(c.Repo)
+				if rec == nil {
+					at := rr.CopyAt(c.Path)
+					if at != nil && at.Repo == "" {
 						rec = at
 					}
 				}
@@ -401,7 +409,8 @@ func (pl *planner) existing(spec *Spec, r Replica, c Copy, rec *state.CopyState,
 		return
 	}
 	pl.copyURL(spec.Name, r.Agent, target, rec, c, here)
-	if src := here.Config["remote."+gitops.SourceRemote+".url"]; c.Source != "" && src != "" && src != c.Source {
+	src := here.Config["remote."+gitops.SourceRemote+".url"]
+	if c.Source != "" && src != "" && src != c.Source {
 		pl.add(reconcile.Action{Kind: KindCopySource, Target: target, From: src, To: c.Source, Run: repointCopy(c.Path, src, c.Source)})
 	}
 	name, agent, path := spec.Name, r.Agent, c.Path
@@ -509,7 +518,8 @@ func sameReplicas(ws *state.WorkspaceState, spec *Spec) bool {
 func copyTarget(workspace, agent, replicaPath, copyPath string) string {
 	target := workspace + "/" + agent
 	if copyPath != replicaPath {
-		if rel, err := filepath.Rel(replicaPath, copyPath); err == nil && !strings.HasPrefix(rel, "..") {
+		rel, err := filepath.Rel(replicaPath, copyPath)
+		if err == nil && !strings.HasPrefix(rel, "..") {
 			return target + "/" + filepath.ToSlash(rel)
 		}
 	}

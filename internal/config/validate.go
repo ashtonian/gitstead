@@ -22,10 +22,12 @@ import (
 var tagValidator = sync.OnceValue(func() *validator.Validate {
 	v := validator.New()
 	v.RegisterTagNameFunc(pkgconfig.FieldName)
-	if err := v.RegisterValidation("valid_regex", func(fl validator.FieldLevel) bool {
+	validRegex := func(fl validator.FieldLevel) bool {
 		_, err := regexp.Compile(fl.Field().String())
 		return err == nil
-	}); err != nil {
+	}
+	err := v.RegisterValidation("valid_regex", validRegex)
+	if err != nil {
 		panic(err)
 	}
 	return v
@@ -34,39 +36,47 @@ var tagValidator = sync.OnceValue(func() *validator.Validate {
 // Check validates a config built in memory as Load validates one it reads:
 // the struct tags, then Validate.
 func Check(cfg *Config) error {
-	if err := tagValidator().Struct(cfg); err != nil {
+	err := tagValidator().Struct(cfg)
+	if err != nil {
 		var fields validator.ValidationErrors
 		if errors.As(err, &fields) {
 			return describeFields(fields)
 		}
 		return err
 	}
-	return cfg.validate()
+	err = cfg.validate()
+	return err
 }
 
 // Validate checks the rules no struct tag states: names that must be
 // unique, references that must resolve, settings that exclude each other.
 // Load runs it after the tags pass (pkgconfig.Validatable).
 func (c *Config) Validate() error {
-	if err := c.validate(); err != nil {
+	err := c.validate()
+	if err != nil {
 		return &invalidError{err}
 	}
 	return nil
 }
 
 func (c *Config) validate() error {
-	if err := validatePatterns(c); err != nil {
+	err := validatePatterns(c)
+	if err != nil {
 		return err
 	}
-	if _, err := template.New("path_template").Parse(c.PathTemplate); err != nil {
-		return fmt.Errorf("invalid path_template %q: %w", c.PathTemplate, err)
+	_, err = template.New("path_template").Parse(c.PathTemplate)
+	if err != nil {
+		err = fmt.Errorf("invalid path_template %q: %w", c.PathTemplate, err)
+		return err
 	}
 
 	// Check duplicate provider names, capturing each provider's type.
 	provType := make(map[string]string)
 	for _, p := range c.Providers {
-		if _, ok := provType[p.Name]; ok {
-			return fmt.Errorf("duplicate provider name: %q", p.Name)
+		_, ok := provType[p.Name]
+		if ok {
+			err = fmt.Errorf("duplicate provider name: %q", p.Name)
+			return err
 		}
 		sources := 0
 		for _, s := range []string{p.Token, p.TokenEnv, p.TokenCommand} {
@@ -75,7 +85,8 @@ func (c *Config) validate() error {
 			}
 		}
 		if sources > 1 {
-			return fmt.Errorf("provider %q: set one of token, token_env and token_command, not %d", p.Name, sources)
+			err = fmt.Errorf("provider %q: set one of token, token_env and token_command, not %d", p.Name, sources)
+			return err
 		}
 		provType[p.Name] = NormalizeProviderType(p.Type)
 	}
@@ -85,35 +96,44 @@ func (c *Config) validate() error {
 	for _, r := range c.Discovery {
 		typ, ok := provType[r.Provider]
 		if !ok {
-			return fmt.Errorf("discovery rule %q references unknown provider %q (available: %v)",
+			err = fmt.Errorf("discovery rule %q references unknown provider %q (available: %v)",
 				r.Name, r.Provider, providerNames(c.Providers))
+			return err
 		}
-		if err := validateSelector(r, typ); err != nil {
+		err = validateSelector(r, typ)
+		if err != nil {
 			return err
 		}
 	}
 
-	if err := validateAccounts(c); err != nil {
+	err = validateAccounts(c)
+	if err != nil {
 		return err
 	}
-	if err := validateRemoteSync(c); err != nil {
+	err = validateRemoteSync(c)
+	if err != nil {
 		return err
 	}
 	for i, mr := range c.Repos {
-		if err := checkManualRepo(i+1, mr); err != nil {
+		err = checkManualRepo(i+1, mr)
+		if err != nil {
 			return err
 		}
 	}
-	if err := validateWorkspaces(c); err != nil {
+	err = validateWorkspaces(c)
+	if err != nil {
 		return err
 	}
-	if err := validateClone(c); err != nil {
+	err = validateClone(c)
+	if err != nil {
 		return err
 	}
-	if err := validateHooks(c); err != nil {
+	err = validateHooks(c)
+	if err != nil {
 		return err
 	}
-	return validateFleets(c)
+	err = validateFleets(c)
+	return err
 }
 
 // filterRE matches the partial clone filters gitstead accepts.
@@ -124,30 +144,36 @@ var filterRE = regexp.MustCompile(`^(blob:none|blob:limit=[0-9]+[kmg]?|tree:[0-9
 func validateClone(cfg *Config) error {
 	check := func(where string, filter *string, sparse *[]string) error {
 		if filter != nil && *filter != "" && !filterRE.MatchString(*filter) {
-			return fmt.Errorf("%s: clone.filter %q: use blob:none, blob:limit=<size> or tree:<depth>", where, *filter)
+			err := fmt.Errorf("%s: clone.filter %q: use blob:none, blob:limit=<size> or tree:<depth>", where, *filter)
+			return err
 		}
 		if sparse != nil {
 			for _, dir := range *sparse {
-				if err := checkSparseDir(dir); err != nil {
-					return fmt.Errorf("%s: clone.sparse: %w", where, err)
+				err := checkSparseDir(dir)
+				if err != nil {
+					err = fmt.Errorf("%s: clone.sparse: %w", where, err)
+					return err
 				}
 			}
 		}
 		return nil
 	}
-	if err := check("config", &cfg.Clone.Filter, &cfg.Clone.Sparse); err != nil {
+	err := check("config", &cfg.Clone.Filter, &cfg.Clone.Sparse)
+	if err != nil {
 		return err
 	}
 	for _, a := range cfg.Accounts {
 		if a.Clone != nil {
-			if err := check(fmt.Sprintf("account %q", a.Name), a.Clone.Filter, a.Clone.Sparse); err != nil {
+			err = check(fmt.Sprintf("account %q", a.Name), a.Clone.Filter, a.Clone.Sparse)
+			if err != nil {
 				return err
 			}
 		}
 	}
 	for _, o := range cfg.Overrides {
 		if o.Clone != nil {
-			if err := check(fmt.Sprintf("override %v", o.Repos), o.Clone.Filter, o.Clone.Sparse); err != nil {
+			err = check(fmt.Sprintf("override %v", o.Repos), o.Clone.Filter, o.Clone.Sparse)
+			if err != nil {
 				return err
 			}
 		}
@@ -160,15 +186,20 @@ func validateClone(cfg *Config) error {
 func checkSparseDir(dir string) error {
 	switch {
 	case dir == "" || dir == ".":
-		return errors.New("an empty directory checks out everything; leave it out")
+		err := errors.New("an empty directory checks out everything; leave it out")
+		return err
 	case strings.HasPrefix(dir, "/"):
-		return fmt.Errorf("%q: give the directory relative to the repo's top, without a leading /", dir)
+		err := fmt.Errorf("%q: give the directory relative to the repo's top, without a leading /", dir)
+		return err
 	case dir == ".." || strings.HasPrefix(dir, "../"):
-		return fmt.Errorf("%q is outside the repo", dir)
+		err := fmt.Errorf("%q is outside the repo", dir)
+		return err
 	case strings.ContainsAny(dir, "*?[]\\!"):
-		return fmt.Errorf("%q: name directories, without wildcards", dir)
+		err := fmt.Errorf("%q: name directories, without wildcards", dir)
+		return err
 	case path.Clean(dir) != dir:
-		return fmt.Errorf("%q: write it as %q", dir, path.Clean(dir))
+		err := fmt.Errorf("%q: write it as %q", dir, path.Clean(dir))
+		return err
 	}
 	return nil
 }
@@ -194,7 +225,8 @@ func describeFields(errs validator.ValidationErrors) error {
 			msgs = append(msgs, fmt.Sprintf("%s: failed %s validation", field, e.Tag()))
 		}
 	}
-	return fmt.Errorf("\n  %s", strings.Join(msgs, "\n  "))
+	err := fmt.Errorf("\n  %s", strings.Join(msgs, "\n  "))
+	return err
 }
 
 func providerNames(providers []Provider) []string {
@@ -222,10 +254,12 @@ func validateSelector(r DiscoveryRule, typ string) error {
 	// scope selectors and with the structured filters (which it expresses itself).
 	if r.Query != "" {
 		if r.User != "" || r.Org != "" || r.Group != "" {
-			return fmt.Errorf("discovery rule %q: 'query' cannot be combined with user/org/group", r.Name)
+			err := fmt.Errorf("discovery rule %q: 'query' cannot be combined with user/org/group", r.Name)
+			return err
 		}
 		if r.Visibility != "" || len(r.Languages) > 0 || len(r.Topics) > 0 || r.NamePattern != "" || len(r.Names) > 0 {
-			return fmt.Errorf("discovery rule %q: 'query' cannot be combined with visibility/languages/topics/name_pattern/names", r.Name)
+			err := fmt.Errorf("discovery rule %q: 'query' cannot be combined with visibility/languages/topics/name_pattern/names", r.Name)
+			return err
 		}
 		return nil
 	}
@@ -236,19 +270,23 @@ func validateSelector(r DiscoveryRule, typ string) error {
 		}
 	}
 	if set > 1 {
-		return fmt.Errorf("discovery rule %q: set at most one of user/org/group", r.Name)
+		err := fmt.Errorf("discovery rule %q: set at most one of user/org/group", r.Name)
+		return err
 	}
 	if len(r.Affiliation) > 0 && (typ != "github" || set > 0) {
-		return fmt.Errorf("discovery rule %q: 'affiliation' only applies to a github rule without user/org/group", r.Name)
+		err := fmt.Errorf("discovery rule %q: 'affiliation' only applies to a github rule without user/org/group", r.Name)
+		return err
 	}
 	switch typ {
 	case "gitlab":
 		if r.Org != "" {
-			return fmt.Errorf("discovery rule %q: 'org' is not valid for a gitlab provider (use 'group')", r.Name)
+			err := fmt.Errorf("discovery rule %q: 'org' is not valid for a gitlab provider (use 'group')", r.Name)
+			return err
 		}
 	case "github", "gitea":
 		if r.Group != "" {
-			return fmt.Errorf("discovery rule %q: 'group' is not valid for a %s provider (use 'org')", r.Name, typ)
+			err := fmt.Errorf("discovery rule %q: 'group' is not valid for a %s provider (use 'org')", r.Name, typ)
+			return err
 		}
 	}
 	return nil
@@ -261,10 +299,12 @@ func validateAccounts(cfg *Config) error {
 	claims := map[string]string{} // host + "\x00" + lower-case owner ("" for the whole host) -> account
 	for _, a := range cfg.Accounts {
 		if names[a.Name] {
-			return fmt.Errorf("duplicate account name: %q", a.Name)
+			err := fmt.Errorf("duplicate account name: %q", a.Name)
+			return err
 		}
 		if a.Signing.Mode == "required" && a.Signing.Key == "" && a.Signing.SigningFormat() != "openpgp" {
-			return fmt.Errorf("account %q: signing.mode required with format %s needs signing.key", a.Name, a.Signing.SigningFormat())
+			err := fmt.Errorf("account %q: signing.mode required with format %s needs signing.key", a.Name, a.Signing.SigningFormat())
+			return err
 		}
 		names[a.Name] = true
 		owners := a.Owners
@@ -274,12 +314,14 @@ func validateAccounts(cfg *Config) error {
 		for _, h := range a.Hosts {
 			for _, o := range owners {
 				claim := h + "\x00" + strings.ToLower(o)
-				if other, ok := claims[claim]; ok {
+				other, ok := claims[claim]
+				if ok {
 					what := "all of " + h
 					if o != "" {
 						what = h + "/" + o
 					}
-					return fmt.Errorf("accounts %q and %q both cover %s", other, a.Name, what)
+					err := fmt.Errorf("accounts %q and %q both cover %s", other, a.Name, what)
+					return err
 				}
 				claims[claim] = a.Name
 			}
@@ -287,39 +329,46 @@ func validateAccounts(cfg *Config) error {
 	}
 	check := func(where, name string) error {
 		if name != "" && !names[name] {
-			return fmt.Errorf("%s names unknown account %q", where, name)
+			err := fmt.Errorf("%s names unknown account %q", where, name)
+			return err
 		}
 		return nil
 	}
 	for _, p := range cfg.Providers {
-		if err := check("provider "+p.Name, p.Account); err != nil {
+		err := check("provider "+p.Name, p.Account)
+		if err != nil {
 			return err
 		}
 	}
 	for _, r := range cfg.Discovery {
-		if err := check("discovery rule "+r.Name, r.Account); err != nil {
+		err := check("discovery rule "+r.Name, r.Account)
+		if err != nil {
 			return err
 		}
 	}
 	for _, mr := range cfg.Repos {
-		if err := check("repos entry "+mr.Ref(), mr.Account); err != nil {
+		err := check("repos entry "+mr.Ref(), mr.Account)
+		if err != nil {
 			return err
 		}
 	}
 	for _, o := range cfg.Overrides {
-		if err := check(fmt.Sprintf("override %v", o.Repos), o.Account); err != nil {
+		err := check(fmt.Sprintf("override %v", o.Repos), o.Account)
+		if err != nil {
 			return err
 		}
 	}
 	for _, s := range cfg.Sets {
 		for _, name := range s.Accounts {
-			if err := check("set "+s.Name, name); err != nil {
+			err := check("set "+s.Name, name)
+			if err != nil {
 				return err
 			}
 		}
 		for _, rule := range s.Rules {
 			if !slices.ContainsFunc(cfg.Discovery, func(r DiscoveryRule) bool { return r.Name == rule }) {
-				return fmt.Errorf("set %s names unknown discovery rule %q", s.Name, rule)
+				err := fmt.Errorf("set %s names unknown discovery rule %q", s.Name, rule)
+				return err
 			}
 		}
 	}
@@ -332,43 +381,52 @@ func validateAccounts(cfg *Config) error {
 func validatePatterns(cfg *Config) error {
 	check := func(where string, patterns []string) error {
 		for _, p := range patterns {
-			if err := repourl.ValidatePattern(p); err != nil {
-				return fmt.Errorf("%s: %w", where, err)
+			err := repourl.ValidatePattern(p)
+			if err != nil {
+				err = fmt.Errorf("%s: %w", where, err)
+				return err
 			}
 		}
 		return nil
 	}
 	for i, o := range cfg.Overrides {
-		if err := check(fmt.Sprintf("overrides[%d].repos", i), o.Repos); err != nil {
+		err := check(fmt.Sprintf("overrides[%d].repos", i), o.Repos)
+		if err != nil {
 			return err
 		}
 	}
 	for _, s := range cfg.Sets {
-		if err := check("set "+s.Name, s.Repos); err != nil {
+		err := check("set "+s.Name, s.Repos)
+		if err != nil {
 			return err
 		}
 	}
 	for _, w := range cfg.Workspaces {
-		if err := check("workspace "+w.Name, w.Repos); err != nil {
+		err := check("workspace "+w.Name, w.Repos)
+		if err != nil {
 			return err
 		}
 	}
 	for i, e := range cfg.Exclude {
 		where := fmt.Sprintf("exclude[%d]", i)
-		if err := check(where+".repos", e.Repos); err != nil {
+		err := check(where+".repos", e.Repos)
+		if err != nil {
 			return err
 		}
-		if err := checkNameGlobs(where, "names", e.Names); err != nil {
+		err = checkNameGlobs(where, "names", e.Names)
+		if err != nil {
 			return err
 		}
 	}
 	for _, r := range cfg.Discovery {
 		where := fmt.Sprintf("discovery rule %q", r.Name)
-		if err := checkNameGlobs(where, "names", r.Names); err != nil {
+		err := checkNameGlobs(where, "names", r.Names)
+		if err != nil {
 			return err
 		}
 		if slices.Contains(r.Skip, "") {
-			return fmt.Errorf("%s: skip: an empty name skips nothing; leave it out", where)
+			err = fmt.Errorf("%s: skip: an empty name skips nothing; leave it out", where)
+			return err
 		}
 	}
 	return nil
