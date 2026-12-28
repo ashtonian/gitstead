@@ -81,9 +81,9 @@ func (c *WSRunCmd) run(ctx context.Context, rt *Runtime) ([]string, error) {
 	// A claimed replica is someone else's last one, or new: its run starts
 	// afresh, and its lease is held from the claim on.
 	if c.Agent == "" {
-		picked, claimCfg, err := claimOrAsk(ctx, rt, cfg, st, c.Name, run.Holder)
-		if err != nil {
-			return nil, err
+		picked, claimCfg, claimErr := claimOrAsk(ctx, rt, cfg, st, c.Name, run.Holder)
+		if claimErr != nil {
+			return nil, claimErr
 		}
 		c.Agent = picked.Agent
 		run.Agent, run.Lease, run.Fresh = picked.Agent, picked.Lease, true

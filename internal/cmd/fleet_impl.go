@@ -88,13 +88,13 @@ func (c *FleetOpenCmd) Run(ctx context.Context, rt *Runtime) error {
 	}
 	var openings []opening
 	for _, part := range parts {
-		planned, err := c.plan(ctx, rt, cfg, st, f, part)
-		if err != nil {
-			return err
+		planned, planErr := c.plan(ctx, rt, cfg, st, f, part)
+		if planErr != nil {
+			return planErr
 		}
-		l, err := launch.New(cmp.Or(c.Launcher, part.Launcher), cfg.Launchers, launch.ProcessEnv(rt.Getenv, rt.In, rt.Out, rt.Err, rt.confirm))
-		if err != nil {
-			return err
+		l, launchErr := launch.New(cmp.Or(c.Launcher, part.Launcher), cfg.Launchers, launch.ProcessEnv(rt.Getenv, rt.In, rt.Out, rt.Err, rt.confirm))
+		if launchErr != nil {
+			return launchErr
 		}
 		openings = append(openings, opening{group: part.Name, plan: planned, launcher: l})
 	}
@@ -298,8 +298,8 @@ func selfInvocation(rt *Runtime) (launch.Invocation, error) {
 			return ""
 		}
 		p = config.ExpandHome(p)
-		a, err := filepath.Abs(p)
-		if err == nil {
+		a, absErr := filepath.Abs(p)
+		if absErr == nil {
 			return a
 		}
 		return p
@@ -456,9 +456,9 @@ func (c *FleetPlanCmd) Run(ctx context.Context, rt *Runtime) error {
 	}
 	fmt.Fprintln(tw, "WORKSPACE\tAGENT\tSTATE\tPROFILE\tDIR")
 	for _, part := range parts {
-		planned, err := fleetPlan(ctx, rt, cfg, st, f.PlanName(part), part.Workspaces, cmp.Or(c.Agent, part.Agent), c.Cmd, c.Fresh)
-		if err != nil {
-			return err
+		planned, planErr := fleetPlan(ctx, rt, cfg, st, f.PlanName(part), part.Workspaces, cmp.Or(c.Agent, part.Agent), c.Cmd, c.Fresh)
+		if planErr != nil {
+			return planErr
 		}
 		if rt.JSON {
 			err = rt.Emit(planned)
@@ -609,9 +609,9 @@ func (c *FleetStatusCmd) Run(ctx context.Context, rt *Runtime) error {
 		doc := map[string][]copyStatusJSON{}
 		var errs []error
 		for _, name := range f.AllWorkspaces() {
-			spec, st, err := operationalSpec(ctx, rt, name)
-			if err != nil {
-				errs = append(errs, err)
+			spec, st, specErr := operationalSpec(ctx, rt, name)
+			if specErr != nil {
+				errs = append(errs, specErr)
 				continue
 			}
 			runs := workspace.AgentRuns(st, name)
@@ -666,10 +666,10 @@ func (c *FleetStopCmd) Run(ctx context.Context, rt *Runtime) error {
 	doc := []stopJSON{}
 	var errs []error
 	for _, name := range f.AllWorkspaces() {
-		stopped, err := (&WSStopCmd{Name: name, Timeout: c.Timeout, Kill: c.Kill}).stop(ctx, rt, cfg, st)
+		stopped, stopErr := (&WSStopCmd{Name: name, Timeout: c.Timeout, Kill: c.Kill}).stop(ctx, rt, cfg, st)
 		doc = append(doc, stopped...)
-		if err != nil {
-			errs = append(errs, fmt.Errorf("%s: %w", name, err))
+		if stopErr != nil {
+			errs = append(errs, fmt.Errorf("%s: %w", name, stopErr))
 		}
 	}
 	err = rt.finish(doc, errors.Join(errs...))

@@ -246,9 +246,9 @@ func (c *WSReleaseCmd) Run(ctx context.Context, rt *Runtime) error {
 	}
 	doc := map[string]any{"workspace": name, "agent": agent, "released": true, "removed": false}
 	if !c.Keep {
-		removed, err := reapOnDemand(ctx, rt, cfg, st, name, agent)
-		if err != nil {
-			fmt.Fprintf(rt.Err, "gitstead: %s/%s released, but %v\n", name, agent, err)
+		removed, reapErr := reapOnDemand(ctx, rt, cfg, st, name, agent)
+		if reapErr != nil {
+			fmt.Fprintf(rt.Err, "gitstead: %s/%s released, but %v\n", name, agent, reapErr)
 		}
 		doc["removed"] = removed
 	}

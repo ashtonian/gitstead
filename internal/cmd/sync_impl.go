@@ -141,16 +141,16 @@ func (c *SyncCmd) Run(ctx context.Context, rt *Runtime) error {
 
 	// Archive retention, once this run's backups and archives are recorded.
 	if cfg.Backup.ArchiveRetention > 0 {
-		result, err := rt.archives(ctx, cfg, st).Prune(ctx, false)
+		result, pruneErr := rt.archives(ctx, cfg, st).Prune(ctx, false)
 		pruned := newArchivePrune(result)
 		doc.Archives = &pruned
 		tried += len(pruned.Deleted) + len(pruned.Failed)
 		for _, f := range pruned.Failed {
 			failures = append(failures, syncError{repo: f.Target, err: fmt.Errorf("pruning archive: %s", f.Error)})
 		}
-		if err != nil {
+		if pruneErr != nil {
 			tried++
-			failures = append(failures, syncError{repo: "archives", err: err})
+			failures = append(failures, syncError{repo: "archives", err: pruneErr})
 		}
 		if len(pruned.Deleted) > 0 {
 			log.Info("pruned archives", "count", len(pruned.Deleted), "bytes", pruned.Bytes, "retention", cfg.Backup.ArchiveRetention)

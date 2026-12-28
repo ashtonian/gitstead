@@ -688,9 +688,9 @@ func askAccount(ctx context.Context, rt *Runtime, det setup.Detected, acct *setu
 		if !online || len(acct.Track) == 0 {
 			break
 		}
-		n, keep, err := previewTrack(ctx, rt, acct)
-		if err != nil {
-			return err
+		n, keep, previewErr := previewTrack(ctx, rt, acct)
+		if previewErr != nil {
+			return previewErr
 		}
 		if keep {
 			if n >= 0 {
@@ -955,9 +955,9 @@ func previewTrack(ctx context.Context, rt *Runtime, acct *setup.Account) (int, b
 	case "pick":
 		n = 0
 		for _, l := range lists {
-			kept, err := pickRepos(rt, l.label, l.names)
-			if err != nil {
-				return n, false, err
+			kept, pickErr := pickRepos(rt, l.label, l.names)
+			if pickErr != nil {
+				return n, false, pickErr
 			}
 			t := &acct.Track[l.track]
 			for _, name := range l.names {

@@ -32,20 +32,19 @@ func (c *BootstrapCmd) Run(ctx context.Context, rt *Runtime) error {
 		}
 		steps = append(steps, "doctor", "discover --apply"+tagSuffix(c.Profile), "sync"+tagSuffix(c.Profile))
 		if !c.NoAgent {
-			st, err := rt.LoadState()
-			if err != nil {
-				return err
+			st, stErr := rt.LoadState()
+			if stErr != nil {
+				return stErr
 			}
-			service, err := rt.schedules(st)
-			if err != nil {
-				err = fmt.Errorf("looking for a background sync another tool installed: %w", err)
-				return err
+			service, othersErr := rt.schedules(st)
+			var others []scheduler.Definition
+			if othersErr == nil {
+				others, othersErr = service.Unmanaged(ctx, c.scheduleName())
 			}
-			others, err := service.Unmanaged(ctx, c.scheduleName())
 			switch {
-			case err != nil:
-				err = fmt.Errorf("looking for a background sync another tool installed: %w", err)
-				return err
+			case othersErr != nil:
+				othersErr = fmt.Errorf("looking for a background sync another tool installed: %w", othersErr)
+				return othersErr
 			case len(others) > 0:
 				steps = append(steps, fmt.Sprintf("leave the background sync %s alone: another tool installed it (%s)", others[0].Job(), schedules.DefinitionsWhere(others, rt.home())))
 			default:
@@ -63,11 +62,11 @@ func (c *BootstrapCmd) Run(ctx context.Context, rt *Runtime) error {
 	steps := map[string]json.RawMessage{}
 	step := func(name string, run func(context.Context, *Runtime) error) error {
 		fmt.Fprintf(rt.Out, "\n==> %s\n", name)
-		doc, err := rt.captured(ctx, run)
+		doc, stepErr := rt.captured(ctx, run)
 		if len(doc) > 0 {
 			steps[name] = doc
 		}
-		return err
+		return stepErr
 	}
 	finish := func(err error) error {
 		err = rt.finish(steps, err)

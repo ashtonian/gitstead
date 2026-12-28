@@ -222,9 +222,9 @@ func (c *ArchivesRemoveCmd) Run(ctx context.Context, rt *Runtime) error {
 	service := rt.archives(ctx, cfg, st)
 	var doomed []state.ArchiveEntry
 	for _, id := range c.IDs {
-		a, err := service.Find(id)
-		if err != nil {
-			return err
+		a, findErr := service.Find(id)
+		if findErr != nil {
+			return findErr
 		}
 		doomed = append(doomed, a)
 	}

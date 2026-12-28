@@ -385,17 +385,17 @@ func checkSchedules(ctx context.Context, st *state.State, service *schedules.Ser
 	for _, name := range slices.Sorted(maps.Keys(st.Schedules)) {
 		s := schedules.Recorded(st.Schedules[name])
 		where := fmt.Sprintf("schedule %q (%s, every %s)", s.Name, s.Kind, s.Every())
-		installed, err := service.Installed(ctx, s)
+		installed, installedErr := service.Installed(ctx, s)
 		switch {
-		case err != nil:
-			d.warn(fmt.Sprintf("%s: %v", where, err))
+		case installedErr != nil:
+			d.warn(fmt.Sprintf("%s: %v", where, installedErr))
 			continue
 		case !installed:
 			d.fail(fmt.Sprintf("%s is recorded but no longer installed; `gitstead install-agent --name %s` puts it back", where, s.Name))
 			continue
 		}
-		info, err := os.Stat(s.Bin)
-		failed := err != nil || info.Mode()&0o111 == 0
+		info, statErr := os.Stat(s.Bin)
+		failed := statErr != nil || info.Mode()&0o111 == 0
 		if failed {
 			d.fail(fmt.Sprintf("%s runs %s, which is missing; `gitstead install-agent --name %s` again from the gitstead you use", where, s.Bin, s.Name))
 			continue
@@ -409,10 +409,10 @@ func checkSchedules(ctx context.Context, st *state.State, service *schedules.Ser
 				}
 			}
 		}
-		fails, warns, err := doctorAsScheduled(ctx, s)
+		fails, warns, runErr := doctorAsScheduled(ctx, s)
 		switch {
-		case err != nil:
-			d.fail(fmt.Sprintf("%s: running doctor in its environment: %v", where, err))
+		case runErr != nil:
+			d.fail(fmt.Sprintf("%s: running doctor in its environment: %v", where, runErr))
 		case len(fails) > 0:
 			d.fail(fmt.Sprintf("%s would fail; in its environment: %s", where, strings.Join(fails, "; ")))
 		case len(warns) > 0:

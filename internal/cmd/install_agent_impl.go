@@ -59,9 +59,9 @@ func (c *InstallAgentCmd) Run(ctx context.Context, rt *Runtime) error {
 		err = rt.finish(scheduleList(st), listSchedules(rt.Out, st))
 		return err
 	case c.Uninstall:
-		doc, err := c.uninstall(ctx, rt, cfg, service)
-		err = rt.finish(doc, err)
-		return err
+		doc, uninstallErr := c.uninstall(ctx, rt, cfg, service)
+		uninstallErr = rt.finish(doc, uninstallErr)
+		return uninstallErr
 	}
 	doc, err := c.install(ctx, rt, cfg, service)
 	err = rt.finish(doc, err)
