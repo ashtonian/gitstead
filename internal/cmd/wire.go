@@ -81,14 +81,7 @@ func (s *session) needConfig(ctx context.Context, rt *Runtime) {
 // loadConfig loads the config as it is now. The logger stays the one the
 // first config set up.
 func (s *session) loadConfig(ctx context.Context, rt *Runtime) {
-	var opts []config.Option
-	if rt.Config == "" {
-		opts = append(opts, config.WithOptionalFile())
-	}
-	if rt.Flags != nil {
-		opts = append(opts, config.WithFlags(rt.Flags))
-	}
-	s.cfg, s.cfgErr = config.Load(ctx, rt.ConfigPath(), opts...)
+	s.cfg, s.cfgErr = rt.configFile().Load(ctx)
 	settings := s.logSettings()
 	if s.log == nil {
 		s.log = newLogger(rt, settings)
@@ -99,6 +92,20 @@ func (s *session) loadConfig(ctx context.Context, rt *Runtime) {
 	// Next to the state file, so it follows GITSTEAD_STATE and --state.
 	path := filepath.Join(filepath.Dir(rt.StatePath()), "events.jsonl")
 	s.journal = oplog.NewJournal(path, settings.Events, s.log, rt.Now)
+}
+
+// configFile is the config file this run works with. Only one that was named
+// has to exist.
+func (rt *Runtime) configFile() config.File {
+	var opts []config.Option
+	if rt.Config == "" {
+		opts = append(opts, config.WithOptionalFile())
+	}
+	if rt.Flags != nil {
+		opts = append(opts, config.WithFlags(rt.Flags))
+	}
+	file := config.NewFile(rt.ConfigPath(), opts...)
+	return file
 }
 
 // logSettings are the config's. A config that doesn't load is the command's
