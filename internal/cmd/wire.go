@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 
+	"github.com/ashtonian/gitstead/internal/activity"
 	"github.com/ashtonian/gitstead/internal/archives"
 	"github.com/ashtonian/gitstead/internal/claims"
 	"github.com/ashtonian/gitstead/internal/config"
@@ -420,6 +421,13 @@ func setupDetector(home string, probe bool) *setup.Detector {
 func setupChecker(probe bool) setup.Checker {
 	checker := setup.Checker{Probe: probe, RunCombined: setup.ExecCombinedRunner}
 	return checker
+}
+
+// activity reads what agents' terminals show, remembering each one's screen
+// from one look to the next.
+func (rt *Runtime) activity() *activity.Tracker {
+	tracker := activity.NewTracker()
+	return tracker
 }
 
 // terminal is the terminal this run has, for what takes it over.
