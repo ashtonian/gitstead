@@ -309,7 +309,7 @@ func TestStartAfreshDropsUpstream(t *testing.T) {
 	commitFile(t, clone, "published.txt", "pr\n")
 	mustGit(t, clone, "push", "-q", "-u", "origin", "agent")
 	archives := t.TempDir()
-	opts := gitops.FreshStart{Branch: "agent", Ref: base, ArchiveDir: archives, ArchiveName: "app-agent-1"}
+	opts := gitops.FreshStart{Now: time.Now, Branch: "agent", Ref: base, ArchiveDir: archives, ArchiveName: "app-agent-1"}
 
 	// Twice: the second time there is no upstream to drop.
 	for range 2 {
@@ -370,7 +370,7 @@ func TestStartAfreshArchivesWhatItDrops(t *testing.T) {
 			// An archive that can't be written leaves the copy as it is.
 			blocked := filepath.Join(t.TempDir(), "a-file")
 			writeFile(t, blocked, nil)
-			opts := gitops.FreshStart{Branch: "agent", Ref: base, ArchiveDir: blocked, ArchiveName: "app-agent-1", Base: source}
+			opts := gitops.FreshStart{Now: time.Now, Branch: "agent", Ref: base, ArchiveDir: blocked, ArchiveName: "app-agent-1", Base: source}
 			_, err := gitops.StartAfresh(ctx, path, opts)
 			if err == nil {
 				t.Error("StartAfresh dropped commits it couldn't archive")
@@ -447,7 +447,7 @@ func TestStartAfreshLeavesABusyCopy(t *testing.T) {
 			writeFile(t, held, []byte("1 host"))
 			archives := t.TempDir()
 
-			opts := gitops.FreshStart{Branch: "agent", Ref: base, ArchiveDir: archives, ArchiveName: "app-agent-1", Base: source}
+			opts := gitops.FreshStart{Now: time.Now, Branch: "agent", Ref: base, ArchiveDir: archives, ArchiveName: "app-agent-1", Base: source}
 			_, err = gitops.StartAfresh(ctx, worktree, opts)
 			want, wantArchives := base, 2 // a bundle and its description
 			if tt.busy {
@@ -482,7 +482,7 @@ func TestStartAfreshLeavesABranchCheckedOutElsewhere(t *testing.T) {
 	mustGit(t, source, "worktree", "add", "-q", "-b", "agent", filepath.Join(t.TempDir(), "elsewhere"))
 	archives := t.TempDir()
 
-	opts := gitops.FreshStart{Branch: "agent", Ref: base, ArchiveDir: archives, ArchiveName: "app-agent-1", Base: source}
+	opts := gitops.FreshStart{Now: time.Now, Branch: "agent", Ref: base, ArchiveDir: archives, ArchiveName: "app-agent-1", Base: source}
 	_, err := gitops.StartAfresh(ctx, worktree, opts)
 	if !errors.Is(err, gitops.ErrBusy) {
 		t.Errorf("StartAfresh = %v, want ErrBusy", err)
@@ -663,7 +663,7 @@ func TestStartAfreshFromAnUnbornBranch(t *testing.T) {
 	base := mustGit(t, clone, "rev-parse", "HEAD")
 	mustGit(t, clone, "switch", "-q", "--orphan", "blank")
 
-	opts := gitops.FreshStart{Branch: "agent", Ref: base, ArchiveDir: t.TempDir(), ArchiveName: "app-agent-1"}
+	opts := gitops.FreshStart{Now: time.Now, Branch: "agent", Ref: base, ArchiveDir: t.TempDir(), ArchiveName: "app-agent-1"}
 	archived, err := gitops.StartAfresh(ctx, clone, opts)
 	if err != nil || archived != "" {
 		t.Fatalf("StartAfresh = %q, %v; want nothing archived", archived, err)
@@ -690,7 +690,7 @@ func TestStartAfreshArchiveOutlivesRemoteBranches(t *testing.T) {
 	work := mustGit(t, copyPath, "rev-parse", "HEAD")
 	mustGit(t, source, "fetch", "-q")
 
-	opts := gitops.FreshStart{Branch: "agent", Ref: base, ArchiveDir: t.TempDir(), ArchiveName: "app-agent-1", Base: source}
+	opts := gitops.FreshStart{Now: time.Now, Branch: "agent", Ref: base, ArchiveDir: t.TempDir(), ArchiveName: "app-agent-1", Base: source}
 	archived, err := gitops.StartAfresh(ctx, copyPath, opts)
 	if err != nil {
 		t.Fatal(err)

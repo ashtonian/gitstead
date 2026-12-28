@@ -132,7 +132,7 @@ func (c *WSRetireCmd) Run(ctx context.Context, rt *Runtime) error {
 	}
 
 	guard := deletionGuard(cfg, st)
-	opts := workspace.RetireOptions{StateDir: st.Dir(), ArchiveDir: cfg.Backup.ArchiveDir, Stop: c.Stop, StopTimeout: c.Timeout, Discard: c.Force, Timeout: cfg.Sync.CloneTimeout, Guard: guard}
+	opts := workspace.RetireOptions{StateDir: st.Dir(), ArchiveDir: cfg.Backup.ArchiveDir, Stop: c.Stop, StopTimeout: c.Timeout, Discard: c.Force, Timeout: cfg.Sync.CloneTimeout, Guard: guard, Now: rt.Now}
 	retired := map[string]workspace.Retired{}
 	var doc retiredJSON
 	kept, total := 0, 0

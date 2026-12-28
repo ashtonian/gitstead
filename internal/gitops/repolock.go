@@ -50,9 +50,11 @@ func LockRepo(ctx context.Context, repoPath string, exclusive bool, wait time.Du
 	if exclusive {
 		how = syscall.LOCK_EX
 	}
-	deadline := time.Now().Add(wait)
+	uncancelled := context.WithoutCancel(ctx)
+	limit, stop := context.WithTimeout(uncancelled, wait)
+	defer stop()
 	for {
-		err := syscall.Flock(int(f.Fd()), how|syscall.LOCK_NB)
+		err = syscall.Flock(int(f.Fd()), how|syscall.LOCK_NB)
 		if err == nil {
 			break
 		}
@@ -61,7 +63,7 @@ func LockRepo(ctx context.Context, repoPath string, exclusive bool, wait time.Du
 			err = fmt.Errorf("locking %s: %w", path, err)
 			return nil, err
 		}
-		if !time.Now().Before(deadline) {
+		if limit.Err() != nil {
 			f.Close()
 			err = fmt.Errorf("%s: %w (waited %s)", repoPath, ErrRepoInUse, wait)
 			return nil, err

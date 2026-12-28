@@ -425,7 +425,7 @@ func readyReplica(ctx context.Context, rt *Runtime, cfg *config.Config, st *stat
 		return false, nil, err
 	}
 	used := !picked.New
-	archives, err := startAfresh(ctx, cfg, st, spec, picked.Agent, used)
+	archives, err := startAfresh(ctx, cfg, st, spec, picked.Agent, used, rt.Now)
 	if err != nil {
 		return false, archives, err
 	}
@@ -566,10 +566,10 @@ func makeReplica(ctx context.Context, rt *Runtime, cfg *config.Config, st *state
 // leaves on no branch -- a vacant replica's are its last agent's landed
 // ones -- and forgets the pull request that agent published from it. With
 // used, the replica was another agent's: copies whose ignored files are to be
-// cleaned are, and get their post_create hooks again. It returns those
-// archives, failing or not.
-func startAfresh(ctx context.Context, cfg *config.Config, st *state.State, spec *workspace.Spec, agent string, used bool) ([]state.ArchiveEntry, error) {
-	archives, startErr := spec.StartAfresh(ctx, st.Workspaces[spec.Name], agent, cfg.Backup.ArchiveDir, used)
+// cleaned are, and get their post_create hooks again. now dates and names
+// the archives, which it returns failing or not.
+func startAfresh(ctx context.Context, cfg *config.Config, st *state.State, spec *workspace.Spec, agent string, used bool, now func() time.Time) ([]state.ArchiveEntry, error) {
+	archives, startErr := spec.StartAfresh(ctx, st.Workspaces[spec.Name], agent, cfg.Backup.ArchiveDir, used, now)
 	err := st.Update(ctx, cfg.LockTimeout, func(st *state.State) error {
 		st.Bury(nil, archives)
 		ws := st.Workspaces[spec.Name]
@@ -617,7 +617,7 @@ func reapOnDemand(ctx context.Context, rt *Runtime, cfg *config.Config, st *stat
 		return false, nil
 	}
 	guard := deletionGuard(cfg, st)
-	opts := workspace.RetireOptions{StateDir: st.Dir(), ArchiveDir: cfg.Backup.ArchiveDir, Timeout: cfg.Sync.CloneTimeout, Guard: guard}
+	opts := workspace.RetireOptions{StateDir: st.Dir(), ArchiveDir: cfg.Backup.ArchiveDir, Timeout: cfg.Sync.CloneTimeout, Guard: guard, Now: rt.Now}
 	retired := workspace.Retire(ctx, spec, ws, agent, nil, opts)
 	reportIgnoredDeleted(rt, spec, retired)
 	byAgent := map[string]workspace.Retired{agent: retired}

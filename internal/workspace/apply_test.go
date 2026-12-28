@@ -580,7 +580,7 @@ func TestRetire(t *testing.T) {
 	spec := workspace.FromState(w.cfg, w.st, ws)
 	a1 := filepath.Join(w.cfg.WorkspaceDefaults.Root, "app", "agent-1")
 	writeFile(t, filepath.Join(a1, "wip.txt"), "unsaved\n")
-	opts := workspace.RetireOptions{StateDir: w.st.Dir(), ArchiveDir: w.cfg.Backup.ArchiveDir}
+	opts := workspace.RetireOptions{StateDir: w.st.Dir(), ArchiveDir: w.cfg.Backup.ArchiveDir, Now: time.Now}
 
 	r := workspace.Retire(context.Background(), spec, ws, "agent-1", nil, opts)
 	if len(r.Kept) != 0 || len(r.Removed) != 1 || len(r.Tombstones) != 1 || len(r.Archives) != 1 {
@@ -630,7 +630,7 @@ func TestPlan_LeavesAnUnfinishedRetirement(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	opts := workspace.RetireOptions{StateDir: w.st.Dir(), ArchiveDir: w.cfg.Backup.ArchiveDir}
+	opts := workspace.RetireOptions{StateDir: w.st.Dir(), ArchiveDir: w.cfg.Backup.ArchiveDir, Now: time.Now}
 	r := workspace.Retire(context.Background(), workspace.FromState(w.cfg, w.st, ws), ws, "agent-1", nil, opts)
 	if len(r.Removed) != 1 {
 		t.Fatalf("retired = %+v", r)

@@ -101,7 +101,7 @@ func (c *RemoveCmd) Run(ctx context.Context, rt *Runtime) error {
 			return bounded
 		}
 		if !c.Delete {
-			entry, archiveErr := archiveClone(rctx, rt.Logger(ctx), cfg.Backup.ArchiveDir, key, repo.LocalPath)
+			entry, archiveErr := archiveClone(rctx, rt.Logger(ctx), cfg.Backup.ArchiveDir, key, repo.LocalPath, rt.Now())
 			if archiveErr != nil {
 				archiveErr = timedOut(archiveErr)
 				return archiveErr
@@ -119,7 +119,7 @@ func (c *RemoveCmd) Run(ctx context.Context, rt *Runtime) error {
 			removeErr = timedOut(removeErr)
 			return removeErr
 		}
-		opts := gitops.RemoveOptions{KeepHistory: taken.leansOn, Repo: key, Guard: taken.guard, Ignored: rules}
+		opts := gitops.RemoveOptions{KeepHistory: taken.leansOn, Repo: key, Guard: taken.guard, Ignored: rules, Now: rt.Now}
 		archived, removeErr := gitops.RemoveClone(rctx, repo.LocalPath, cfg.Backup.ArchiveDir, key, opts)
 		if removeErr != nil {
 			removeErr = timedOut(removeErr)

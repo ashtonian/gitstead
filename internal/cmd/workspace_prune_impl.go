@@ -141,7 +141,7 @@ func (c *WSPruneCmd) Run(ctx context.Context, rt *Runtime) error {
 		}
 		retired := map[string]workspace.Retired{}
 		guard := deletionGuard(cfg, st)
-		opts := workspace.RetireOptions{StateDir: st.Dir(), ArchiveDir: cfg.Backup.ArchiveDir, Timeout: cfg.Sync.CloneTimeout, Guard: guard}
+		opts := workspace.RetireOptions{StateDir: st.Dir(), ArchiveDir: cfg.Backup.ArchiveDir, Timeout: cfg.Sync.CloneTimeout, Guard: guard, Now: rt.Now}
 		for _, agent := range slices.Sorted(maps.Keys(byAgent)) {
 			r := workspace.Retire(ctx, spec, ws, agent, byAgent[agent], opts)
 			retired[agent] = r

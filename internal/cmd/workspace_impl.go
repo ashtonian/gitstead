@@ -492,7 +492,7 @@ func (c *WSRemoveCmd) Run(ctx context.Context, rt *Runtime) error {
 		}
 	}
 	guard := deletionGuard(cfg, st)
-	opts := workspace.RetireOptions{StateDir: st.Dir(), ArchiveDir: cfg.Backup.ArchiveDir, Stop: c.Stop, StopTimeout: c.Timeout, Discard: c.Force, Timeout: cfg.Sync.CloneTimeout, Guard: guard}
+	opts := workspace.RetireOptions{StateDir: st.Dir(), ArchiveDir: cfg.Backup.ArchiveDir, Stop: c.Stop, StopTimeout: c.Timeout, Discard: c.Force, Timeout: cfg.Sync.CloneTimeout, Guard: guard, Now: rt.Now}
 	retired := map[string]workspace.Retired{}
 	var doc retiredJSON
 	kept := 0
@@ -502,7 +502,7 @@ func (c *WSRemoveCmd) Run(ctx context.Context, rt *Runtime) error {
 			if c.Offsite && !c.Force && gitops.HasGitDir(l.Path) {
 				cs := st.CopyAt(c.Name, l.Agent, l.Path)
 				if cs != nil {
-					job := copyJobFor(cfg, st, ws, l.Agent, *cs, true)
+					job := copyJobFor(cfg, st, ws, l.Agent, *cs, true, rt.Logger(ctx))
 					job.offsite = copyOffsite(cfg, st, machine, c.Name, *cs, job.sshKey)
 					errs := runCopies(ctx, rt.Logger(ctx), []copyJob{job}, 1)[0].failed()
 					if len(errs) > 0 {

@@ -5,6 +5,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"fmt"
+	"log/slog"
 	"os"
 	"path/filepath"
 	"sort"
@@ -451,6 +452,35 @@ func TestBackup_IndexWithConflicts(t *testing.T) {
 	got := mustGit(t, dir, "show", res.Ref+":README.md")
 	if got != strings.TrimSpace(string(conflicted)) {
 		t.Errorf("snapshot README.md = %q, want the conflicted file", got)
+	}
+}
+
+// What goes wrong beside a backup that was saved is no error of the backup's,
+// so the logger is the only place that tells of it.
+func TestBackup_LogsWhatWentWrongBesideASavedBackup(t *testing.T) {
+	ctx := context.Background()
+	dir := setupTestRepo(t)
+	writeFile(t, filepath.Join(dir, "README.md"), []byte("edited\n"))
+	copyID, err := gitops.CopyID(ctx, dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	patchRoot := t.TempDir()
+	record := filepath.Join(patchRoot, copyID, "copy.json")
+	err = os.MkdirAll(filepath.Join(record, "in the way"), 0o755)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var logged bytes.Buffer
+	log := slog.New(slog.NewTextHandler(&logged, nil))
+
+	res, err := gitops.Backup(ctx, dir, gitops.NewBackupConfig(gitops.WithPatchDir(patchRoot), gitops.WithLogger(log)))
+
+	if err != nil || res.PatchDir == "" {
+		t.Fatalf("Backup = %+v, %v; want a patch backup saved", res, err)
+	}
+	if !strings.Contains(logged.String(), "recording copy for patch backups") {
+		t.Errorf("logged %q, want the record that couldn't be written", logged.String())
 	}
 }
 

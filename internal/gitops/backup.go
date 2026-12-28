@@ -29,6 +29,9 @@ type BackupConfig struct {
 	PatchDir  string
 
 	Now func() time.Time
+	// Logger is told what went wrong in a backup that was saved all the
+	// same, as when one past its retention can't be deleted.
+	Logger *slog.Logger
 }
 
 // BackupOption is a functional option for BackupConfig.
@@ -41,6 +44,7 @@ func NewBackupConfig(opts ...BackupOption) BackupConfig {
 		Limits:    SnapshotLimits{Untracked: true, MaxFileBytes: 50 << 20, MaxTotalBytes: 500 << 20},
 		Retention: Retention{KeepAll: 24 * time.Hour, KeepDaily: 14 * 24 * time.Hour, Max: 100},
 		Now:       time.Now,
+		Logger:    slog.New(slog.DiscardHandler),
 	}
 	for _, opt := range opts {
 		opt(&cfg)
@@ -85,6 +89,12 @@ func WithUntrackedLimits(maxFile, maxTotal int64) BackupOption {
 // WithClock sets the clock that names and ages backups.
 func WithClock(now func() time.Time) BackupOption {
 	option := func(c *BackupConfig) { c.Now = now }
+	return option
+}
+
+// WithLogger sets the logger; without it a BackupConfig discards what it logs.
+func WithLogger(log *slog.Logger) BackupOption {
+	option := func(c *BackupConfig) { c.Logger = log }
 	return option
 }
 
@@ -185,7 +195,7 @@ func Backup(ctx context.Context, repoPath string, cfg BackupConfig) (*BackupResu
 	}
 	res, err := backupRepo(ctx, repoPath, cfg, subs, true)
 	if err == nil && len(paths) > 0 {
-		pruneSubmoduleBackups(ctx, repoPath, cfg.PatchDir, paths)
+		pruneSubmoduleBackups(ctx, repoPath, cfg, paths)
 	}
 	if len(results) > 0 {
 		res.Submodules = results
@@ -252,7 +262,7 @@ func backupRepo(ctx context.Context, repoPath string, cfg BackupConfig, subs map
 			}
 		}
 		if wantPatch {
-			dir, patchErr := writePatchBackup(ctx, repoPath, cfg.PatchDir, res.CopyID, id, snap, subs, cfg.Now())
+			dir, patchErr := writePatchBackup(ctx, repoPath, cfg, res.CopyID, id, snap, subs)
 			if patchErr != nil {
 				errs = append(errs, fmt.Errorf("saving patch backup: %w", patchErr))
 			} else {
@@ -265,10 +275,10 @@ func backupRepo(ctx context.Context, repoPath string, cfg BackupConfig, subs map
 		// Prune only the kinds this run added to, so a failed run never
 		// pushes out the last good backup.
 		if prune && res.Ref != "" {
-			pruneBackupRefs(ctx, repoPath, res.CopyID, cfg.Retention, cfg.Now())
+			pruneBackupRefs(ctx, repoPath, res.CopyID, cfg)
 		}
 		if prune && res.PatchDir != "" {
-			prunePatchBackups(cfg.PatchDir, res.CopyID, cfg.Retention, cfg.Now())
+			prunePatchBackups(res.CopyID, cfg)
 		}
 	}
 
@@ -319,19 +329,19 @@ func newBackupID(now time.Time, latest *BackupInfo) string {
 // backups carry a bare ID, so listing and retention never see a partial one.
 const partialSuffix = ".partial"
 
-// writePatchBackup exports snap as files under <patchRoot>/<copyID>/<id>: the
+// writePatchBackup exports snap as files under <cfg.PatchDir>/<copyID>/<id>: the
 // staged and unstaged changes as patches, the untracked files as a tarball,
 // and metadata.json. They outlive the repository. The directory is built under
 // a partial name and published with one rename.
-func writePatchBackup(ctx context.Context, repoPath, patchRoot, copyID, id string, snap Snapshot, subs map[string]SubmoduleBackup, now time.Time) (string, error) {
-	dir := filepath.Join(patchRoot, copyID, id)
+func writePatchBackup(ctx context.Context, repoPath string, cfg BackupConfig, copyID, id string, snap Snapshot, subs map[string]SubmoduleBackup) (string, error) {
+	dir := filepath.Join(cfg.PatchDir, copyID, id)
 	partial := dir + partialSuffix
 	err := pathutil.MkdirAll(partial, 0o700)
 	if err != nil {
 		err = fmt.Errorf("creating patch dir: %w", err)
 		return "", err
 	}
-	err = writePatchFiles(ctx, repoPath, partial, copyID, id, snap, subs, now)
+	err = writePatchFiles(ctx, repoPath, partial, copyID, id, snap, subs, cfg.Now())
 	if err != nil {
 		os.RemoveAll(partial)
 		return "", err
@@ -352,9 +362,9 @@ func writePatchBackup(ctx context.Context, repoPath, patchRoot, copyID, id strin
 	if err != nil {
 		return "", err
 	}
-	err = writeCopyRecord(ctx, repoPath, patchRoot, copyID)
+	err = writeCopyRecord(ctx, repoPath, cfg.PatchDir, copyID)
 	if err != nil {
-		slog.Warn("recording copy for patch backups", "repo", repoPath, "error", err)
+		cfg.Logger.Warn("recording copy for patch backups", "repo", repoPath, "error", err)
 	}
 	return dir, nil
 }
@@ -549,7 +559,7 @@ func writeJSON(path string, v any) error {
 	return err
 }
 
-func pruneBackupRefs(ctx context.Context, repoPath, copyID string, r Retention, now time.Time) {
+func pruneBackupRefs(ctx context.Context, repoPath, copyID string, cfg BackupConfig) {
 	prefix := backupRefPrefix + copyID + "/"
 	out, err := Git(ctx, repoPath, "for-each-ref", "--format=%(refname)", prefix)
 	if err != nil || out == "" {
@@ -559,22 +569,22 @@ func pruneBackupRefs(ctx context.Context, repoPath, copyID string, r Retention, 
 	for _, ref := range strings.Split(out, "\n") {
 		ids = append(ids, strings.TrimPrefix(ref, prefix))
 	}
-	for _, id := range r.expired(ids, now) {
+	for _, id := range cfg.Retention.expired(ids, cfg.Now()) {
 		_, err = Git(ctx, repoPath, "update-ref", "-d", prefix+id)
 		if err != nil {
-			slog.Warn("pruning backup ref", "repo", repoPath, "ref", prefix+id, "error", err)
+			cfg.Logger.Warn("pruning backup ref", "repo", repoPath, "ref", prefix+id, "error", err)
 			continue
 		}
 		deleteRefs(ctx, repoPath, submoduleRefPrefix+copyID+"/"+id)
 	}
 }
 
-func prunePatchBackups(patchRoot, copyID string, r Retention, now time.Time) {
-	dir := filepath.Join(patchRoot, copyID)
-	for _, id := range r.expired(patchBackupIDs(dir), now) {
+func prunePatchBackups(copyID string, cfg BackupConfig) {
+	dir := filepath.Join(cfg.PatchDir, copyID)
+	for _, id := range cfg.Retention.expired(patchBackupIDs(dir), cfg.Now()) {
 		err := os.RemoveAll(filepath.Join(dir, id))
 		if err != nil {
-			slog.Warn("pruning patch backup", "dir", filepath.Join(dir, id), "error", err)
+			cfg.Logger.Warn("pruning patch backup", "dir", filepath.Join(dir, id), "error", err)
 		}
 	}
 }
@@ -584,8 +594,8 @@ func prunePatchBackups(patchRoot, copyID string, r Retention, now time.Time) {
 // submodule backups it names, so they live exactly as long as it does; each
 // submodule's latest is kept besides. It runs only after the parent's backup
 // succeeded, so a failed run leaves every earlier backup restorable.
-func pruneSubmoduleBackups(ctx context.Context, repoPath, patchRoot string, paths []string) {
-	parents, err := listCopyBackups(ctx, repoPath, patchRoot, ReadCopyID(ctx, repoPath))
+func pruneSubmoduleBackups(ctx context.Context, repoPath string, cfg BackupConfig, paths []string) {
+	parents, err := listCopyBackups(ctx, repoPath, cfg.PatchDir, ReadCopyID(ctx, repoPath))
 	if err != nil {
 		return
 	}
@@ -601,7 +611,7 @@ func pruneSubmoduleBackups(ctx context.Context, repoPath, patchRoot string, path
 		if copyID == "" {
 			continue
 		}
-		backups, err := listCopyBackups(ctx, subPath, patchRoot, copyID)
+		backups, err := listCopyBackups(ctx, subPath, cfg.PatchDir, copyID)
 		if err != nil || len(backups) == 0 {
 			continue
 		}
@@ -612,13 +622,13 @@ func pruneSubmoduleBackups(ctx context.Context, repoPath, patchRoot string, path
 			if b.Ref != "" {
 				_, err = Git(ctx, subPath, "update-ref", "-d", b.Ref)
 				if err != nil {
-					slog.Warn("pruning submodule backup ref", "repo", subPath, "ref", b.Ref, "error", err)
+					cfg.Logger.Warn("pruning submodule backup ref", "repo", subPath, "ref", b.Ref, "error", err)
 				}
 			}
 			if b.PatchDir != "" {
 				err = os.RemoveAll(b.PatchDir)
 				if err != nil {
-					slog.Warn("pruning submodule patch backup", "dir", b.PatchDir, "error", err)
+					cfg.Logger.Warn("pruning submodule patch backup", "dir", b.PatchDir, "error", err)
 				}
 			}
 		}

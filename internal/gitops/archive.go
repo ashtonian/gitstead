@@ -111,6 +111,8 @@ type archiveOptions struct {
 	// ignored names, by path below the repository, the ignored files to keep;
 	// a submodule's are kept in the submodule's own archive.
 	ignored []string
+	// now names and dates the archive.
+	now func() time.Time
 }
 
 // archive saves the unique work of the repository at repoPath into one
@@ -137,7 +139,8 @@ func archive(ctx context.Context, repoPath, dir, name string, opts archiveOption
 		err = fmt.Errorf("creating archive dir: %w", err)
 		return "", err
 	}
-	id := newArchiveID(name)
+	at := opts.now().UTC()
+	id := newArchiveID(name, at)
 	described := false
 	defer func() {
 		if !described {
@@ -149,7 +152,7 @@ func archive(ctx context.Context, repoPath, dir, name string, opts archiveOption
 	}()
 	bundle := filepath.Join(dir, id+".bundle")
 	metaPath := filepath.Join(dir, id+".json")
-	meta := ArchiveMeta{Source: repoPath, Remotes: remoteURLs(ctx, repoPath), Work: work.String(), Created: time.Now().UTC(), Repo: opts.repo}
+	meta := ArchiveMeta{Source: repoPath, Remotes: remoteURLs(ctx, repoPath), Work: work.String(), Created: at, Repo: opts.repo}
 	meta.Branch, _ = Git(ctx, repoPath, "symbolic-ref", "-q", "--short", "HEAD")
 	hasHead, err := hasRef(ctx, repoPath, "HEAD")
 	if err != nil {
@@ -191,7 +194,7 @@ func archive(ctx context.Context, repoPath, dir, name string, opts archiveOption
 		if !holdsWork && len(subIgnored) == 0 {
 			continue
 		}
-		subOpts := archiveOptions{scope: scopeClone, ignored: subIgnored}
+		subOpts := archiveOptions{scope: scopeClone, ignored: subIgnored, now: opts.now}
 		if opts.base != "" {
 			subOpts.base = filepath.Join(opts.base, sub)
 		}
@@ -707,6 +710,8 @@ type RemoveOptions struct {
 	// Ignored says which ignored files the archive keeps. They are no unique
 	// work, so an archive is made for them alone only when Base lacks them.
 	Ignored IgnoredRules
+	// Now names and dates the archive: required, unless Discard is set.
+	Now func() time.Time
 }
 
 // RemoveClone deletes the clone at repoPath. Unless opts.Discard is set it
@@ -756,7 +761,7 @@ func RemoveClone(ctx context.Context, repoPath, archiveDir, name string, opts Re
 			err = fmt.Errorf("keeping %s: %w", repoPath, err)
 			return "", err
 		}
-		aopts := archiveOptions{scope: scopeClone, base: opts.Base, keepHistory: opts.KeepHistory, repo: opts.Repo, ignored: ignored}
+		aopts := archiveOptions{scope: scopeClone, base: opts.Base, keepHistory: opts.KeepHistory, repo: opts.Repo, ignored: ignored, now: opts.Now}
 		archived, err = archive(ctx, repoPath, archiveDir, name, aopts)
 		if err != nil {
 			err = fmt.Errorf("keeping %s: %w", repoPath, err)
@@ -777,8 +782,9 @@ func RemoveClone(ctx context.Context, repoPath, archiveDir, name string, opts Re
 // bundle can't -- is moved all the same. A clone with linked worktrees on
 // disk is left in place: moving it would cut them off from their history.
 // With a *pathutil.MovedError the clone is archived at the returned path,
-// and what failed came after it was moved there.
-func ArchiveClone(ctx context.Context, repoPath, dir, name string) (string, error) {
+// and what failed came after it was moved there. The archive is named and
+// dated at.
+func ArchiveClone(ctx context.Context, repoPath, dir, name string, at time.Time) (string, error) {
 	if !filepath.IsAbs(repoPath) {
 		err := fmt.Errorf("refusing to archive clone at non-absolute path %q", repoPath)
 		return "", err
@@ -813,13 +819,14 @@ func ArchiveClone(ctx context.Context, repoPath, dir, name string) (string, erro
 		return "", err
 	}
 
-	id := newArchiveID(name)
+	at = at.UTC()
+	id := newArchiveID(name, at)
 	dest := filepath.Join(dir, id)
 	meta := ArchiveMeta{
 		Source:  repoPath,
 		Remotes: remoteURLs(ctx, repoPath),
 		Work:    "the whole clone",
-		Created: time.Now().UTC(),
+		Created: at,
 		Clone:   dest,
 		Restore: "gitstead archives restore " + id,
 	}
@@ -886,7 +893,7 @@ func RemoveWorktree(ctx context.Context, source, path, archiveDir, name string, 
 			err = fmt.Errorf("keeping %s: %w", path, err)
 			return "", err
 		}
-		aopts := archiveOptions{scope: scopeWorktree, base: keeper, repo: opts.Repo, ignored: ignored}
+		aopts := archiveOptions{scope: scopeWorktree, base: keeper, repo: opts.Repo, ignored: ignored, now: opts.Now}
 		archived, err = archive(ctx, path, archiveDir, name, aopts)
 		if err != nil {
 			err = fmt.Errorf("keeping %s: %w", path, err)
@@ -930,10 +937,10 @@ func remoteURLs(ctx context.Context, repoPath string) map[string]string {
 	return urls
 }
 
-// newArchiveID names a new archive of name: unique, sortable by time, and
-// usable as a file name.
-func newArchiveID(name string) string {
-	made := time.Now().UTC().Format("20060102T150405.000000000Z")
+// newArchiveID names the archive of name made at the UTC time at: unique,
+// sortable by time, and usable as a file name.
+func newArchiveID(name string, at time.Time) string {
+	made := at.Format("20060102T150405.000000000Z")
 	id := pathutil.FileName(name) + "-" + made
 	return id
 }

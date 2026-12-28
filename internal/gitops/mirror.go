@@ -22,7 +22,7 @@ type MirrorOptions struct {
 	// moved to a commit that doesn't descend from it, as a force-push does --
 	// is kept, under refs/gitstead-rewritten/<time>/; 0 keeps none.
 	KeepRewritten time.Duration
-	// Now is when an update is made; nil for time.Now.
+	// Now is when an update is made. Required.
 	Now func() time.Time
 }
 
@@ -80,11 +80,7 @@ func Mirror(ctx context.Context, url, path string, opts MirrorOptions) (created 
 			err = fmt.Errorf("fetching %s: %w", repourl.Redact(url), err)
 			return false, err
 		}
-		now := time.Now()
-		if opts.Now != nil {
-			now = opts.Now()
-		}
-		err = keepRewritten(ctx, path, before, now, opts.KeepRewritten)
+		err = keepRewritten(ctx, path, before, opts.Now(), opts.KeepRewritten)
 		if err != nil {
 			err = fmt.Errorf("keeping rewritten history: %w", err)
 			return false, err

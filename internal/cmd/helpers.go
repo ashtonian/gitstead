@@ -77,9 +77,9 @@ func staleCleanup(ctx context.Context, rt *Runtime, cfg *config.Config, st *stat
 	remove := archivingRemover(ctx, rt.Logger(ctx), cfg.Backup.ArchiveDir, cfg.Sync.CloneTimeout, take, func(key string) gitops.IgnoredRules {
 		rules := ignoredRules(cfg, key)
 		return rules
-	})
+	}, rt.Now)
 	if cfg.Cleanup.Policy == "archive" {
-		remove = cloneArchiver(ctx, rt.Logger(ctx), cfg.Backup.ArchiveDir, cfg.Sync.CloneTimeout, take)
+		remove = cloneArchiver(ctx, rt.Logger(ctx), cfg.Backup.ArchiveDir, cfg.Sync.CloneTimeout, take, rt.Now)
 	}
 	cleanup := discovery.Cleanup{
 		Config: cfg.Cleanup,
@@ -173,7 +173,7 @@ func leansOn(st *state.State, archiveDir, key, path string) bool {
 // is bundled into archiveDir first, and a clone that can't be inspected or
 // archived is kept. A repo other archives lean on has its whole history
 // bundled. ignored says which of a repo's ignored files its archive keeps.
-func archivingRemover(ctx context.Context, log *slog.Logger, archiveDir string, timeout time.Duration, take func(context.Context, string, string) (takenRepo, error), ignored func(string) gitops.IgnoredRules) discovery.RemoveFunc {
+func archivingRemover(ctx context.Context, log *slog.Logger, archiveDir string, timeout time.Duration, take func(context.Context, string, string) (takenRepo, error), ignored func(string) gitops.IgnoredRules, now func() time.Time) discovery.RemoveFunc {
 	remove := func(key string, repo *state.RepoState) (*state.ArchiveEntry, error) {
 		taken, err := take(ctx, key, repo.LocalPath)
 		if err != nil {
@@ -189,7 +189,7 @@ func archivingRemover(ctx context.Context, log *slog.Logger, archiveDir string, 
 			log.Warn("stale repo kept", "repo", key, "path", repo.LocalPath, "error", err)
 			return nil, err
 		}
-		opts := gitops.RemoveOptions{KeepHistory: taken.leansOn, Repo: key, Guard: taken.guard, Ignored: rules}
+		opts := gitops.RemoveOptions{KeepHistory: taken.leansOn, Repo: key, Guard: taken.guard, Ignored: rules, Now: now}
 		archived, err := gitops.RemoveClone(rctx, repo.LocalPath, archiveDir, key, opts)
 		err = ctxutil.TimedOut(rctx, err, "archiving and deleting "+repo.LocalPath, timeout, "sync.clone_timeout")
 		if err != nil {
@@ -210,7 +210,7 @@ func archivingRemover(ctx context.Context, log *slog.Logger, archiveDir string, 
 }
 
 // cloneArchiver moves stale clones, whole, into archiveDir.
-func cloneArchiver(ctx context.Context, log *slog.Logger, archiveDir string, timeout time.Duration, take func(context.Context, string, string) (takenRepo, error)) discovery.RemoveFunc {
+func cloneArchiver(ctx context.Context, log *slog.Logger, archiveDir string, timeout time.Duration, take func(context.Context, string, string) (takenRepo, error), now func() time.Time) discovery.RemoveFunc {
 	archive := func(key string, repo *state.RepoState) (*state.ArchiveEntry, error) {
 		taken, err := take(ctx, key, repo.LocalPath)
 		if err != nil {
@@ -220,7 +220,7 @@ func cloneArchiver(ctx context.Context, log *slog.Logger, archiveDir string, tim
 		defer taken.release()
 		rctx, cancel := ctxutil.WithTimeout(ctx, timeout)
 		defer cancel()
-		entry, err := archiveClone(rctx, log, archiveDir, key, repo.LocalPath)
+		entry, err := archiveClone(rctx, log, archiveDir, key, repo.LocalPath, now())
 		err = ctxutil.TimedOut(rctx, err, "archiving "+repo.LocalPath, timeout, "sync.clone_timeout")
 		switch {
 		case err != nil:
@@ -237,8 +237,8 @@ func cloneArchiver(ctx context.Context, log *slog.Logger, archiveDir string, tim
 // returns its catalog entry, nil when the clone was already gone. A clone
 // moved into the archive counts as archived even when what came after the
 // move failed (see pathutil.MovedError); that is logged.
-func archiveClone(ctx context.Context, log *slog.Logger, archiveDir, key, path string) (*state.ArchiveEntry, error) {
-	archived, err := gitops.ArchiveClone(ctx, path, archiveDir, key)
+func archiveClone(ctx context.Context, log *slog.Logger, archiveDir, key, path string, at time.Time) (*state.ArchiveEntry, error) {
+	archived, err := gitops.ArchiveClone(ctx, path, archiveDir, key, at)
 	if archived == "" {
 		return nil, err
 	}

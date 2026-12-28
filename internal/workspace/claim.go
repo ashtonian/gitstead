@@ -404,8 +404,9 @@ func Vacant(ctx context.Context, spec *Spec, agent string) (bool, error) {
 // archiveDir first; it returns their archives' catalog entries, for the caller
 // to record even when it fails. Fetching, forgetting the pull request the last
 // agent published, and running post_create hooks in what was cleaned are the
-// caller's. ws is the workspace as recorded.
-func (s *Spec) StartAfresh(ctx context.Context, ws *state.WorkspaceState, agent, archiveDir string, used bool) ([]state.ArchiveEntry, error) {
+// caller's. ws is the workspace as recorded, and now names and dates the
+// archives.
+func (s *Spec) StartAfresh(ctx context.Context, ws *state.WorkspaceState, agent, archiveDir string, used bool, now func() time.Time) ([]state.ArchiveEntry, error) {
 	r := s.Replica(agent)
 	if r == nil {
 		err := fmt.Errorf("%s has no replica %s", s.Name, agent)
@@ -423,11 +424,11 @@ func (s *Spec) StartAfresh(ctx context.Context, ws *state.WorkspaceState, agent,
 		rules := reconcile.IgnoredRules(c.Ignored)
 		opts := gitops.FreshStart{
 			Branch: c.Branch, Ref: base, ArchiveDir: archiveDir, ArchiveName: ArchiveName(l), Base: KeeperOf(ctx, c), Repo: c.Repo,
-			Clean: used && c.Ignored.Clean, Ignored: rules,
+			Clean: used && c.Ignored.Clean, Ignored: rules, Now: now,
 		}
 		archived, err := gitops.StartAfresh(ctx, c.Path, opts)
 		if archived != "" {
-			entry := archiveEntry(l, archived, recordedCopyID(ws, l), time.Now())
+			entry := archiveEntry(l, archived, recordedCopyID(ws, l), now())
 			entries = append(entries, entry)
 		}
 		if err == nil && c.Source != "" {

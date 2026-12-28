@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/ashtonian/gitstead/internal/gitops"
 )
@@ -23,7 +24,7 @@ func TestArchiveClone_MovesTheWholeClone(t *testing.T) {
 	tip := mustGit(t, clone, "rev-parse", "HEAD")
 
 	dir := filepath.Join(t.TempDir(), "archive")
-	dest, err := gitops.ArchiveClone(ctx, clone, dir, "github.com/acme/app")
+	dest, err := gitops.ArchiveClone(ctx, clone, dir, "github.com/acme/app", time.Now())
 	if err != nil {
 		t.Fatalf("ArchiveClone: %v", err)
 	}
@@ -69,7 +70,7 @@ func TestArchiveClone_KeepsACloneWithWorktrees(t *testing.T) {
 		t.Fatal(err)
 	}
 	dir := t.TempDir()
-	_, err = gitops.ArchiveClone(ctx, repo, dir, "repo")
+	_, err = gitops.ArchiveClone(ctx, repo, dir, "repo", time.Now())
 	if !errors.Is(err, gitops.ErrHasWorktrees) {
 		t.Fatalf("ArchiveClone = %v, want ErrHasWorktrees", err)
 	}
@@ -83,7 +84,7 @@ func TestArchiveClone_KeepsACloneWithWorktrees(t *testing.T) {
 }
 
 func TestArchiveClone_AlreadyGone(t *testing.T) {
-	dest, err := gitops.ArchiveClone(context.Background(), filepath.Join(t.TempDir(), "gone"), t.TempDir(), "x")
+	dest, err := gitops.ArchiveClone(context.Background(), filepath.Join(t.TempDir(), "gone"), t.TempDir(), "x", time.Now())
 	if err != nil || dest != "" {
 		t.Fatalf("a clone already gone has nothing to archive: dest=%q err=%v", dest, err)
 	}
@@ -94,13 +95,13 @@ func TestDeleteArchive(t *testing.T) {
 	dir := t.TempDir()
 
 	_, clone := remoteAndClone(t)
-	dest, err := gitops.ArchiveClone(ctx, clone, dir, "clone")
+	dest, err := gitops.ArchiveClone(ctx, clone, dir, "clone", time.Now())
 	if err != nil {
 		t.Fatal(err)
 	}
 	_, other := remoteAndClone(t)
 	writeFile(t, filepath.Join(other, "notes.txt"), []byte("untracked\n"))
-	bundle, err := gitops.RemoveClone(ctx, other, dir, "bundle", gitops.RemoveOptions{})
+	bundle, err := gitops.RemoveClone(ctx, other, dir, "bundle", gitops.RemoveOptions{Now: time.Now})
 	if err != nil || bundle == "" {
 		t.Fatalf("RemoveClone = %q, %v", bundle, err)
 	}
@@ -162,7 +163,7 @@ func TestArchiveClone_RefusesASymlink(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	_, err = gitops.ArchiveClone(context.Background(), link, t.TempDir(), "x")
+	_, err = gitops.ArchiveClone(context.Background(), link, t.TempDir(), "x", time.Now())
 	if err == nil || !strings.Contains(err.Error(), "symlink") {
 		t.Fatalf("ArchiveClone of a symlink = %v", err)
 	}

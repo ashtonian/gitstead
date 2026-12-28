@@ -483,7 +483,7 @@ func recordedSpec(env *reconcile.Env, ws *state.WorkspaceState) *Spec {
 // made copies.
 func retireOptions(env *reconcile.Env) RetireOptions {
 	guard := env.Guard()
-	opts := RetireOptions{StateDir: env.StateDir, ArchiveDir: env.ArchiveDir, Timeout: env.CloneTimeout, Guard: guard}
+	opts := RetireOptions{StateDir: env.StateDir, ArchiveDir: env.ArchiveDir, Timeout: env.CloneTimeout, Guard: guard, Now: env.Time}
 	return opts
 }
 

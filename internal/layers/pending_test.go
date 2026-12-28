@@ -41,6 +41,7 @@ var pending = map[string][]string{
 		"gitops.ListBackups",
 		"gitops.NewBackupConfig",
 		"gitops.WithIncludeUntracked",
+		"gitops.WithLogger",
 		"gitops.WithPatchDir",
 		"gitops.WithRetention",
 		"gitops.WithStrategy",
@@ -428,15 +429,6 @@ var pending = map[string][]string{
 	"internal/discovery/token.go": {
 		"context.Background",
 	},
-	"internal/gitops/archive.go": {
-		"time.Now",
-	},
-	"internal/gitops/mirror.go": {
-		"time.Now",
-	},
-	"internal/gitops/repolock.go": {
-		"time.Now",
-	},
 	"internal/hook/hook.go": {
 		"time.Now",
 	},
@@ -450,9 +442,6 @@ var pending = map[string][]string{
 		"time.Now",
 	},
 	"internal/reconcile/reconcile.go": {
-		"time.Now",
-	},
-	"internal/workspace/claim.go": {
 		"time.Now",
 	},
 	"internal/workspace/retire.go": {

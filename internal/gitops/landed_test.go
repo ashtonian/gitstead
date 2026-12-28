@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/ashtonian/gitstead/internal/gitops"
 )
@@ -327,7 +328,7 @@ func TestLandedOnItsBase(t *testing.T) {
 	}
 
 	archives := t.TempDir()
-	opts := gitops.FreshStart{Branch: "agent", Ref: "upstream/main", ArchiveDir: archives, ArchiveName: "app-agent-1"}
+	opts := gitops.FreshStart{Now: time.Now, Branch: "agent", Ref: "upstream/main", ArchiveDir: archives, ArchiveName: "app-agent-1"}
 	mustGit(t, clone, "branch", "-f", "main", base)
 	archived, err := gitops.StartAfresh(ctx, clone, opts)
 	if err != nil || archived != "" {

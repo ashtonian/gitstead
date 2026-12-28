@@ -427,7 +427,7 @@ func backupDirtyCopies(ctx context.Context, rt *Runtime, cfg *config.Config, spe
 		if !gitops.HasGitDir(t.Path) {
 			continue
 		}
-		backup := backupConfigFor(cfg.ResolveForRepo(t.Repo))
+		backup := backupConfigFor(cfg.ResolveForRepo(t.Repo), rt.Logger(ctx))
 		br, err := gitops.Backup(ctx, t.Path, backup)
 		if err != nil {
 			failed[t.Path] = err
@@ -562,7 +562,7 @@ func (c *WSBackupCmd) Run(ctx context.Context, rt *Runtime) error {
 			if !gitops.HasGitDir(cs.Path) {
 				continue
 			}
-			job := copyJobFor(cfg, st, ws, r.Agent, cs, true)
+			job := copyJobFor(cfg, st, ws, r.Agent, cs, true, rt.Logger(ctx))
 			if c.Offsite {
 				job.offsite = copyOffsite(cfg, st, machine, c.Name, cs, job.sshKey)
 			}

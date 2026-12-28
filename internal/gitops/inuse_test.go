@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/ashtonian/gitstead/internal/gitops"
 )
@@ -37,7 +38,7 @@ func TestRemoveClone_KeepsACloneAProcessWorksIn(t *testing.T) {
 	for _, discard := range []bool{false, true} {
 		_, clone := remoteAndClone(t)
 		end := workIn(t, clone)
-		opts := gitops.RemoveOptions{Discard: discard}
+		opts := gitops.RemoveOptions{Now: time.Now, Discard: discard}
 
 		_, err := gitops.RemoveClone(ctx, clone, t.TempDir(), "app", opts)
 

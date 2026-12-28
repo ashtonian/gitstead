@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"maps"
 	"os"
 	"path/filepath"
@@ -381,7 +382,7 @@ func copyRemoteSync(cfg *config.Config, st *state.State, workspace string, c sta
 
 // copyJobFor is the job for a workspace copy, under the policy of the repo
 // it is a copy of, so overrides and accounts apply to copies as to repos.
-func copyJobFor(cfg *config.Config, st *state.State, ws *state.WorkspaceState, agent string, c state.CopyState, backup bool) copyJob {
+func copyJobFor(cfg *config.Config, st *state.State, ws *state.WorkspaceState, agent string, c state.CopyState, backup bool, log *slog.Logger) copyJob {
 	rule := ""
 	repo := st.Repos[c.Repo]
 	if repo != nil {
@@ -394,7 +395,7 @@ func copyJobFor(cfg *config.Config, st *state.State, ws *state.WorkspaceState, a
 		sshKey: cfg.ResolveSSHKey(c.Repo, rule),
 	}
 	if backup && copyCfg.Backup.Enabled {
-		b := backupConfigFor(copyCfg)
+		b := backupConfigFor(copyCfg, log)
 		job.backup = &b
 	}
 	return job
@@ -456,7 +457,7 @@ func (c *RemoteSyncCmd) Run(ctx context.Context, rt *Runtime) error {
 		repoCfg := cfg.ResolveForRepo(key)
 		var backup *gitops.BackupConfig
 		if repoCfg.Backup.Enabled {
-			b := backupConfigFor(repoCfg)
+			b := backupConfigFor(repoCfg, rt.Logger(ctx))
 			backup = &b
 		}
 		job := repoJob(cfg, key, repo, backup)
@@ -464,7 +465,7 @@ func (c *RemoteSyncCmd) Run(ctx context.Context, rt *Runtime) error {
 		jobs = append(jobs, job)
 	}
 	jobs = addCopyJobs(jobs, st, sel, pass, func(ws *state.WorkspaceState, agent string, c state.CopyState) *copyJob {
-		job := copyJobFor(cfg, st, ws, agent, c, true)
+		job := copyJobFor(cfg, st, ws, agent, c, true, rt.Logger(ctx))
 		job.offsite = copyOffsite(cfg, st, machine, ws.Name, c, job.sshKey)
 		selected := &job
 		return selected

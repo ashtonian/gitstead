@@ -3,6 +3,7 @@ package cmd
 import (
 	"context"
 	"fmt"
+	"log/slog"
 	"maps"
 	"slices"
 	"strings"
@@ -13,8 +14,9 @@ import (
 	"github.com/ashtonian/gitstead/internal/state"
 )
 
-// backupConfigFor is the backup configuration a repo resolves to.
-func backupConfigFor(repoCfg *config.Config) gitops.BackupConfig {
+// backupConfigFor is the backup configuration a repo resolves to, logging to
+// log.
+func backupConfigFor(repoCfg *config.Config, log *slog.Logger) gitops.BackupConfig {
 	b := repoCfg.Backup
 	backup := gitops.NewBackupConfig(
 		gitops.WithStrategy(b.Strategy),
@@ -22,6 +24,7 @@ func backupConfigFor(repoCfg *config.Config) gitops.BackupConfig {
 		gitops.WithUntrackedLimits(int64(b.MaxUntrackedFileMB)<<20, int64(b.MaxUntrackedTotalMB)<<20),
 		gitops.WithRetention(gitops.Retention{KeepAll: b.KeepAll, KeepDaily: b.KeepDaily, Max: b.MaxPerCopy}),
 		gitops.WithPatchDir(b.PatchDir),
+		gitops.WithLogger(log),
 	)
 	return backup
 }
@@ -103,7 +106,7 @@ func (c *BackupCmd) Run(ctx context.Context, rt *Runtime) error {
 		if !pass(key, repo) || !repo.Cloned {
 			continue
 		}
-		b := backupConfigFor(cfg.ResolveForRepo(key))
+		b := backupConfigFor(cfg.ResolveForRepo(key), rt.Logger(ctx))
 		jobs = append(jobs, repoJob(cfg, key, repo, &b))
 	}
 	outcomes := runCopies(ctx, rt.Logger(ctx), jobs, cfg.Concurrency)

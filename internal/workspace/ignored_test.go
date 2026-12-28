@@ -6,6 +6,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/ashtonian/gitstead/internal/config"
 	"github.com/ashtonian/gitstead/internal/gitops"
@@ -116,7 +117,7 @@ func TestStartAfresh_IgnoredFiles(t *testing.T) {
 			if !isVacant(t, spec, "agent-1") {
 				t.Fatal("ignored files hold the replica as work")
 			}
-			archives, err := spec.StartAfresh(context.Background(), ws, "agent-1", t.TempDir(), tt.used)
+			archives, err := spec.StartAfresh(context.Background(), ws, "agent-1", t.TempDir(), tt.used, time.Now)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -145,7 +146,7 @@ func TestRetire_ReportsIgnoredFiles(t *testing.T) {
 	writeFile(t, filepath.Join(path, "debug.log"), "log\n")
 	ws := w.st.Workspaces["app"]
 	spec := workspace.FromState(w.cfg, w.st, ws)
-	opts := workspace.RetireOptions{StateDir: w.st.Dir(), ArchiveDir: w.cfg.Backup.ArchiveDir}
+	opts := workspace.RetireOptions{StateDir: w.st.Dir(), ArchiveDir: w.cfg.Backup.ArchiveDir, Now: time.Now}
 	r := workspace.Retire(context.Background(), spec, ws, "agent-1", nil, opts)
 	found := r.Ignored[path]
 	if found.Files != 2 || len(found.Keep) != 1 || found.Keep[0] != ".env" {

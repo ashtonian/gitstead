@@ -19,7 +19,7 @@ func TestMirror(t *testing.T) {
 	mustGit(t, clone, "push", "-q", "origin", "HEAD:refs/heads/doomed", "HEAD:refs/tags/v1", "HEAD:refs/pull/1/head")
 	path := filepath.Join(t.TempDir(), "mirrors", "local", "remote.git")
 
-	created, err := gitops.Mirror(ctx, remote, path, gitops.MirrorOptions{})
+	created, err := gitops.Mirror(ctx, remote, path, gitops.MirrorOptions{Now: time.Now})
 	if err != nil || !created {
 		t.Fatalf("Mirror = %v, %v; want created", created, err)
 	}
@@ -40,7 +40,7 @@ func TestMirror(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	created, err = gitops.Mirror(ctx, moved, path, gitops.MirrorOptions{})
+	created, err = gitops.Mirror(ctx, moved, path, gitops.MirrorOptions{Now: time.Now})
 	if err != nil || created {
 		t.Fatalf("update = %v, %v", created, err)
 	}
@@ -61,7 +61,7 @@ func TestMirror(t *testing.T) {
 // Something at the mirror's path that isn't a mirror is left alone.
 func TestMirror_RefusesWhatIsntAMirror(t *testing.T) {
 	remote, clone := remoteAndClone(t)
-	_, err := gitops.Mirror(context.Background(), remote, clone, gitops.MirrorOptions{})
+	_, err := gitops.Mirror(context.Background(), remote, clone, gitops.MirrorOptions{Now: time.Now})
 	if !errors.Is(err, gitops.ErrNotAMirror) {
 		t.Fatalf("Mirror over a working clone = %v, want ErrNotAMirror", err)
 	}
@@ -77,7 +77,7 @@ func TestMirror_LFS(t *testing.T) {
 		t.Skip("git-lfs is not installed")
 	}
 	path := filepath.Join(t.TempDir(), "remote.git")
-	_, err := gitops.Mirror(context.Background(), f.url, path, gitops.MirrorOptions{LFS: true})
+	_, err := gitops.Mirror(context.Background(), f.url, path, gitops.MirrorOptions{LFS: true, Now: time.Now})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -106,13 +106,13 @@ func TestMirror_NeverPrunes(t *testing.T) {
 			remote, clone := remoteAndClone(t)
 			mustGit(t, clone, "push", "-q", "origin", "HEAD:refs/heads/precious", "HEAD:refs/tags/v1")
 			path := filepath.Join(t.TempDir(), "app.git")
-			_, err := gitops.Mirror(ctx, remote, path, gitops.MirrorOptions{})
+			_, err := gitops.Mirror(ctx, remote, path, gitops.MirrorOptions{Now: time.Now})
 			if err != nil {
 				t.Fatal(err)
 			}
 			mustGit(t, path, "config", setting, "true")
 			mustGit(t, clone, "push", "-q", "origin", ":refs/heads/precious", ":refs/tags/v1")
-			_, err = gitops.Mirror(ctx, remote, path, gitops.MirrorOptions{})
+			_, err = gitops.Mirror(ctx, remote, path, gitops.MirrorOptions{Now: time.Now})
 			if err != nil {
 				t.Fatal(err)
 			}

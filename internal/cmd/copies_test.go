@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -172,7 +173,7 @@ func TestSyncJobs(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		jobs, _ := c.jobs(cfg, st, pass, "laptop-1a2b3c")
+		jobs, _ := c.jobs(cfg, st, pass, "laptop-1a2b3c", slog.New(slog.DiscardHandler))
 		var out []string
 		for _, j := range jobs {
 			label := j.label

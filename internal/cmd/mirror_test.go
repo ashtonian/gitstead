@@ -6,6 +6,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"testing"
+	"time"
 
 	"github.com/ashtonian/gitstead/internal/gitops"
 )
@@ -31,12 +32,13 @@ func TestRunMirror_FollowsARename(t *testing.T) {
 		}
 	}
 	old := filepath.Join(root, "mirrors", "github.com", "acme", "old.git")
-	_, err := gitops.Mirror(ctx, remote, old, gitops.MirrorOptions{})
+	_, err := gitops.Mirror(ctx, remote, old, gitops.MirrorOptions{Now: time.Now})
 	if err != nil {
 		t.Fatal(err)
 	}
 	renamed := filepath.Join(root, "mirrors", "github.com", "acme", "new.git")
-	o := runMirror(ctx, mirrorJob{key: "github.com/acme/new", url: remote, path: renamed, from: old})
+	opts := gitops.MirrorOptions{Now: time.Now}
+	o := runMirror(ctx, mirrorJob{key: "github.com/acme/new", url: remote, path: renamed, from: old, opts: opts})
 	if o.err != nil || o.created {
 		t.Fatalf("runMirror = created %v, %v; want an update of the moved mirror", o.created, o.err)
 	}

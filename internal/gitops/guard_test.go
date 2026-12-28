@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+	"time"
 
 	"github.com/ashtonian/gitstead/internal/gitops"
 	"github.com/ashtonian/gitstead/internal/pathutil"
@@ -25,7 +26,7 @@ func TestRemoveClone_KeepsACloneHoldingAKeptFolder(t *testing.T) {
 		}
 		archives := t.TempDir()
 		guard := pathutil.NewGuard(nil, []string{clone, inner})
-		opts := gitops.RemoveOptions{Discard: discard, Guard: guard}
+		opts := gitops.RemoveOptions{Now: time.Now, Discard: discard, Guard: guard}
 
 		archived, err := gitops.RemoveClone(ctx, clone, archives, "app", opts)
 

@@ -127,7 +127,7 @@ func (c *SyncCmd) Run(ctx context.Context, rt *Runtime) error {
 			return err
 		}
 	}
-	jobs, skippedRecent := c.jobs(cfg, st, pass, machine)
+	jobs, skippedRecent := c.jobs(cfg, st, pass, machine, rt.Logger(ctx))
 	// Repos first: workspace clones are refreshed from what their repo's
 	// clone just fetched.
 	repoJobs, copyJobs := splitJobs(jobs)
@@ -198,7 +198,7 @@ func (c *SyncCmd) Run(ctx context.Context, rt *Runtime) error {
 	// Mirrors after fetches, which a slow mirror mustn't hold up.
 	mirrored := 0
 	if !c.NoFetch {
-		jobs, _ := mirrorJobs(cfg, st, pass, c.Force)
+		jobs, _ := mirrorJobs(cfg, st, pass, c.Force, rt.Now)
 		mirrors := runMirrors(ctx, jobs, cfg.Concurrency)
 		doc.Mirrors = mirrorsJSON(mirrors)
 		recordMirrorsErr := recordMirrors(ctx, cfg, st, mirrors)
@@ -444,8 +444,9 @@ func hookLogNames(st *state.State) []string {
 // copies of selected repos (all of them when nothing is selected). Repos
 // fetched within min_fetch_interval are not fetched again; stale ones are
 // only backed up. Workspace clones are refreshed from their repo's clone
-// instead of fetched; worktrees share their repo's fetch.
-func (c *SyncCmd) jobs(cfg *config.Config, st *state.State, pass func(string, *state.RepoState) bool, machine string) (jobs []copyJob, skippedRecent int) {
+// instead of fetched; worktrees share their repo's fetch. Their backups log
+// to log.
+func (c *SyncCmd) jobs(cfg *config.Config, st *state.State, pass func(string, *state.RepoState) bool, machine string, log *slog.Logger) (jobs []copyJob, skippedRecent int) {
 	for _, key := range slices.Sorted(maps.Keys(st.Repos)) {
 		repo := st.Repos[key]
 		if !pass(key, repo) || !repo.Cloned {
@@ -457,7 +458,7 @@ func (c *SyncCmd) jobs(cfg *config.Config, st *state.State, pass func(string, *s
 		repoCfg := cfg.ResolveForRepo(key)
 		var backup *gitops.BackupConfig
 		if !c.NoBackup && repoCfg.Backup.Enabled {
-			b := backupConfigFor(repoCfg)
+			b := backupConfigFor(repoCfg, log)
 			backup = &b
 		}
 		job := repoJob(cfg, key, repo, backup)
@@ -482,7 +483,7 @@ func (c *SyncCmd) jobs(cfg *config.Config, st *state.State, pass func(string, *s
 	// uncommitted work -- what workspaces exist to keep -- would be
 	// unprotected by the scheduled run.
 	jobs = addCopyJobs(jobs, st, reconcile.Selection{Repos: c.Repos, Tag: c.Tag, Set: c.Set}, pass, func(ws *state.WorkspaceState, agent string, cs state.CopyState) *copyJob {
-		job := copyJobFor(cfg, st, ws, agent, cs, !c.NoBackup)
+		job := copyJobFor(cfg, st, ws, agent, cs, !c.NoBackup, log)
 		policy := copyRemoteSync(cfg, st, ws.Name, cs)
 		if policy.Enabled && machine != "" {
 			job.offsite = offsiteFor(cfg, policy, machine, copyIdentity(st, cs), job.sshKey, cs.OffsiteStatus)

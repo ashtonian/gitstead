@@ -42,7 +42,7 @@ func (c *MirrorCmd) Run(ctx context.Context, rt *Runtime) error {
 	if err != nil {
 		return err
 	}
-	jobs, recent := mirrorJobs(cfg, st, pass, c.Force)
+	jobs, recent := mirrorJobs(cfg, st, pass, c.Force, rt.Now)
 	if len(jobs) == 0 && recent == 0 {
 		fmt.Fprintln(rt.Out, "No repo to mirror: turn mirror.enabled on, or mirror some with accounts[].mirror or overrides[].mirror.")
 		err = rt.finish(map[string]any{"mirrors": []mirrorJSON{}, "skipped_recent": 0}, nil)
@@ -93,20 +93,20 @@ type mirrorOutcome struct {
 // mirrorJobs lists the mirrors due: of each selected repo mirroring is on
 // for, last updated more than mirror.interval ago or failing (any, with
 // force). A stale repo's upstream is gone, so its mirror is left as it was.
-func mirrorJobs(cfg *config.Config, st *state.State, pass func(string, *state.RepoState) bool, force bool) (jobs []mirrorJob, recent int) {
+func mirrorJobs(cfg *config.Config, st *state.State, pass func(string, *state.RepoState) bool, force bool, now func() time.Time) (jobs []mirrorJob, recent int) {
 	for _, key := range slices.Sorted(maps.Keys(st.Repos)) {
 		repo := st.Repos[key]
 		m := cfg.MirrorFor(key, repo.DiscoveredBy)
 		if !m.Enabled || !pass(key, repo) || repo.CloneURL == "" || repo.Status == "stale" {
 			continue
 		}
-		if !force && repo.LastMirrorError == "" && !repo.LastMirror.IsZero() && time.Since(repo.LastMirror) < cfg.Mirror.Interval {
+		if !force && repo.LastMirrorError == "" && !repo.LastMirror.IsZero() && now().Sub(repo.LastMirror) < cfg.Mirror.Interval {
 			recent++
 			continue
 		}
 		job := mirrorJob{
 			key: key, url: repo.CloneURL, path: cfg.MirrorPath(key), from: repo.MirrorPath,
-			opts: gitops.MirrorOptions{LFS: m.LFS, KeepRewritten: cfg.Mirror.KeepRewritten}, timeout: cfg.Sync.CloneTimeout,
+			opts: gitops.MirrorOptions{LFS: m.LFS, KeepRewritten: cfg.Mirror.KeepRewritten, Now: now}, timeout: cfg.Sync.CloneTimeout,
 		}
 		if !repourl.IsHTTP(repo.CloneURL) {
 			job.opts.SSHKey = cfg.ResolveSSHKey(key, repo.DiscoveredBy)

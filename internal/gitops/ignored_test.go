@@ -7,6 +7,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/ashtonian/gitstead/internal/gitops"
 )
@@ -214,7 +215,7 @@ func TestCarryIgnored_Submodules(t *testing.T) {
 	// Changed there, it is kept in the submodule's own archive, and restored
 	// into the submodule.
 	put(t, path, "lib/.env", "LIB=2\n")
-	archived, err := gitops.RemoveClone(ctx, path, t.TempDir(), "app", gitops.RemoveOptions{Base: source})
+	archived, err := gitops.RemoveClone(ctx, path, t.TempDir(), "app", gitops.RemoveOptions{Now: time.Now, Base: source})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -273,7 +274,7 @@ func TestRemove_KeepsIgnoredFiles(t *testing.T) {
 				head := mustGit(t, path, "rev-parse", "HEAD")
 
 				dir := t.TempDir()
-				archived, err := kind.remove(source, path, dir, gitops.RemoveOptions{})
+				archived, err := kind.remove(source, path, dir, gitops.RemoveOptions{Now: time.Now})
 				if err != nil {
 					t.Fatal(err)
 				}
@@ -330,9 +331,9 @@ func TestRemoveClone_IgnoredFilesNotKept(t *testing.T) {
 		env  string
 		opts gitops.RemoveOptions
 	}{
-		{"as the base has it", "SHARED=1\n", gitops.RemoveOptions{}},
-		{"keep names none", "MINE=1\n", gitops.RemoveOptions{Ignored: gitops.IgnoredRules{Keep: &[]string{}}}},
-		{"over the limit", "MINE=1\n", gitops.RemoveOptions{Ignored: gitops.IgnoredRules{KeepMaxBytes: 3}}},
+		{"as the base has it", "SHARED=1\n", gitops.RemoveOptions{Now: time.Now}},
+		{"keep names none", "MINE=1\n", gitops.RemoveOptions{Now: time.Now, Ignored: gitops.IgnoredRules{Keep: &[]string{}}}},
+		{"over the limit", "MINE=1\n", gitops.RemoveOptions{Now: time.Now, Ignored: gitops.IgnoredRules{KeepMaxBytes: 3}}},
 		{"discarded", "MINE=1\n", gitops.RemoveOptions{Discard: true}},
 	}
 	for _, tt := range tests {
@@ -371,7 +372,7 @@ func TestRemoveClone_KeepsACopyWhoseFilesCannotBeKept(t *testing.T) {
 		t.Fatal(err)
 	}
 	dir := t.TempDir()
-	_, err = gitops.RemoveClone(ctx, path, dir, "app", gitops.RemoveOptions{Base: source})
+	_, err = gitops.RemoveClone(ctx, path, dir, "app", gitops.RemoveOptions{Now: time.Now, Base: source})
 	if err == nil {
 		t.Error("RemoveClone deleted a file it couldn't keep")
 	}
@@ -395,7 +396,7 @@ func TestRestoreArchive_FetchesTheHeadItsBaseLacks(t *testing.T) {
 	commitFile(t, path, "pushed.txt", "pushed\n")
 	mustGit(t, path, "push", "-q", "origin", "HEAD:refs/heads/agent")
 	put(t, path, ".env", "MINE=1\n")
-	archived, err := gitops.RemoveClone(ctx, path, t.TempDir(), "app", gitops.RemoveOptions{Base: source})
+	archived, err := gitops.RemoveClone(ctx, path, t.TempDir(), "app", gitops.RemoveOptions{Now: time.Now, Base: source})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -425,7 +426,7 @@ func TestStartAfresh_Clean(t *testing.T) {
 			// A repository inside an ignored folder may hold work.
 			nested := filepath.Join(path, "node_modules", "nested")
 			mustGit(t, path, "init", "-q", nested)
-			opts := gitops.FreshStart{Branch: "agent", Ref: "origin/main", ArchiveDir: t.TempDir(), ArchiveName: "app", Base: source, Clean: clean}
+			opts := gitops.FreshStart{Now: time.Now, Branch: "agent", Ref: "origin/main", ArchiveDir: t.TempDir(), ArchiveName: "app", Base: source, Clean: clean}
 			archived, err := gitops.StartAfresh(ctx, path, opts)
 			if err != nil {
 				t.Fatal(err)

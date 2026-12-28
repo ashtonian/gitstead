@@ -11,6 +11,7 @@ import (
 	"reflect"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/ashtonian/gitstead/internal/gitops"
 )
@@ -444,7 +445,7 @@ func TestInspectUniqueWork_TagsOfTheRepoItWasMadeFrom(t *testing.T) {
 			if landed != (tt.work == 0) {
 				t.Errorf("Landed = %v with %d commits of its own", landed, tt.work)
 			}
-			archived, err := gitops.RemoveClone(ctx, clone, t.TempDir(), "copy", gitops.RemoveOptions{Base: source})
+			archived, err := gitops.RemoveClone(ctx, clone, t.TempDir(), "copy", gitops.RemoveOptions{Now: time.Now, Base: source})
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -638,7 +639,7 @@ func TestRemoveClone_ArchiveRestoresWithoutTheUpstream(t *testing.T) {
 	featureTip := mustGit(t, clone, "rev-parse", "feature")
 
 	archiveDir := t.TempDir()
-	bundle, err := gitops.RemoveClone(ctx, clone, archiveDir, "github.com/acme/app", gitops.RemoveOptions{})
+	bundle, err := gitops.RemoveClone(ctx, clone, archiveDir, "github.com/acme/app", gitops.RemoveOptions{Now: time.Now})
 	if err != nil {
 		t.Fatalf("RemoveClone: %v", err)
 	}
@@ -704,7 +705,7 @@ func TestRemoveClone_ArchiveOfAShallowClone(t *testing.T) {
 	writeFile(t, filepath.Join(clone, "draft.txt"), []byte("draft\n"))
 	head := mustGit(t, clone, "rev-parse", "HEAD")
 
-	bundle, err := gitops.RemoveClone(ctx, clone, filepath.Join(root, "archive"), "shallow", gitops.RemoveOptions{})
+	bundle, err := gitops.RemoveClone(ctx, clone, filepath.Join(root, "archive"), "shallow", gitops.RemoveOptions{Now: time.Now})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -763,7 +764,7 @@ func TestRemoveClone_ArchivesAStashItsLogLacks(t *testing.T) {
 			}
 			mustGit(t, clone, tt.drop...)
 
-			bundle, err := gitops.RemoveClone(ctx, clone, t.TempDir(), "app", gitops.RemoveOptions{})
+			bundle, err := gitops.RemoveClone(ctx, clone, t.TempDir(), "app", gitops.RemoveOptions{Now: time.Now})
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -817,7 +818,7 @@ func TestRemoveClone_ArchivesTagOnlyCommits(t *testing.T) {
 	mustGit(t, clone, "tag", "saved-work")
 	mustGit(t, clone, "reset", "-q", "--hard", "origin/main")
 
-	bundle, err := gitops.RemoveClone(ctx, clone, t.TempDir(), "app", gitops.RemoveOptions{})
+	bundle, err := gitops.RemoveClone(ctx, clone, t.TempDir(), "app", gitops.RemoveOptions{Now: time.Now})
 	if err != nil || bundle == "" {
 		t.Fatalf("RemoveClone = %q, %v; want an archive of the tagged commit", bundle, err)
 	}
@@ -858,7 +859,7 @@ func TestRemoveClone_KeepsAcloneGitIsBusyIn(t *testing.T) {
 			t.Run(fmt.Sprintf("%s/discard=%v", tt.name, discard), func(t *testing.T) {
 				_, clone := remoteAndClone(t)
 				tt.busy(t, filepath.Join(clone, ".git"))
-				_, err := gitops.RemoveClone(context.Background(), clone, t.TempDir(), "app", gitops.RemoveOptions{Discard: discard})
+				_, err := gitops.RemoveClone(context.Background(), clone, t.TempDir(), "app", gitops.RemoveOptions{Now: time.Now, Discard: discard})
 				if !errors.Is(err, gitops.ErrBusy) {
 					t.Fatalf("RemoveClone = %v, want ErrBusy", err)
 				}
@@ -895,7 +896,7 @@ func TestRemoveClone_BundleLeansOnItsBase(t *testing.T) {
 		copyPath := newCopy(t)
 		commitFile(t, copyPath, "agent.txt", "work\n")
 		tip := mustGit(t, copyPath, "rev-parse", "HEAD")
-		bundle, err := gitops.RemoveClone(ctx, copyPath, t.TempDir(), "copy", gitops.RemoveOptions{Base: base, Repo: "example.com/o/app"})
+		bundle, err := gitops.RemoveClone(ctx, copyPath, t.TempDir(), "copy", gitops.RemoveOptions{Now: time.Now, Base: base, Repo: "example.com/o/app"})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -924,7 +925,7 @@ func TestRemoveClone_BundleLeansOnItsBase(t *testing.T) {
 		commitFile(t, copyPath, "agent.txt", "work\n")
 		tip := mustGit(t, copyPath, "rev-parse", "HEAD")
 
-		bundle, err := gitops.RemoveClone(ctx, copyPath, t.TempDir(), "copy", gitops.RemoveOptions{Base: base})
+		bundle, err := gitops.RemoveClone(ctx, copyPath, t.TempDir(), "copy", gitops.RemoveOptions{Now: time.Now, Base: base})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -958,7 +959,7 @@ func TestRemoveClone_BundleLeansOnItsBase(t *testing.T) {
 		mustGit(t, unnamed, "remote", "set-head", "origin", "--delete")
 		mustGit(t, unnamed, "switch", "-q", "-c", "topic", "--track", "main")
 
-		bundle, err := gitops.RemoveClone(ctx, copyPath, t.TempDir(), "copy", gitops.RemoveOptions{Base: unnamed})
+		bundle, err := gitops.RemoveClone(ctx, copyPath, t.TempDir(), "copy", gitops.RemoveOptions{Now: time.Now, Base: unnamed})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -983,7 +984,7 @@ func TestRemoveClone_KeepHistoryArchivesAcleanClone(t *testing.T) {
 	ctx := context.Background()
 	remote, clone := remoteAndClone(t)
 	tip := mustGit(t, clone, "rev-parse", "HEAD")
-	bundle, err := gitops.RemoveClone(ctx, clone, t.TempDir(), "app", gitops.RemoveOptions{KeepHistory: true})
+	bundle, err := gitops.RemoveClone(ctx, clone, t.TempDir(), "app", gitops.RemoveOptions{Now: time.Now, KeepHistory: true})
 	if err != nil || bundle == "" {
 		t.Fatalf("RemoveClone = %q, %v; want an archive", bundle, err)
 	}
@@ -1004,7 +1005,7 @@ func TestRemoveClone_KeepHistoryArchivesAcleanClone(t *testing.T) {
 
 func TestRemoveClone_NothingUniqueNeedsNoArchive(t *testing.T) {
 	_, clone := remoteAndClone(t)
-	bundle, err := gitops.RemoveClone(context.Background(), clone, t.TempDir(), "x", gitops.RemoveOptions{})
+	bundle, err := gitops.RemoveClone(context.Background(), clone, t.TempDir(), "x", gitops.RemoveOptions{Now: time.Now})
 	if err != nil || bundle != "" {
 		t.Fatalf("clean pushed clone: bundle=%q err=%v", bundle, err)
 	}
@@ -1021,7 +1022,7 @@ func TestRemoveClone_UninspectableIsKept(t *testing.T) {
 		t.Fatal(err)
 	}
 	writeFile(t, filepath.Join(dir, "precious.txt"), []byte("keep\n"))
-	_, err = gitops.RemoveClone(context.Background(), dir, t.TempDir(), "x", gitops.RemoveOptions{})
+	_, err = gitops.RemoveClone(context.Background(), dir, t.TempDir(), "x", gitops.RemoveOptions{Now: time.Now})
 	if err == nil {
 		t.Fatal("RemoveClone must fail when it cannot inspect the directory")
 	}
@@ -1040,7 +1041,7 @@ func TestRemoveClone_NestedRepoIsKept(t *testing.T) {
 	mustGit(t, clone, "init", "-q", nested)
 	writeFile(t, filepath.Join(nested, "only-copy.txt"), []byte("x"))
 
-	_, err := gitops.RemoveClone(context.Background(), clone, t.TempDir(), "x", gitops.RemoveOptions{})
+	_, err := gitops.RemoveClone(context.Background(), clone, t.TempDir(), "x", gitops.RemoveOptions{Now: time.Now})
 	if err == nil {
 		t.Fatal("RemoveClone must refuse a clone holding a nested repository")
 	}
@@ -1052,14 +1053,14 @@ func TestRemoveClone_NestedRepoIsKept(t *testing.T) {
 
 func TestRemoveClone_AlreadyGoneIsRemoved(t *testing.T) {
 	gone := filepath.Join(t.TempDir(), "a", "b", "gone")
-	bundle, err := gitops.RemoveClone(context.Background(), gone, t.TempDir(), "x", gitops.RemoveOptions{})
+	bundle, err := gitops.RemoveClone(context.Background(), gone, t.TempDir(), "x", gitops.RemoveOptions{Now: time.Now})
 	if err != nil || bundle != "" {
 		t.Fatalf("a clone already gone counts as removed: bundle=%q err=%v", bundle, err)
 	}
 }
 
 func TestRemoveClone_RefusesRelativePath(t *testing.T) {
-	_, err := gitops.RemoveClone(context.Background(), "repo", t.TempDir(), "x", gitops.RemoveOptions{})
+	_, err := gitops.RemoveClone(context.Background(), "repo", t.TempDir(), "x", gitops.RemoveOptions{Now: time.Now})
 	if err == nil {
 		t.Fatal("RemoveClone must refuse a relative path")
 	}
@@ -1079,7 +1080,7 @@ func TestRemoveWorktree_KeepsBranchAndArchivesWorkingTree(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	bundle, err := gitops.RemoveWorktree(ctx, source, wt, t.TempDir(), "app-agent-1", gitops.RemoveOptions{})
+	bundle, err := gitops.RemoveWorktree(ctx, source, wt, t.TempDir(), "app-agent-1", gitops.RemoveOptions{Now: time.Now})
 	if err != nil {
 		t.Fatalf("RemoveWorktree: %v", err)
 	}
@@ -1217,7 +1218,7 @@ func TestRemoveClone_ArchivesSubmoduleWork(t *testing.T) {
 		t.Fatalf("work = %+v", work)
 	}
 	archive := filepath.Join(root, "archive")
-	path, err := gitops.RemoveClone(ctx, clone, archive, "super", gitops.RemoveOptions{})
+	path, err := gitops.RemoveClone(ctx, clone, archive, "super", gitops.RemoveOptions{Now: time.Now})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1268,7 +1269,7 @@ func TestRemoveClone_KeepsLFSObjects(t *testing.T) {
 	writeFile(t, filepath.Join(objects, "abcd1234"), []byte("big file\n"))
 	writeFile(t, filepath.Join(clone, "wip.txt"), []byte("wip\n"))
 
-	path, err := gitops.RemoveClone(ctx, clone, filepath.Join(t.TempDir(), "archive"), "app", gitops.RemoveOptions{})
+	path, err := gitops.RemoveClone(ctx, clone, filepath.Join(t.TempDir(), "archive"), "app", gitops.RemoveOptions{Now: time.Now})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1291,7 +1292,7 @@ func TestRemoveClone_ArchiveKeepsNoCredentials(t *testing.T) {
 	_, clone := remoteAndClone(t)
 	writeFile(t, filepath.Join(clone, "wip.txt"), []byte("wip\n"))
 	mustGit(t, clone, "remote", "add", "backup", "https://alice:not-a-real-token@example.invalid/o/r.git")
-	bundle, err := gitops.RemoveClone(ctx, clone, t.TempDir(), "app", gitops.RemoveOptions{})
+	bundle, err := gitops.RemoveClone(ctx, clone, t.TempDir(), "app", gitops.RemoveOptions{Now: time.Now})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1315,7 +1316,7 @@ func TestRestoreArchive_FailureLeavesNothing(t *testing.T) {
 	commitFile(t, copyPath, "agent.txt", "work\n")
 	mustGit(t, copyPath, "remote", "remove", "origin")
 	mustGit(t, copyPath, "remote", "add", "origin", filepath.Join(t.TempDir(), "gone.git"))
-	bundle, err := gitops.RemoveClone(ctx, copyPath, t.TempDir(), "copy", gitops.RemoveOptions{Base: base})
+	bundle, err := gitops.RemoveClone(ctx, copyPath, t.TempDir(), "copy", gitops.RemoveOptions{Now: time.Now, Base: base})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1361,7 +1362,7 @@ func TestRestoreArchive_UnbornBranch(t *testing.T) {
 	writeFile(t, filepath.Join(clone, "staged.txt"), []byte("staged\n"))
 	mustGit(t, clone, "add", "staged.txt")
 	writeFile(t, filepath.Join(clone, "untracked.txt"), []byte("untracked\n"))
-	bundle, err := gitops.RemoveClone(ctx, clone, t.TempDir(), "app", gitops.RemoveOptions{})
+	bundle, err := gitops.RemoveClone(ctx, clone, t.TempDir(), "app", gitops.RemoveOptions{Now: time.Now})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1412,7 +1413,7 @@ func TestRestoreArchive_NestedSubmodules(t *testing.T) {
 	mustGit(t, top, "push", "-q", "origin", "HEAD:main")
 	writeFile(t, filepath.Join(top, "mid", "leaf", "leaf.txt"), []byte("edited deep down\n"))
 
-	path, err := gitops.RemoveClone(ctx, top, filepath.Join(root, "archive"), "top", gitops.RemoveOptions{})
+	path, err := gitops.RemoveClone(ctx, top, filepath.Join(root, "archive"), "top", gitops.RemoveOptions{Now: time.Now})
 	if err != nil {
 		t.Fatal(err)
 	}
