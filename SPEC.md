@@ -2025,7 +2025,7 @@ All dependencies pinned to latest stable versions at build time. No go-git.
 - **CI** (`.github/workflows/ci.yml`, on pushes and pull requests to
   `master`, nightly at 04:51 UTC and by hand): build, vet, gofmt, race tests;
   the e2e module against a Forgejo container; govulncheck; golangci-lint; and
-  the image. A `scope` job ([go-ci-actions scope](https://github.com/ashtonian/go-ci-actions#change-scope))
+  the image. A `scope` job ([go-ci-actions scope](https://github.com/ashtonian/go-ci-actions/blob/main/docs/scope.md))
   runs only the jobs a change needs, over the packages it affects: the
   changed packages plus every package that imports one. e2e and the image
   run when the binary (the root package) is affected or their own files
@@ -2041,12 +2041,15 @@ All dependencies pinned to latest stable versions at build time. No go-git.
   linux/arm64 and pushes `ghcr.io/ashtonian/gitstead:edge` with the
   workflow's own token. The binaries are cross-compiled on the runner with
   its remote build cache. A pull request's run ends by recording a receipt of the tested merge tree and
-  the jobs that passed ([go-ci-actions acceptance](https://github.com/ashtonian/go-ci-actions#push-acceptance)).
+  the jobs that passed ([go-ci-actions acceptance](https://github.com/ashtonian/go-ci-actions/blob/main/docs/acceptance.md)).
   The push that merges it skips every check its own scope selects that
-  passed on the same tree, when the commit it merges onto has a green run,
-  and publishes `:edge` when the image's inputs changed. A red parent, a
-  squash or rebase merge, a direct push, a re-run or a pull request run older
-  than six hours runs its scoped checks. A newer push to a
+  passed on the same tree over at least the packages the push needs, and
+  publishes `:edge` when the image's inputs changed. When another merge
+  landed first, the pull request's run checked its head merged into an older
+  `master`, and a check is skipped only when what differs between the two
+  trees leaves its packages alone. A squash or rebase merge, a direct push,
+  a re-run or a pull request run older than six hours runs its scoped
+  checks. A newer push to a
   pull request cancels its run in progress.
 - **Release** (`.github/workflows/release.yml`, on a `v*` tag): the race
   tests, then GoReleaser publishes the archives and checksums, the Homebrew
