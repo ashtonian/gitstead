@@ -108,15 +108,12 @@ func (c *WSCreateCmd) Run(ctx context.Context, rt *Runtime) error {
 }
 
 func (c *WSCreateCmd) create(ctx context.Context, rt *Runtime) error {
-	cfg, err := rt.LoadConfig(ctx)
+	s, err := open(ctx, rt)
 	if err != nil {
 		return err
 	}
-	st, err := rt.LoadState()
-	if err != nil {
-		return err
-	}
-	service := rt.workspaces(ctx, cfg, st)
+	cfg, st := s.cfg, s.st
+	service := rt.workspaces(s)
 	declared := cfg.FindWorkspace(c.Name) != nil
 	if !c.flags() {
 		if c.Save {
@@ -142,11 +139,11 @@ func (c *WSCreateCmd) create(ctx context.Context, rt *Runtime) error {
 		if err != nil {
 			return err
 		}
-		rt.useConfig(cfg)
+		s.useConfig(rt, cfg)
 		if !rt.Quiet {
 			fmt.Fprintf(rt.Out, "Saved workspace %q to config.\n", c.Name)
 		}
-		ensured := rt.workspaces(ctx, cfg, st).Ensure(ctx, c.Name)
+		ensured := rt.workspaces(s).Ensure(ctx, c.Name)
 		err = reportEnsured(rt, ensured)
 		return err
 	}
@@ -169,20 +166,17 @@ type WSEnsureCmd struct {
 }
 
 func (c *WSEnsureCmd) Run(ctx context.Context, rt *Runtime) error {
-	cfg, err := rt.LoadConfig(ctx)
+	s, err := open(ctx, rt)
 	if err != nil {
 		return err
 	}
-	st, err := rt.LoadState()
-	if err != nil {
-		return err
-	}
+	cfg, st := s.cfg, s.st
 	unknown := c.Name != "" && st.Workspaces[c.Name] == nil && cfg.FindWorkspace(c.Name) == nil
 	if unknown {
 		err = fmt.Errorf("workspace %q is neither declared in config nor recorded", c.Name)
 		return err
 	}
-	ensured := rt.workspaces(ctx, cfg, st).Ensure(ctx, c.Name)
+	ensured := rt.workspaces(s).Ensure(ctx, c.Name)
 	err = rt.finishChanges(reportEnsured(rt, ensured))
 	return err
 }
@@ -208,19 +202,19 @@ type WSAdoptCmd struct {
 }
 
 func (c *WSAdoptCmd) Run(ctx context.Context, rt *Runtime) error {
-	cfg, err := rt.LoadConfig(ctx)
+	s, err := openConfig(ctx, rt)
 	if err != nil {
 		return err
 	}
-	err = cfg.CheckWorkspace(config.Workspace{Name: c.Name, Path: c.Dir})
+	err = s.cfg.CheckWorkspace(config.Workspace{Name: c.Name, Path: c.Dir})
 	if err != nil {
 		return err
 	}
-	st, err := rt.LoadState()
+	s, err = open(ctx, rt)
 	if err != nil {
 		return err
 	}
-	ws, err := rt.workspaces(ctx, cfg, st).Adopt(ctx, c.Name, c.Dir)
+	ws, err := rt.workspaces(s).Adopt(ctx, c.Name, c.Dir)
 	if err != nil {
 		return err
 	}
@@ -240,11 +234,12 @@ func (c *WSAdoptCmd) Run(ctx context.Context, rt *Runtime) error {
 type WSListCmd struct{}
 
 func (c *WSListCmd) Run(ctx context.Context, rt *Runtime) error {
-	st, err := rt.LoadState()
+	_, err := openState(rt)
 	if err != nil {
 		return err
 	}
-	cfg, _ := rt.LoadConfig(ctx) // best-effort: list declared-but-not-created too
+	s, _ := openConfig(ctx, rt) // without one, those declared but not created aren't listed
+	cfg, st := s.cfg, s.st
 
 	names := map[string]bool{}
 	for n := range st.Workspaces {
@@ -340,16 +335,13 @@ type WSRemoveCmd struct {
 }
 
 func (c *WSRemoveCmd) Run(ctx context.Context, rt *Runtime) error {
-	cfg, err := rt.LoadConfig(ctx)
-	if err != nil {
-		return err
-	}
 	// Unlocked through the prompt and the removals; recording them is one
 	// locked write at the end.
-	st, err := rt.LoadState()
+	s, err := open(ctx, rt)
 	if err != nil {
 		return err
 	}
+	cfg, st := s.cfg, s.st
 	ws, ok := st.Workspaces[c.Name]
 	if !ok {
 		err = fmt.Errorf("workspace %q is not created", c.Name)
@@ -392,7 +384,7 @@ func (c *WSRemoveCmd) Run(ctx context.Context, rt *Runtime) error {
 		fmt.Fprintf(rt.Err, "note: %q is still declared in config, so the next apply makes it again; remove it there too.\n", c.Name)
 	}
 
-	service := rt.retirement(ctx, cfg, st)
+	service := rt.retirement(s)
 	if !c.Delete {
 		err = service.Forget(ctx, c.Name)
 		err = rt.finish(map[string]any{"workspace": c.Name, "forgotten": err == nil}, err)
@@ -445,19 +437,18 @@ func reportRetired(out, errOut io.Writer, home string, spec *workspace.Spec, r w
 	}
 }
 
-// operationalSpec returns a created workspace as state records it, the
-// source of truth for what exists on disk.
-func operationalSpec(ctx context.Context, rt *Runtime, name string) (*workspace.Spec, *state.State, error) {
-	// A config that doesn't load doesn't stop work on a workspace that exists.
-	s, _ := open(ctx, rt)
+// operationalSpec returns a created workspace as s's state records it, the
+// source of truth for what exists on disk. A config that doesn't load is no
+// error: it doesn't stop work on a workspace that exists.
+func operationalSpec(s *session, name string) (*workspace.Spec, error) {
 	if s.st == nil {
-		return nil, nil, s.stErr
+		return nil, s.stErr
 	}
 	ws, ok := s.st.Workspaces[name]
 	if !ok {
 		err := fmt.Errorf("workspace %q is not created; run 'gitstead ws create %s' first", name, name)
-		return nil, nil, err
+		return nil, err
 	}
 	spec := workspace.FromState(s.cfg, s.st, ws)
-	return spec, s.st, nil
+	return spec, nil
 }

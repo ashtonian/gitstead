@@ -42,8 +42,8 @@ func (c *WSRunCmd) Run(ctx context.Context, rt *Runtime) error {
 	if err != nil {
 		fmt.Fprintf(rt.Err, "gitstead: %v\n", err)
 	}
-	st, _ := rt.LoadState() // without one, the shell starts here
-	dir := runs.ReplicaDir(st, c.Name, c.Agent)
+	s, _ := openState(rt) // without one, the shell starts here
+	dir := runs.ReplicaDir(s.st, c.Name, c.Agent)
 	err = runs.LeaveShell(dir, rt.Getenv("SHELL"), env)
 	return err
 }
@@ -51,14 +51,11 @@ func (c *WSRunCmd) Run(ctx context.Context, rt *Runtime) error {
 // run runs the agent and returns its environment, which the shell left behind
 // keeps: nil when the run failed before it was known.
 func (c *WSRunCmd) run(ctx context.Context, rt *Runtime) ([]string, error) {
-	cfg, err := rt.LoadConfig(ctx)
+	s, err := open(ctx, rt)
 	if err != nil {
 		return nil, err
 	}
-	st, err := rt.LoadState()
-	if err != nil {
-		return nil, err
-	}
+	st := s.st
 	err = c.place(st)
 	if err != nil {
 		return nil, err
@@ -67,7 +64,7 @@ func (c *WSRunCmd) run(ctx context.Context, rt *Runtime) ([]string, error) {
 		err = fmt.Errorf("workspace %q is not created; run 'gitstead ws create %s' first", c.Name, c.Name)
 		return nil, err
 	}
-	service := rt.runs(cfg, st)
+	service := rt.runs(s)
 	profile, err := service.Profile(c.Name, c.Profile, c.Command)
 	if err != nil {
 		return nil, err
@@ -80,14 +77,14 @@ func (c *WSRunCmd) run(ctx context.Context, rt *Runtime) ([]string, error) {
 	// A claimed replica is someone else's last one, or new: its run starts
 	// afresh, and its lease is held from the claim on.
 	if c.Agent == "" {
-		picked, claimCfg, claimErr := claimOrAsk(ctx, rt, cfg, st, c.Name, run.Holder)
+		picked, claimErr := claimOrAsk(ctx, rt, s, c.Name, run.Holder)
 		if claimErr != nil {
 			return nil, claimErr
 		}
 		c.Agent = picked.Agent
 		run.Agent, run.Lease, run.Fresh = picked.Agent, picked.Lease, true
 		// Making room for it may have raised max_agents.
-		service = rt.runs(claimCfg, st)
+		service = rt.runs(s)
 		if !rt.Quiet {
 			fmt.Fprintf(rt.Out, "gitstead: running in %s/%s\n", c.Name, c.Agent)
 		}
@@ -152,16 +149,12 @@ type WSStopCmd struct {
 }
 
 func (c *WSStopCmd) Run(ctx context.Context, rt *Runtime) error {
-	cfg, err := rt.LoadConfig(ctx)
-	if err != nil {
-		return err
-	}
-	st, err := rt.LoadState()
+	s, err := open(ctx, rt)
 	if err != nil {
 		return err
 	}
 	opts := runs.StopOptions{Agent: c.Agent, Profile: c.Profile, Timeout: c.Timeout, Kill: c.Kill}
-	stopped, err := rt.runs(cfg, st).Stop(ctx, c.Name, opts, runReporter{rt})
+	stopped, err := rt.runs(s).Stop(ctx, c.Name, opts, runReporter{rt})
 	doc, err := c.conclude(rt, stopped, err)
 	err = rt.finish(doc, err)
 	return err

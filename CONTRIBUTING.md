@@ -75,6 +75,28 @@ go build -ldflags="-X main.version=1.0.0 -X main.commit=$(git rev-parse HEAD)" .
 [architecture guide](docs/ARCHITECTURE.md) covers components, locks and
 failure modes.
 
+## Where code goes
+
+The packages form layers: `main`, the CLI, use cases, workspaces, repositories,
+foundation, leaves. A package imports its own layer or a lower one, never a
+higher one. [Components](docs/ARCHITECTURE.md#components) shows which package
+is in which.
+
+- **What a command does** is, as a rule, a method on a service in a use-case
+  package. It returns its result, reports progress through a small `Reporter`
+  interface it declares, and prints nothing.
+- **What a command says** is in `internal/cmd`: flags, questions, output, the
+  `--json` document and the exit status. It takes no lock and changes no file,
+  state or repository itself.
+- **What a service is built from** is in `internal/cmd/wire.go`, one function
+  per service.
+- **A rule two packages need** goes in the lowest layer both can import.
+
+The tests in `internal/layers` read every package's source and fail on what
+breaks a rule its [package comment](internal/layers/doc.go) states. A new
+package goes in their layer table. A function the CLI calls below the use cases
+goes on their allowlist, with the reason it changes nothing.
+
 ## Guidelines
 
 - Keep changes focused; one logical change per PR.

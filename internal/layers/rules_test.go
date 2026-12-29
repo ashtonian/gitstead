@@ -74,9 +74,10 @@ func TestViolations(t *testing.T) {
 			source: `import ("fmt"; "os"); func f(w writer) { fmt.Fprintln(w, "x"); os.ReadFile("x") }`,
 		},
 		{
-			name:   "another package prints for itself",
+			name:   "another package prints to the process's stdout",
 			file:   "internal/agent/example.go",
-			source: `import "fmt"; func f() { fmt.Println("x") }`,
+			source: `import "fmt"; func f(w writer) { fmt.Println("x"); fmt.Fprintln(w, "x") }`,
+			want:   []string{"fmt.Println"},
 		},
 		{
 			name:   "a command starts a process",
@@ -87,8 +88,8 @@ func TestViolations(t *testing.T) {
 		{
 			name:   "a command writes state and takes its lock",
 			file:   command,
-			source: `func f(st store) { st.RunLock(); defer st.ReleaseLock(); st.inner().Update(nil) }`,
-			want:   []string{".RunLock", ".ReleaseLock", ".Update"},
+			source: `func f(st store) { st.RunLock(); st.Lock(); defer st.ReleaseLock(); st.inner().Update(nil) }`,
+			want:   []string{".RunLock", ".Lock", ".ReleaseLock", ".Update"},
 		},
 		{
 			name:   "a command calls below the use cases",

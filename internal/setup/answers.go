@@ -531,8 +531,8 @@ func layoutOf(cfg *config.Config) string {
 func tildePath(path, home string) string {
 	rel, err := filepath.Rel(home, path)
 	if err == nil && filepath.IsLocal(rel) {
-		path2 := filepath.Join("~", rel)
-		return path2
+		shortened := filepath.Join("~", rel)
+		return shortened
 	}
 	return path
 }
@@ -542,8 +542,8 @@ func expandFrom(path, home string) string {
 		return home
 	}
 	if strings.HasPrefix(path, "~/") {
-		path2 := filepath.Join(home, path[2:])
-		return path2
+		expanded := filepath.Join(home, path[2:])
+		return expanded
 	}
 	return path
 }

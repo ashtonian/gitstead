@@ -29,14 +29,11 @@ type WSRetireCmd struct {
 }
 
 func (c *WSRetireCmd) Run(ctx context.Context, rt *Runtime) error {
-	cfg, err := rt.LoadConfig(ctx)
+	s, err := open(ctx, rt)
 	if err != nil {
 		return err
 	}
-	st, err := rt.LoadState()
-	if err != nil {
-		return err
-	}
+	cfg, st := s.cfg, s.st
 	ws := st.Workspaces[c.Name]
 	if ws == nil {
 		err = fmt.Errorf("workspace %q is not created", c.Name)
@@ -102,7 +99,7 @@ func (c *WSRetireCmd) Run(ctx context.Context, rt *Runtime) error {
 	}
 
 	opts := retirement.Options{Stop: c.Stop, StopTimeout: c.Timeout, Discard: c.Force}
-	result, err := rt.retirement(ctx, cfg, st).Retire(ctx, spec, names, opts, retireReporter{rt, spec})
+	result, err := rt.retirement(s).Retire(ctx, spec, names, opts, retireReporter{rt, spec})
 	if err != nil {
 		return err
 	}
@@ -153,16 +150,16 @@ type WSPublishCmd struct {
 }
 
 func (c *WSPublishCmd) Run(ctx context.Context, rt *Runtime) error {
-	cfg, err := rt.LoadConfig(ctx)
+	s, err := open(ctx, rt)
 	if err != nil {
 		return err
 	}
-	spec, st, err := operationalSpec(ctx, rt, c.Name)
+	spec, err := operationalSpec(s, c.Name)
 	if err != nil {
 		return err
 	}
 	opts := requests.PublishOptions{Request: c.PR, Draft: c.Draft, Base: c.Base, Title: c.Title, Body: c.Body}
-	published, err := rt.requests(ctx, cfg, st).Publish(ctx, spec, c.Agents, opts, publishReporter{rt, spec})
+	published, err := rt.requests(s).Publish(ctx, spec, c.Agents, opts, publishReporter{rt, spec})
 	if err != nil {
 		return err
 	}

@@ -2,22 +2,19 @@ package cmd
 
 import (
 	"bytes"
-	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
-	"log/slog"
 	"time"
+
+	"github.com/knadh/koanf/v2"
+	"github.com/willabides/kongplete"
 
 	agents "github.com/ashtonian/gitstead/internal/agent"
 	"github.com/ashtonian/gitstead/internal/config"
 	"github.com/ashtonian/gitstead/internal/human"
-	"github.com/ashtonian/gitstead/internal/oplog"
 	"github.com/ashtonian/gitstead/internal/repourl"
-	"github.com/ashtonian/gitstead/internal/state"
-	"github.com/knadh/koanf/v2"
-	"github.com/willabides/kongplete"
 )
 
 // CLI defines the top-level command structure.
@@ -112,42 +109,10 @@ type Runtime struct {
 	changes changesJSON
 	// emitted records that the command's document was written to Doc.
 	emitted bool
-	// verifyMuxyProjects has SyncMuxyProjects ask Muxy even when state
-	// agrees with the projects recorded; sync sets it.
-	verifyMuxyProjects bool
 
 	// session is what has been loaded for this run (ownSession); a step run
 	// on a copy of the Runtime shares it.
 	session *session
-}
-
-// ConfigPath is the config file's path: the one given, else the default.
-func (rt *Runtime) ConfigPath() string {
-	if rt.Config == "" {
-		configPath := config.DefaultConfigPath()
-		return configPath
-	}
-	configPath := config.ExpandHome(rt.Config)
-	return configPath
-}
-
-// StatePath is the state file's path: the one given, else the default.
-func (rt *Runtime) StatePath() string {
-	if rt.State == "" {
-		statePath := config.DefaultStatePath()
-		return statePath
-	}
-	statePath := config.ExpandHome(rt.State)
-	return statePath
-}
-
-// LoadConfig loads and validates the config file. Only the default file may
-// be missing, when none was given: one given by --config or $GITSTEAD_CONFIG,
-// whatever its path, must exist.
-func (rt *Runtime) LoadConfig(ctx context.Context) (*config.Config, error) {
-	s := rt.ownSession()
-	s.needConfig(ctx, rt)
-	return s.cfg, s.cfgErr
 }
 
 // caller is the run this command was started under, as its environment names
@@ -211,25 +176,4 @@ func (rt *Runtime) relay(data []byte, from string) error {
 func errNoJSON(what string) error {
 	err := fmt.Errorf("%s has no JSON output", what)
 	return err
-}
-
-// LoadState loads the state file; one that doesn't exist yet is an empty state.
-func (rt *Runtime) LoadState() (*state.State, error) {
-	s := rt.ownSession()
-	s.needState(rt)
-	return s.st, s.stErr
-}
-
-// Logger returns the logger config's log settings ask for.
-func (rt *Runtime) Logger(ctx context.Context) *slog.Logger {
-	s := rt.ownSession()
-	s.needConfig(ctx, rt)
-	return s.log
-}
-
-// journal is the operation log, which config's log settings may switch off.
-func (rt *Runtime) journal(ctx context.Context) *oplog.Journal {
-	s := rt.ownSession()
-	s.needConfig(ctx, rt)
-	return s.journal
 }

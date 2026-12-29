@@ -19,23 +19,19 @@ import (
 )
 
 func (c *DiscoverCmd) Run(ctx context.Context, rt *Runtime) error {
-	cfg, err := rt.LoadConfig(ctx)
-	if err != nil {
-		return err
-	}
-
 	// Applying locks the state per change, so this reads it unlocked.
-	st, err := rt.LoadState()
+	s, err := open(ctx, rt)
 	if err != nil {
 		return err
 	}
+	cfg, st := s.cfg, s.st
 
 	opts := inventory.RefreshOptions{Rule: c.Rule, Tag: c.Tag}
 	if c.Apply {
 		opts.Apply = plan.Safe
 	}
 	report := &discoverReporter{rt: rt}
-	refreshed, err := rt.inventory(ctx, cfg, st).Refresh(ctx, opts, report)
+	refreshed, err := rt.inventory(s).Refresh(ctx, opts, report)
 	if err != nil {
 		return err
 	}
@@ -54,7 +50,7 @@ func (c *DiscoverCmd) Run(ctx context.Context, rt *Runtime) error {
 
 	if !c.Apply {
 		var others []scheduler.Definition
-		service, othersErr := rt.schedules(st)
+		service, othersErr := rt.schedules(s)
 		if othersErr == nil {
 			others, othersErr = service.Unmanaged(ctx, "")
 		}

@@ -28,25 +28,26 @@ type WSStatusCmd struct {
 }
 
 func (c *WSStatusCmd) Run(ctx context.Context, rt *Runtime) error {
-	spec, st, err := operationalSpec(ctx, rt, c.Name)
+	s, _ := open(ctx, rt)
+	spec, err := operationalSpec(s, c.Name)
 	if err != nil {
 		return err
 	}
+	st := s.st
 	hs := workspace.Health(ctx, spec, spec.Targets())
 	runs := workspace.AgentRuns(st, c.Name)
 	var idle map[string]idleView
 	if c.Idle {
 		idle = inspectIdle(ctx, spec, st, runs)
 	}
-	cfg, err := rt.LoadConfig(ctx)
-	if err == nil {
-		rt.runs(cfg, st).Probe(ctx, c.Name, runs)
+	if s.cfg != nil {
+		rt.runs(s).Probe(ctx, c.Name, runs)
 	}
 	if c.Requests {
-		if err != nil {
-			return err
+		if s.cfg == nil {
+			return s.cfgErr
 		}
-		read, requestsErr := rt.requests(ctx, cfg, st).Refresh(ctx, c.Name)
+		read, requestsErr := rt.requests(s).Refresh(ctx, c.Name)
 		if requestsErr != nil {
 			return requestsErr
 		}
@@ -109,7 +110,7 @@ func (c *WSOverviewCmd) Run(ctx context.Context, rt *Runtime) error {
 		spec := workspace.FromState(cfg, st, st.Workspaces[n])
 		runs := workspace.AgentRuns(st, n)
 		if cfg != nil {
-			rt.runs(cfg, st).Probe(ctx, n, runs)
+			rt.runs(s).Probe(ctx, n, runs)
 		}
 		for _, h := range workspace.Health(ctx, spec, spec.Targets()) {
 			rows = append(rows, row{spec, h, runs})
@@ -158,7 +159,8 @@ type WSCheckCmd struct {
 }
 
 func (c *WSCheckCmd) Run(ctx context.Context, rt *Runtime) error {
-	spec, _, err := operationalSpec(ctx, rt, c.Name)
+	s, _ := open(ctx, rt)
+	spec, err := operationalSpec(s, c.Name)
 	if err != nil {
 		return err
 	}
@@ -200,15 +202,15 @@ type WSFetchCmd struct {
 }
 
 func (c *WSFetchCmd) Run(ctx context.Context, rt *Runtime) error {
-	cfg, err := rt.LoadConfig(ctx)
+	s, err := open(ctx, rt)
 	if err != nil {
 		return err
 	}
-	spec, st, err := operationalSpec(ctx, rt, c.Name)
+	spec, err := operationalSpec(s, c.Name)
 	if err != nil {
 		return err
 	}
-	results := rt.copies(ctx, cfg, st).Fetch(ctx, spec, spec.Targets())
+	results := rt.copies(s).Fetch(ctx, spec, spec.Targets())
 	err = reportOps(rt, spec, "fetched", results)
 	return err
 }
@@ -222,11 +224,11 @@ type WSCommitCmd struct {
 }
 
 func (c *WSCommitCmd) Run(ctx context.Context, rt *Runtime) error {
-	cfg, err := rt.LoadConfig(ctx)
+	s, err := open(ctx, rt)
 	if err != nil {
 		return err
 	}
-	spec, st, err := operationalSpec(ctx, rt, c.Name)
+	spec, err := operationalSpec(s, c.Name)
 	if err != nil {
 		return err
 	}
@@ -234,7 +236,7 @@ func (c *WSCommitCmd) Run(ctx context.Context, rt *Runtime) error {
 	if err != nil {
 		return err
 	}
-	results := rt.copies(ctx, cfg, st).Commit(ctx, targets, c.Message, c.AddAll)
+	results := rt.copies(s).Commit(ctx, targets, c.Message, c.AddAll)
 	err = reportOps(rt, spec, "committed", results)
 	return err
 }
@@ -247,16 +249,16 @@ type WSPullCmd struct {
 }
 
 func (c *WSPullCmd) Run(ctx context.Context, rt *Runtime) error {
-	cfg, err := rt.LoadConfig(ctx)
+	s, err := open(ctx, rt)
 	if err != nil {
 		return err
 	}
-	spec, st, err := operationalSpec(ctx, rt, c.Name)
+	spec, err := operationalSpec(s, c.Name)
 	if err != nil {
 		return err
 	}
 	opts := copies.PullOptions{Rebase: c.Rebase, BackupFirst: c.BackupFirst}
-	results := rt.copies(ctx, cfg, st).Pull(ctx, spec, opts, copyReporter{rt: rt, spec: spec})
+	results := rt.copies(s).Pull(ctx, spec, opts, copyReporter{rt: rt, spec: spec})
 	err = reportOps(rt, spec, "pulled", results)
 	return err
 }
@@ -268,15 +270,15 @@ type WSPushCmd struct {
 }
 
 func (c *WSPushCmd) Run(ctx context.Context, rt *Runtime) error {
-	cfg, err := rt.LoadConfig(ctx)
+	s, err := open(ctx, rt)
 	if err != nil {
 		return err
 	}
-	spec, st, err := operationalSpec(ctx, rt, c.Name)
+	spec, err := operationalSpec(s, c.Name)
 	if err != nil {
 		return err
 	}
-	results := rt.copies(ctx, cfg, st).Push(ctx, spec.Targets(), c.SetUpstream)
+	results := rt.copies(s).Push(ctx, spec.Targets(), c.SetUpstream)
 	err = reportOps(rt, spec, "pushed", results)
 	return err
 }
@@ -293,11 +295,11 @@ func (c *WSExecCmd) Run(ctx context.Context, rt *Runtime) error {
 		err := errors.New("no command given (usage: gitstead ws exec <name> -- <command>)")
 		return err
 	}
-	cfg, err := rt.LoadConfig(ctx)
+	s, err := open(ctx, rt)
 	if err != nil {
 		return err
 	}
-	spec, st, err := operationalSpec(ctx, rt, c.Name)
+	spec, err := operationalSpec(s, c.Name)
 	if err != nil {
 		return err
 	}
@@ -305,7 +307,7 @@ func (c *WSExecCmd) Run(ctx context.Context, rt *Runtime) error {
 	if err != nil {
 		return err
 	}
-	results, err := rt.copies(ctx, cfg, st).Exec(ctx, targets, c.Command)
+	results, err := rt.copies(s).Exec(ctx, targets, c.Command)
 	if err != nil {
 		return err
 	}
@@ -332,20 +334,17 @@ type WSBackupCmd struct {
 }
 
 func (c *WSBackupCmd) Run(ctx context.Context, rt *Runtime) error {
-	cfg, err := rt.LoadConfig(ctx)
+	s, err := open(ctx, rt)
 	if err != nil {
 		return err
 	}
-	st, err := rt.LoadState()
-	if err != nil {
-		return err
-	}
+	st := s.st
 	ws, ok := st.Workspaces[c.Name]
 	if !ok {
 		err = fmt.Errorf("workspace %q is not created; run 'gitstead ws create %s' first", c.Name, c.Name)
 		return err
 	}
-	outcomes, err := rt.copies(ctx, cfg, st).BackupWorkspace(ctx, ws, c.Agent, c.Offsite)
+	outcomes, err := rt.copies(s).BackupWorkspace(ctx, ws, c.Agent, c.Offsite)
 	if err != nil {
 		return err
 	}
@@ -386,11 +385,11 @@ type WSRestoreCmd struct {
 }
 
 func (c *WSRestoreCmd) Run(ctx context.Context, rt *Runtime) error {
-	cfg, err := rt.LoadConfig(ctx)
+	s, err := open(ctx, rt)
 	if err != nil {
 		return err
 	}
-	spec, st, err := operationalSpec(ctx, rt, c.Name)
+	spec, err := operationalSpec(s, c.Name)
 	if err != nil {
 		return err
 	}
@@ -403,7 +402,7 @@ func (c *WSRestoreCmd) Run(ctx context.Context, rt *Runtime) error {
 		return err
 	}
 	opts := copies.RestoreOptions{Into: c.Into, Apply: c.Apply, Force: c.Force}
-	results := rt.copies(ctx, cfg, st).RestoreCopies(ctx, spec, targets, opts, copyReporter{rt: rt, spec: spec})
+	results := rt.copies(s).RestoreCopies(ctx, spec, targets, opts, copyReporter{rt: rt, spec: spec})
 
 	failed, attempted := 0, 0
 	docs := []restoreJSON{}

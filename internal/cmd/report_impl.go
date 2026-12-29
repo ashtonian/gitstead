@@ -14,7 +14,8 @@ import (
 // removes, and workspace ops happened, plus aggregate sync totals.
 func (c *ReportCmd) Run(ctx context.Context, rt *Runtime) error {
 	since := rt.Now().Add(-c.Since)
-	evs, err := rt.journal(ctx).Since(since)
+	s, _ := openConfig(ctx, rt) // the journal is there without a config that loads
+	evs, err := s.journal.Since(since)
 	if err != nil {
 		return err
 	}
@@ -70,7 +71,8 @@ func (c *ReportCmd) Run(ctx context.Context, rt *Runtime) error {
 
 // Run prints the most recent raw operation-log events.
 func (c *LogCmd) Run(ctx context.Context, rt *Runtime) error {
-	evs, err := rt.journal(ctx).Since(time.Time{})
+	s, _ := openConfig(ctx, rt) // the journal is there without a config that loads
+	evs, err := s.journal.Since(time.Time{})
 	if err != nil {
 		return err
 	}

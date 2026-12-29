@@ -7,16 +7,12 @@ import (
 )
 
 func (c *AdoptCmd) Run(ctx context.Context, rt *Runtime) error {
-	cfg, err := rt.LoadConfig(ctx)
-	if err != nil {
-		return err
-	}
 	// Adopting locks the state per change, so this reads it unlocked.
-	st, err := rt.LoadState()
+	s, err := open(ctx, rt)
 	if err != nil {
 		return err
 	}
-	service, report := rt.inventory(ctx, cfg, st), addReporter{rt}
+	service, report := rt.inventory(s), addReporter{rt}
 	opts := inventory.AdoptOptions{Tags: splitTags(c.Tag), DryRun: c.DryRun}
 	if !c.Scan {
 		added, adoptErr := service.Adopt(ctx, c.Path, opts, report)

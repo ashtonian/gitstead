@@ -18,7 +18,7 @@ import (
 )
 
 func (c *RemoveCmd) Run(ctx context.Context, rt *Runtime) error {
-	cfg, err := rt.LoadConfig(ctx)
+	_, err := openConfig(ctx, rt)
 	if err != nil {
 		return err
 	}
@@ -30,10 +30,11 @@ func (c *RemoveCmd) Run(ctx context.Context, rt *Runtime) error {
 
 	// Unlocked through the prompt and the archiving; the untracking is one
 	// locked write at the end.
-	st, err := rt.LoadState()
+	s, err := open(ctx, rt)
 	if err != nil {
 		return err
 	}
+	cfg, st := s.cfg, s.st
 
 	toRemove, err := sel.Keys(cfg, st)
 	if err != nil {
@@ -56,7 +57,7 @@ func (c *RemoveCmd) Run(ctx context.Context, rt *Runtime) error {
 		switch {
 		case c.Delete:
 			fmt.Fprintf(rt.Out, "  (will also delete from disk; unique work is archived to %s first)\n", cfg.Backup.ArchiveDir)
-			printReposIgnored(ctx, rt.Out, rt.archives(ctx, cfg, st), st, toRemove)
+			printReposIgnored(ctx, rt.Out, rt.archives(s), st, toRemove)
 		case c.Archive:
 			fmt.Fprintf(rt.Out, "  (will also move each clone into %s)\n", cfg.Backup.ArchiveDir)
 		}
@@ -74,7 +75,7 @@ func (c *RemoveCmd) Run(ctx context.Context, rt *Runtime) error {
 	case c.Archive:
 		fate = inventory.ArchiveClone
 	}
-	removed, err := rt.inventory(ctx, cfg, st).Remove(ctx, toRemove, fate, removeReporter{rt})
+	removed, err := rt.inventory(s).Remove(ctx, toRemove, fate, removeReporter{rt})
 	if err != nil {
 		return err
 	}
@@ -105,12 +106,12 @@ func (c *ConfigCmd) Run(ctx context.Context, rt *Runtime) error {
 		return err
 	}
 	if c.Validate {
-		cfg, err := rt.LoadConfig(ctx)
+		s, err := openConfig(ctx, rt)
 		if err != nil {
 			return err
 		}
 		fmt.Fprintln(rt.Out, "Config is valid.")
-		doc := map[string]any{"path": rt.ConfigPath(), "files": cfg.Files(), "valid": true}
+		doc := map[string]any{"path": rt.ConfigPath(), "files": s.cfg.Files(), "valid": true}
 		err = rt.finish(doc, nil)
 		return err
 	}
@@ -120,8 +121,8 @@ func (c *ConfigCmd) Run(ctx context.Context, rt *Runtime) error {
 	}
 	if c.Edit {
 		// A config that doesn't load is what you'd be editing to fix.
-		cfg, _ := rt.LoadConfig(ctx)
-		editor := rt.editor(cfg)
+		s, _ := openConfig(ctx, rt)
+		editor := rt.editor(s.cfg)
 		if editor == "" {
 			editor = "vi"
 		}
@@ -131,10 +132,11 @@ func (c *ConfigCmd) Run(ctx context.Context, rt *Runtime) error {
 		return err
 	}
 
-	cfg, err := rt.LoadConfig(ctx)
+	s, err := openConfig(ctx, rt)
 	if err != nil {
 		return err
 	}
+	cfg := s.cfg
 
 	if c.ForRepo != "" {
 		err = c.showForRepo(rt, cfg)
@@ -201,9 +203,9 @@ func (c *ConfigCmd) Run(ctx context.Context, rt *Runtime) error {
 // names.
 func (c *ConfigCmd) showForRepo(rt *Runtime, cfg *config.Config) error {
 	rule := ""
-	st, err := rt.LoadState()
+	s, err := openState(rt)
 	if err == nil {
-		r, ok := st.Repos[c.ForRepo]
+		r, ok := s.st.Repos[c.ForRepo]
 		if ok {
 			rule = r.DiscoveredBy
 		}

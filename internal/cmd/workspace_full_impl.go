@@ -11,7 +11,6 @@ import (
 	agents "github.com/ashtonian/gitstead/internal/agent"
 	"github.com/ashtonian/gitstead/internal/claims"
 	"github.com/ashtonian/gitstead/internal/config"
-	"github.com/ashtonian/gitstead/internal/state"
 	"github.com/ashtonian/gitstead/internal/workspace"
 )
 
@@ -28,22 +27,22 @@ type roomChoice struct {
 // (claims.Service.Claim). When none is free and someone is at the terminal
 // (Runtime.picker), it asks them how to make room: reclaim a held replica
 // now, its work archived as a claim reclaiming one idle past reclaim_after
-// archives it, or raise max_agents in config by one, for a new replica.
-// Without anyone to ask, or when they quit, it refuses as the claim did. It
-// returns the config as it then is: loaded again when they raised max_agents.
-func claimOrAsk(ctx context.Context, rt *Runtime, cfg *config.Config, st *state.State, name string, holder agents.Holder) (*workspace.Picked, *config.Config, error) {
+// archives it, or raise max_agents in config by one, for a new replica, which
+// makes the raised config s's. Without anyone to ask, or when they quit, it
+// refuses as the claim did.
+func claimOrAsk(ctx context.Context, rt *Runtime, s *session, name string, holder agents.Holder) (*workspace.Picked, error) {
 	report := claimReporter{rt}
 	for {
-		service := rt.claims(ctx, cfg, st)
+		service := rt.claims(s)
 		picked, err := service.Claim(ctx, name, holder, report)
 		var none *workspace.NoneFreeError
 		refused := errors.As(err, &none)
 		if !refused {
-			return picked, cfg, err
+			return picked, err
 		}
 		pick := rt.picker()
 		if pick == nil {
-			return nil, cfg, err
+			return nil, err
 		}
 		choices, note := roomChoices(rt, none, service.RoomFor(none))
 		labels := make([]string, 0, len(choices))
@@ -53,29 +52,28 @@ func claimOrAsk(ctx context.Context, rt *Runtime, cfg *config.Config, st *state.
 		title, _, _ := strings.Cut(none.Error(), "\n")
 		i, askErr := pick(ctx, title, note, labels)
 		if errors.Is(askErr, huh.ErrUserAborted) {
-			return nil, cfg, err
+			return nil, err
 		}
 		if askErr != nil {
 			askErr = fmt.Errorf("asking how to make room in %s: %w", name, askErr)
-			return nil, cfg, askErr
+			return nil, askErr
 		}
 		chosen := choices[i]
 		switch {
 		case chosen.reclaim != nil:
 			picked, err = service.Reclaim(ctx, name, holder, *chosen.reclaim, report)
 			if err != nil || picked != nil {
-				return picked, cfg, err
+				return picked, err
 			}
 			fmt.Fprintf(rt.Err, "gitstead: %s/%s changed or was taken since it was listed; asking again\n", name, chosen.reclaim.Agent)
 		case chosen.raise:
 			raised, raiseErr := service.RaiseMaxAgents(ctx, name, report)
 			if raiseErr != nil {
-				return nil, cfg, raiseErr
+				return nil, raiseErr
 			}
-			rt.useConfig(raised)
-			cfg = raised
+			s.useConfig(rt, raised)
 		default:
-			return nil, cfg, err
+			return nil, err
 		}
 	}
 }

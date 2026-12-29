@@ -374,9 +374,9 @@ func CaptureEnv(getenv func(string) string) (env map[string]string, notes []stri
 // perLogin reports whether an agent socket belongs to one login or boot:
 // one in a temporary directory, or the one launchd makes per session.
 func perLogin(sock string) bool {
-	perLogin2 := inTempDir(sock) || strings.HasPrefix(sock, "/var/run/com.apple.launchd.") ||
+	transient := inTempDir(sock) || strings.HasPrefix(sock, "/var/run/com.apple.launchd.") ||
 		strings.HasPrefix(sock, "/private/var/run/com.apple.launchd.")
-	return perLogin2
+	return transient
 }
 
 func inTempDir(path string) bool {
@@ -410,9 +410,9 @@ func StableBinary(exe string, lookPath func(string) (string, error), sameFile fu
 }
 
 func ephemeral(path string) bool {
-	ephemeral2 := strings.HasPrefix(path, "/nix/store/") || strings.Contains(path, "/Cellar/") ||
+	removable := strings.HasPrefix(path, "/nix/store/") || strings.Contains(path, "/Cellar/") ||
 		strings.Contains(path, "/go-build") || inTempDir(path)
-	return ephemeral2
+	return removable
 }
 
 // SameFile reports whether a and b name the same file.

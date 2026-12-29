@@ -23,7 +23,8 @@
 //
 // # Streams, clock and context come from main
 //
-// Only main.go names the process's streams, and only it starts a context.
+// Only main.go names the process's streams or prints to them, and only it
+// starts a context.
 // Nothing else calls time.Now: a unit takes a clock, and a constructor's
 // clock may default to the function time.Now.
 package layers

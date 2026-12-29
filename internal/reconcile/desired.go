@@ -242,8 +242,8 @@ func TemplatePath(cfg *config.Config, key, host, owner, name, fullName string) (
 		err = fmt.Errorf("path template for %s: %w", key, err)
 		return "", err
 	}
-	path2 := filepath.Join(config.ExpandHome(repoCfg.BaseDir), rel)
-	return path2, nil
+	clonePath := filepath.Join(config.ExpandHome(repoCfg.BaseDir), rel)
+	return clonePath, nil
 }
 
 // cloneURL picks the URL for the resolved protocol: https uses the provider's

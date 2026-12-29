@@ -16,15 +16,12 @@ type WSOpenCmd struct {
 }
 
 func (c *WSOpenCmd) Run(ctx context.Context, rt *Runtime) error {
-	cfg, err := rt.LoadConfig(ctx)
+	s, err := open(ctx, rt)
 	if err != nil {
 		return err
 	}
-	st, err := rt.LoadState()
-	if err != nil {
-		return err
-	}
-	service := rt.fleets(ctx, cfg, st)
+	cfg := s.cfg
+	service := rt.fleets(s)
 	if !c.NoEnsure && !c.Print && cfg.FindWorkspace(c.Name) != nil {
 		err = ensureFleet(ctx, rt, service, []string{c.Name})
 		if err != nil {

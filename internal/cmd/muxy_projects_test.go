@@ -10,6 +10,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/alecthomas/kong"
+
 	"github.com/ashtonian/gitstead/internal/config"
 	"github.com/ashtonian/gitstead/internal/state"
 	"github.com/ashtonian/gitstead/internal/testenv"
@@ -49,7 +51,7 @@ func TestSyncMuxyProjects(t *testing.T) {
 		s.cfg = &config.Config{LockTimeout: time.Second, Launchers: config.LaunchersConfig{
 			Muxy: config.MuxyConfig{ProjectName: "{{.Workspace}}", Color: "none", SyncProjects: true, Command: cli},
 		}}
-		_, loadErr := rt.LoadState()
+		_, loadErr := openState(rt)
 		if loadErr != nil {
 			t.Fatal(loadErr)
 		}
@@ -73,7 +75,7 @@ func TestSyncMuxyProjects(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	SyncMuxyProjects(t.Context(), rt)
+	SyncMuxyProjects(t.Context(), rt, false)
 	projects := recorded()
 	if len(projects) != 1 || projects[0].Workspace != "app" || projects[0].ID == "" {
 		t.Fatalf("after creating app: %+v", projects)
@@ -83,14 +85,12 @@ func TestSyncMuxyProjects(t *testing.T) {
 	// Deleted in Muxy by hand: a command that changes no workspace leaves it,
 	// as it asks Muxy nothing; sync brings it back.
 	muxy("project", "delete", first, "--yes")
-	SyncMuxyProjects(t.Context(), command())
+	SyncMuxyProjects(t.Context(), command(), false)
 	projects = recorded()
 	if len(projects) != 1 || projects[0].ID != first {
 		t.Fatalf("an unrelated command changed the projects: %+v", projects)
 	}
-	rt = command()
-	rt.verifyMuxyProjects = true
-	SyncMuxyProjects(t.Context(), rt)
+	SyncMuxyProjects(t.Context(), command(), true)
 	projects = recorded()
 	if len(projects) != 1 || projects[0].ID == first {
 		t.Fatalf("sync didn't bring app's project back: %+v", projects)
@@ -106,7 +106,7 @@ func TestSyncMuxyProjects(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	SyncMuxyProjects(t.Context(), rt)
+	SyncMuxyProjects(t.Context(), rt, false)
 	projects = recorded()
 	if len(projects) != 0 {
 		t.Errorf("after removing app: %+v", projects)
@@ -114,5 +114,37 @@ func TestSyncMuxyProjects(t *testing.T) {
 	list := muxy("project", "list", "--json")
 	if strings.Contains(list, second) {
 		t.Errorf("app's project is still in Muxy: %s", list)
+	}
+}
+
+// Muxy is asked about its projects after the commands that sync, as Kong
+// names them, whatever flags they were given.
+func TestSyncs(t *testing.T) {
+	tests := []struct {
+		args []string
+		want bool
+	}{
+		{args: []string{"sync"}, want: true},
+		{args: []string{"sync", "--force", "--repos", "acme/*"}, want: true},
+		{args: []string{"bootstrap", "--no-agent"}, want: true},
+		{args: []string{"status"}},
+		{args: []string{"remote-sync"}},
+		{args: []string{"ws", "ensure"}},
+	}
+	for _, tt := range tests {
+		t.Run(strings.Join(tt.args, " "), func(t *testing.T) {
+			parser, err := kong.New(&CLI{}, kong.Vars{"version": "test"})
+			if err != nil {
+				t.Fatal(err)
+			}
+			kctx, err := parser.Parse(tt.args)
+			if err != nil {
+				t.Fatal(err)
+			}
+			got := Syncs(kctx.Command())
+			if got != tt.want {
+				t.Errorf("Syncs(%q) = %v, want %v", kctx.Command(), got, tt.want)
+			}
+		})
 	}
 }

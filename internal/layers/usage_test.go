@@ -15,7 +15,7 @@ const (
 
 // violation is a name a file uses against the rules.
 type violation struct {
-	name   string // as the pending list writes it: "fmt.Println", ".Update", "os/exec"
+	name   string // "fmt.Println", ".Update", "os/exec"
 	line   int
 	reason string
 }
@@ -23,18 +23,15 @@ type violation struct {
 // processStreams are the process's own streams, which only main.go names.
 var processStreams = []string{"os.Stderr", "os.Stdin", "os.Stdout"}
 
-// ambientCalls read the clock or start a context, which main.go does for all.
-var ambientCalls = []string{"context.Background", "context.TODO", "time.Now"}
+// ambientCalls read the clock, start a context or use the process's streams
+// without naming them, all of which only main.go does.
+var ambientCalls = []string{
+	"context.Background", "context.TODO", "time.Now",
+	"fmt.Print", "fmt.Printf", "fmt.Println", "fmt.Scan", "fmt.Scanf", "fmt.Scanln",
+}
 
 // cliCalls are the standard library calls the CLI makes none of, and why.
 var cliCalls = map[string]string{
-	"fmt.Print":   "writes to the process's stdout without naming it",
-	"fmt.Printf":  "writes to the process's stdout without naming it",
-	"fmt.Println": "writes to the process's stdout without naming it",
-	"fmt.Scan":    "reads the process's stdin without naming it",
-	"fmt.Scanf":   "reads the process's stdin without naming it",
-	"fmt.Scanln":  "reads the process's stdin without naming it",
-
 	"os.Environ":   "reads the environment past the Runtime",
 	"os.Getenv":    "reads the environment past the Runtime",
 	"os.LookupEnv": "reads the environment past the Runtime",
@@ -55,7 +52,7 @@ var cliCalls = map[string]string{
 
 // stateMethods write state or take its locks. Nothing here knows types, so
 // the CLI gives none of its own methods these names.
-var stateMethods = []string{"ReleaseLock", "Reload", "RunLock", "Save", "Update", "WaitRunLock"}
+var stateMethods = []string{"Lock", "ReleaseLock", "Reload", "RunLock", "Save", "Update", "WaitRunLock"}
 
 // purePackages are the packages whose every export is pure, so the CLI may
 // call any of them.
@@ -73,8 +70,8 @@ var allowedCalls = map[string]string{
 	"config.CheckNameGlob":          "pure",
 	"config.DefaultScheduleLogPath": "names a file in the data directory",
 	"config.ExpandHome":             "pure but for the home directory",
+	"config.FilesFor":               "lists the files a config is read from",
 	"config.NameMatches":            "pure",
-	"pathutil.OnDisk":               "reads one path",
 	"pathutil.Resolved":             "reads one path's symlinks",
 	"plan.AutoFilter":               "pure",
 	"plan.Safe":                     "pure",
@@ -96,29 +93,48 @@ var allowedCalls = map[string]string{
 }
 
 func TestSourceUsesOnlyWhatItsLayerMay(t *testing.T) {
-	found := map[string]map[string]bool{}
 	for _, file := range moduleSource(t) {
-		names := map[string]bool{}
 		for _, v := range violations(file) {
-			names[v.name] = true
-			if !slices.Contains(pending[file.path], v.name) {
-				t.Errorf("%s:%d: %s %s", file.path, v.line, v.name, v.reason)
-			}
-		}
-		found[file.path] = names
-	}
-	for name, entries := range pending {
-		for _, entry := range entries {
-			if !found[name][entry] {
-				t.Errorf("%s no longer uses %s: remove it from the pending list", name, entry)
-			}
+			t.Errorf("%s:%d: %s %s", file.path, v.line, v.name, v.reason)
 		}
 	}
 }
 
+// The CLI may call no more than it uses, by calling it or by passing it on: a
+// function that comes back is weighed again.
+func TestAllowedCallsAreUsed(t *testing.T) {
+	used := map[string]bool{}
+	for _, file := range moduleSource(t) {
+		if !adapts(file) {
+			continue
+		}
+		inspect := func(node ast.Node) bool {
+			selector, ok := node.(*ast.SelectorExpr)
+			if ok {
+				name := file.qualifiedName(selector)
+				used[name] = true
+			}
+			return true
+		}
+		ast.Inspect(file.syntax, inspect)
+	}
+	for name := range allowedCalls {
+		if !used[name] {
+			t.Errorf("the CLI uses %s nowhere: take it off the allowlist", name)
+		}
+	}
+}
+
+// adapts reports whether file is of the CLI and not the one file that builds
+// the services commands call.
+func adapts(file *sourceFile) bool {
+	inCLI := file.dir() == cliPackage && file.path != wireFile
+	return inCLI
+}
+
 func violations(file *sourceFile) []violation {
 	problems := processGlobals(file)
-	if file.dir() == cliPackage && file.path != wireFile {
+	if adapts(file) {
 		changes := cliChanges(file)
 		problems = append(problems, changes...)
 	}

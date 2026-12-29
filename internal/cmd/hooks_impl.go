@@ -24,11 +24,7 @@ type HooksPostCloneCmd struct {
 }
 
 func (c *HooksPostCloneCmd) Run(ctx context.Context, rt *Runtime) error {
-	cfg, err := rt.LoadConfig(ctx)
-	if err != nil {
-		return err
-	}
-	st, err := rt.LoadState()
+	s, err := open(ctx, rt)
 	if err != nil {
 		return err
 	}
@@ -37,7 +33,7 @@ func (c *HooksPostCloneCmd) Run(ctx context.Context, rt *Runtime) error {
 		err = errors.New("specify a repo pattern, --tag, or --set")
 		return err
 	}
-	results, err := rt.inventory(ctx, cfg, st).RunPostClone(ctx, sel, rt.Out, hookReporter{rt})
+	results, err := rt.inventory(s).RunPostClone(ctx, sel, rt.Out, hookReporter{rt})
 	if err != nil {
 		return err
 	}
@@ -110,15 +106,11 @@ type HooksPostCreateCmd struct {
 }
 
 func (c *HooksPostCreateCmd) Run(ctx context.Context, rt *Runtime) error {
-	cfg, err := rt.LoadConfig(ctx)
+	s, err := open(ctx, rt)
 	if err != nil {
 		return err
 	}
-	st, err := rt.LoadState()
-	if err != nil {
-		return err
-	}
-	results, err := rt.workspaces(ctx, cfg, st).RunPostCreate(ctx, c.Workspace, c.Agents, rt.Out, hookReporter{rt})
+	results, err := rt.workspaces(s).RunPostCreate(ctx, c.Workspace, c.Agents, rt.Out, hookReporter{rt})
 	if err != nil {
 		return err
 	}

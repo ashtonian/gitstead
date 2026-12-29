@@ -49,11 +49,7 @@ func (c *WSClaimCmd) Run(ctx context.Context, rt *Runtime) error {
 		}
 		c.At, c.Label = cmp.Or(c.At, in.Cwd), cmp.Or(c.Label, in.Name)
 	}
-	cfg, err := rt.LoadConfig(ctx)
-	if err != nil {
-		return err
-	}
-	st, err := rt.LoadState()
+	s, err := open(ctx, rt)
 	if err != nil {
 		return err
 	}
@@ -62,7 +58,7 @@ func (c *WSClaimCmd) Run(ctx context.Context, rt *Runtime) error {
 		return err
 	}
 	req := claims.Request{For: c.For, At: at, Label: c.Label, Caller: rt.caller()}
-	claimed, err := rt.claims(ctx, cfg, st).ClaimForSubagent(ctx, req, claimReporter{rt})
+	claimed, err := rt.claims(s).ClaimForSubagent(ctx, req, claimReporter{rt})
 	if err != nil {
 		return err
 	}
@@ -91,10 +87,11 @@ type WSWhereCmd struct {
 }
 
 func (c *WSWhereCmd) Run(ctx context.Context, rt *Runtime) error {
-	st, err := rt.LoadState()
+	s, err := openState(rt)
 	if err != nil {
 		return err
 	}
+	st := s.st
 	at, err := absDir(c.Dir)
 	if err != nil {
 		return err
@@ -136,19 +133,16 @@ func (c *WSReleaseCmd) Run(ctx context.Context, rt *Runtime) error {
 		}
 		c.Target = cmp.Or(c.Target, in.WorktreePath)
 	}
-	cfg, err := rt.LoadConfig(ctx)
+	s, err := open(ctx, rt)
 	if err != nil {
 		return err
 	}
-	st, err := rt.LoadState()
-	if err != nil {
-		return err
-	}
+	st := s.st
 	name, agent, err := c.target(st)
 	if err != nil {
 		return err
 	}
-	released, err := rt.claims(ctx, cfg, st).Release(ctx, name, agent, rt.caller().Run(), c.Keep, claimReporter{rt})
+	released, err := rt.claims(s).Release(ctx, name, agent, rt.caller().Run(), c.Keep, claimReporter{rt})
 	if err != nil {
 		return err
 	}

@@ -59,13 +59,12 @@ func (c *SetupCmd) Run(ctx context.Context, rt *Runtime) error {
 	}
 
 	fmt.Fprintln(rt.Out, "Looking at this machine: gh accounts, SSH keys and config, git identities, existing clones...")
-	det := (&setup.Detector{Home: home, Run: setup.ExecRunner, RunCombined: setup.ExecCombinedRunner, Probe: !c.Offline,
-		AccountsInclude: inventory.AccountsIncludeFile()}).Detect(ctx)
+	det := setupDetector(home, !c.Offline).Detect(ctx)
 	installed := st.Schedules[scheduler.DefaultName]
 	if installed != nil {
 		det.Schedule = &setup.InstalledSchedule{Interval: installed.Interval}
 	}
-	service, err := rt.schedules(st)
+	service, err := rt.schedules(s)
 	if err != nil {
 		err = fmt.Errorf("looking for a background sync another tool installed: %w", err)
 		return err
@@ -122,7 +121,7 @@ func (c *SetupCmd) Run(ctx context.Context, rt *Runtime) error {
 	candidate := draft.Config
 
 	printSetupReview(rt.Out, rt.home(), configPath, draft, answers, det)
-	checks := (setup.Checker{Probe: !c.Offline, RunCombined: setup.ExecCombinedRunner}).Check(ctx, candidate)
+	checks := setupChecker(!c.Offline).Check(ctx, candidate)
 	if answers.Schedule {
 		checks = append(checks, setup.ScheduleChecks(candidate, rt.Getenv)...)
 	}
@@ -168,7 +167,7 @@ func (c *SetupCmd) Run(ctx context.Context, rt *Runtime) error {
 	fmt.Fprintf(rt.Out, "Wrote %s\n", rt.tildify(configPath))
 	// What follows runs on the config just written, not the one this
 	// command started with.
-	rt.useConfig(written)
+	s.useConfig(rt, written)
 	if c.SaveAnswers != "" {
 		err = setup.WriteAnswers(config.ExpandHome(c.SaveAnswers), answers)
 		if err != nil {
@@ -177,7 +176,7 @@ func (c *SetupCmd) Run(ctx context.Context, rt *Runtime) error {
 		fmt.Fprintf(rt.Out, "Answers saved to %s; repeat this setup with `gitstead setup --answers %s`.\n", c.SaveAnswers, c.SaveAnswers)
 	}
 
-	done, err := afterSetup(ctx, rt, candidate, answers, det)
+	done, err := afterSetup(ctx, rt, s, answers, det)
 	result.Schedule, result.Steps = done.schedule, done.steps
 	printSetupDone(rt.Out, rt.home(), configPath, answers, det, done)
 	err = rt.finish(result, errors.Join(err, outcome(failed, len(checks), "setup checks failed")))
@@ -197,7 +196,7 @@ type setupDone struct {
 // shell integration, clones, and installs or removes the background sync --
 // last, so its first run doesn't race the clone. A step that fails is
 // reported and the rest still run; the error names each one.
-func afterSetup(ctx context.Context, rt *Runtime, cfg *config.Config, a setup.Answers, det setup.Detected) (setupDone, error) {
+func afterSetup(ctx context.Context, rt *Runtime, s *session, a setup.Answers, det setup.Detected) (setupDone, error) {
 	done := setupDone{steps: map[string]json.RawMessage{}}
 	var errs []error
 	step := func(name, title string, run func(context.Context, *Runtime) error) json.RawMessage {
@@ -217,21 +216,17 @@ func afterSetup(ctx context.Context, rt *Runtime, cfg *config.Config, a setup.An
 
 	if len(a.Adopt) > 0 {
 		step("adopt", fmt.Sprintf("Tracking %d existing clone(s) where they are", len(a.Adopt)), func(ctx context.Context, rt *Runtime) error {
-			st, err := rt.LoadState()
-			if err != nil {
-				return err
-			}
-			service := rt.inventory(ctx, cfg, st)
+			service := rt.inventory(s)
 			failed := 0
 			for _, path := range a.Adopt {
 				added, adoptErr := service.Adopt(ctx, path, inventory.AdoptOptions{}, addReporter{rt})
-				err = addedOutcome(added, adoptErr)
+				err := addedOutcome(added, adoptErr)
 				if err != nil {
 					fmt.Fprintf(rt.Err, "  %s: %v\n", rt.tildify(path), err)
 					failed++
 				}
 			}
-			err = outcome(failed, len(a.Adopt), "clones could not be adopted")
+			err := outcome(failed, len(a.Adopt), "clones could not be adopted")
 			return err
 		})
 	}
@@ -251,7 +246,7 @@ func afterSetup(ctx context.Context, rt *Runtime, cfg *config.Config, a setup.An
 			return err
 		})
 	}
-	if a.Clone && len(cfg.Discovery) > 0 {
+	if a.Clone && len(s.cfg.Discovery) > 0 {
 		step("clone", "Cloning what your accounts track", (&DiscoverCmd{Apply: true}).Run)
 	}
 	switch {

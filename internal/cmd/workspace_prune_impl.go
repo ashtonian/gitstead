@@ -24,16 +24,13 @@ func (c *WSPruneCmd) Run(ctx context.Context, rt *Runtime) error {
 		err := errors.New("give a workspace name or --all")
 		return err
 	}
-	cfg, err := rt.LoadConfig(ctx)
-	if err != nil {
-		return err
-	}
 	// Unlocked through inspection, prompts and removals; each workspace's
 	// removals are recorded with one locked write.
-	st, err := rt.LoadState()
+	s, err := open(ctx, rt)
 	if err != nil {
 		return err
 	}
+	cfg, st := s.cfg, s.st
 	names := []string{c.Name}
 	if c.All {
 		names = slices.Sorted(maps.Keys(st.Workspaces))
@@ -53,7 +50,7 @@ func (c *WSPruneCmd) Run(ctx context.Context, rt *Runtime) error {
 			continue
 		}
 		spec := workspace.FromState(cfg, st, ws)
-		service := rt.retirement(ctx, cfg, st)
+		service := rt.retirement(s)
 		report := retireReporter{rt, spec}
 		reap := service.Prunable(ctx, spec, report)
 		if len(reap) == 0 {

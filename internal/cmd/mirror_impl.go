@@ -16,16 +16,12 @@ type MirrorCmd struct {
 }
 
 func (c *MirrorCmd) Run(ctx context.Context, rt *Runtime) error {
-	cfg, err := rt.LoadConfig(ctx)
-	if err != nil {
-		return err
-	}
-	st, err := rt.LoadState()
+	s, err := open(ctx, rt)
 	if err != nil {
 		return err
 	}
 	sel := reconcile.Selection{Repos: c.Repos, Tag: c.Tag, Set: c.Set}
-	result, err := rt.mirrors(ctx, cfg, st).Mirror(ctx, sel, c.Force)
+	result, err := rt.mirrors(s).Mirror(ctx, sel, c.Force)
 	if err != nil {
 		return err
 	}

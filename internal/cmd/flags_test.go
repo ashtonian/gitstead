@@ -29,11 +29,11 @@ func TestConfigFlags_Concurrency(t *testing.T) {
 		}
 		rt := testRuntime(t)
 		rt.Config, rt.Flags = path, kongprovider.New(kctx, ConfigFlags)
-		cfg, loadErr := rt.LoadConfig(t.Context())
+		s, loadErr := openConfig(t.Context(), rt)
 		if loadErr != nil {
 			return 0, loadErr
 		}
-		return cfg.Concurrency, nil
+		return s.cfg.Concurrency, nil
 	}
 
 	n, err := load("version")

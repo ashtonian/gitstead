@@ -8,7 +8,6 @@ import (
 
 	tea "charm.land/bubbletea/v2"
 
-	"github.com/ashtonian/gitstead/internal/activity"
 	"github.com/ashtonian/gitstead/internal/config"
 	"github.com/ashtonian/gitstead/internal/reconcile"
 	"github.com/ashtonian/gitstead/internal/view"
@@ -27,10 +26,11 @@ type TopCmd struct {
 }
 
 func (c *TopCmd) Run(ctx context.Context, rt *Runtime) error {
-	cfg, err := rt.LoadConfig(ctx)
+	s, err := openConfig(ctx, rt)
 	if err != nil {
 		return err
 	}
+	cfg := s.cfg
 	pass, err := reconcile.Selection{Repos: c.Repos, Tag: c.Tag, Set: c.Set}.Predicate(cfg)
 	if err != nil {
 		return err
@@ -39,8 +39,7 @@ func (c *TopCmd) Run(ctx context.Context, rt *Runtime) error {
 		err = fmt.Errorf("--every %s is too often; give at least 1s", c.Every)
 		return err
 	}
-	// The tracker remembers each agent pane's screen between looks.
-	tracker := activity.NewTracker()
+	tracker := rt.activity()
 	collect := func() (view.Snapshot, error) {
 		// Read afresh each time, without the lock: runs start and stop, and
 		// syncs record, while the view is open.

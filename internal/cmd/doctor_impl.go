@@ -74,7 +74,7 @@ func (c *DoctorCmd) Run(ctx context.Context, rt *Runtime) error {
 	if err != nil {
 		return err
 	}
-	checkup := rt.health(ctx, s.cfg, s.st)
+	checkup := rt.health(s)
 	report := checkup.Checkup(ctx, health.Options{Scheduled: c.Scheduled}, printer)
 	fmt.Fprintf(rt.Out, "\n%d problem(s), %d warning(s)\n", report.Problems, report.Warnings)
 	checks := newChecksJSON(report.Checks)

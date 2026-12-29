@@ -37,17 +37,13 @@ func (c *CloneCmd) Run(ctx context.Context, rt *Runtime) error {
 		return err
 	}
 
-	cfg, err := rt.LoadConfig(ctx)
-	if err != nil {
-		return err
-	}
-	st, err := rt.LoadState()
+	s, err := open(ctx, rt)
 	if err != nil {
 		return err
 	}
 
 	req := inventory.CloneRequest{URL: c.URL, Path: c.Path, Tags: splitTags(c.Tag)}
-	added, err := rt.inventory(ctx, cfg, st).Clone(ctx, req, addReporter{rt})
+	added, err := rt.inventory(s).Clone(ctx, req, addReporter{rt})
 	if err != nil {
 		return err
 	}
@@ -69,15 +65,11 @@ func splitTags(s string) []string {
 // where they are, never judged stale, and in the shared manifest when there
 // is one -- as if each had been cloned by its URL.
 func (c *CloneCmd) cloneSelection(ctx context.Context, rt *Runtime) error {
-	cfg, err := rt.LoadConfig(ctx)
+	s, err := open(ctx, rt)
 	if err != nil {
 		return err
 	}
-	st, err := rt.LoadState()
-	if err != nil {
-		return err
-	}
-	service := rt.inventory(ctx, cfg, st)
+	service := rt.inventory(s)
 	selection, err := service.Select(ctx, c.request(rt))
 	if err != nil {
 		return err
@@ -116,13 +108,13 @@ func (c *CloneCmd) cloneSelection(ctx context.Context, rt *Runtime) error {
 		return err
 	}
 	if save {
-		cfg, err = service.SaveRule(ctx, selection)
-		if err != nil {
-			return err
+		saved, saveErr := service.SaveRule(ctx, selection)
+		if saveErr != nil {
+			return saveErr
 		}
 		fmt.Fprintf(rt.Out, "Saved discovery rule %q in %s\n", selection.Rule.Name, rt.tildify(rt.ConfigPath()))
-		rt.useConfig(cfg)
-		service = rt.inventory(ctx, cfg, st)
+		s.useConfig(rt, saved)
+		service = rt.inventory(s)
 	}
 	if len(selection.New) == 0 {
 		fmt.Fprintln(rt.Out, "Nothing new to clone.")

@@ -5,10 +5,10 @@
 // on a branch of the agent's own; with shared isolation every agent works in
 // one folder.
 //
-// It depends on the inventory (tracked repos, reconcile's plan engine) and
-// never the reverse: a workspace names its repos by their tracked keys, and
-// its changes are planned and applied as serial reconcile actions, after the
-// repos they are made from.
+// It builds on the tracked repos (internal/reconcile) and never the reverse: a
+// workspace names its repos by their tracked keys, and its changes are planned
+// and applied as serial actions (internal/plan), after the repos they are made
+// from.
 package workspace
 
 import (

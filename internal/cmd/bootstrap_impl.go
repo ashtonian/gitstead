@@ -32,11 +32,11 @@ func (c *BootstrapCmd) Run(ctx context.Context, rt *Runtime) error {
 		}
 		steps = append(steps, "doctor", "discover --apply"+tagSuffix(c.Profile), "sync"+tagSuffix(c.Profile))
 		if !c.NoAgent {
-			st, stErr := rt.LoadState()
+			s, stErr := openState(rt)
 			if stErr != nil {
 				return stErr
 			}
-			service, othersErr := rt.schedules(st)
+			service, othersErr := rt.schedules(s)
 			var others []scheduler.Definition
 			if othersErr == nil {
 				others, othersErr = service.Unmanaged(ctx, c.scheduleName())
@@ -120,8 +120,8 @@ func (c *BootstrapCmd) Run(ctx context.Context, rt *Runtime) error {
 	}
 
 	// Nudge when there's nothing to manage yet (e.g. a freshly init'd config).
-	cfg, cerr := rt.LoadConfig(ctx)
-	if cerr == nil && len(cfg.Providers) == 0 {
+	s, cfgErr := openConfig(ctx, rt)
+	if cfgErr == nil && len(s.cfg.Providers) == 0 {
 		fmt.Fprintf(rt.Out, "\nNo providers configured yet — add providers + discovery rules to %s, then re-run bootstrap.\n", rt.ConfigPath())
 	}
 

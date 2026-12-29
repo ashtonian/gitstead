@@ -43,6 +43,7 @@ var layerOf = map[string]layer{
 	"internal/runs":       useCases,
 	"internal/schedules":  useCases,
 	"internal/setup":      useCases,
+	"internal/syncrun":    useCases,
 	"internal/view":       useCases,
 
 	"internal/activity":  workspaces,
